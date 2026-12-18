@@ -6,6 +6,14 @@ license.workspace = true
 
 [dependencies]
 mellos-core.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["charset", "http2", "json", "multipart", "native-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

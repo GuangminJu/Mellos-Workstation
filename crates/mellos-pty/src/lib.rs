@@ -1,1 +1,12 @@
-//! ConPTY host, Win32 Job Object lifecycle, and 512 KB ring-buffer broadcast engine.
+//! ConPTY host, Win32 Job Object lifecycle, idempotent shutdown state machine,
+//! and 512 KB ring-buffer multi-client broadcast engine.
+
+#![deny(unsafe_code)]
+
+pub mod job_object;
+pub mod protocol;
+pub mod registry;
+pub mod ring_buffer;
+pub mod session;
+pub mod shutdown;
+pub mod spawn;
