@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod approvals;
 pub mod db;
 pub mod error;

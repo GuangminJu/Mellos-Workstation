@@ -1,0 +1,16 @@
+[package]
+name = "mellos-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mellos"
+path = "src/main.rs"
+
+[dependencies]
+mellos-core.workspace = true
+mellos-win-shell.workspace = true
+
+[lints]
+workspace = true

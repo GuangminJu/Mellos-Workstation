@@ -148,6 +148,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mellos-adapters"
+version = "0.1.0"
+dependencies = [
+ "mellos-core",
+]
+
+[[package]]
+name = "mellos-cli"
+version = "0.1.0"
+dependencies = [
+ "mellos-core",
+ "mellos-win-shell",
+]
+
+[[package]]
 name = "mellos-core"
 version = "0.1.0"
 dependencies = [
@@ -155,6 +170,33 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "mellos-daemon"
+version = "0.1.0"
+dependencies = [
+ "mellos-adapters",
+ "mellos-core",
+ "mellos-metrics",
+ "mellos-pty",
+ "mellos-store",
+ "mellos-voice",
+ "mellos-win-shell",
+]
+
+[[package]]
+name = "mellos-metrics"
+version = "0.1.0"
+dependencies = [
+ "mellos-core",
+]
+
+[[package]]
+name = "mellos-pty"
+version = "0.1.0"
+dependencies = [
+ "mellos-core",
 ]
 
 [[package]]
@@ -166,6 +208,20 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "mellos-voice"
+version = "0.1.0"
+dependencies = [
+ "mellos-core",
+]
+
+[[package]]
+name = "mellos-win-shell"
+version = "0.1.0"
+dependencies = [
+ "mellos-core",
 ]
 
 [[package]]

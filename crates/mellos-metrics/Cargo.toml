@@ -1,0 +1,11 @@
+[package]
+name = "mellos-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mellos-core.workspace = true
+
+[lints]
+workspace = true

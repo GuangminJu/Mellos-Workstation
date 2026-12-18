@@ -1,0 +1,21 @@
+[package]
+name = "mellos-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mellosd"
+path = "src/main.rs"
+
+[dependencies]
+mellos-adapters.workspace = true
+mellos-core.workspace = true
+mellos-metrics.workspace = true
+mellos-pty.workspace = true
+mellos-store.workspace = true
+mellos-voice.workspace = true
+mellos-win-shell.workspace = true
+
+[lints]
+workspace = true
