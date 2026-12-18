@@ -46,6 +46,7 @@ enum StoredOrderState {
         last_proposal: String,
         last_by: String,
     },
+    #[serde(rename = "escalated")]
     EscalatedToBoss {
         reason: String,
         escalated_at_ms: u64,
@@ -120,8 +121,8 @@ impl<'conn> WorkOrderRepository<'conn> {
                 order.state().kind_name(),
                 state_json,
                 i64::from(order.round_count()),
-                order.created_at().as_epoch_ms().cast_signed(),
-                order.updated_at().as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(order.created_at(), "work_orders", "created_at_ms")?,
+                StoreError::encode_timestamp(order.updated_at(), "work_orders", "updated_at_ms")?,
             ],
         )?;
         Ok(())
@@ -137,7 +138,7 @@ impl<'conn> WorkOrderRepository<'conn> {
                 order.state().kind_name(),
                 state_json,
                 i64::from(order.round_count()),
-                order.updated_at().as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(order.updated_at(), "work_orders", "updated_at_ms")?,
                 order.id().as_str(),
             ],
         )?;
@@ -223,7 +224,11 @@ impl<'conn> WorkOrderRepository<'conn> {
                 entry.actor_label.as_str(),
                 entry.detail.as_str(),
                 i64::from(entry.round_count),
-                entry.created_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(
+                    entry.created_at,
+                    "work_order_history",
+                    "created_at_ms"
+                )?,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -466,8 +471,8 @@ fn parse_work_order_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkOrder, Sto
             acceptance_criteria,
             state,
             round_count,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
-            updated_at: TimestampMs::from_epoch_ms(updated_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(created_ms, "work_orders", "created_at_ms")?,
+            updated_at: StoreError::decode_timestamp(updated_ms, "work_orders", "updated_at_ms")?,
         })
         .map_err(|e| StoreError::CorruptRecord {
             table: "work_orders",
@@ -525,7 +530,11 @@ fn parse_history_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkOrderHistoryE
                 detail: e.to_string(),
             })?,
             round_count,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(
+                created_ms,
+                "work_order_history",
+                "created_at_ms",
+            )?,
         })
     })();
 

@@ -199,12 +199,20 @@ fn secrets_enforce_minimum_length_constant_time_match_and_never_leak_plaintext()
 }
 
 #[test]
-fn timestamp_roundtrips_rfc3339_including_leap_day() {
+fn timestamp_roundtrips_rfc3339_and_serializes_as_iso_string() {
     let ts = TimestampMs::parse_rfc3339("2026-12-19T03:15:30Z").expect("valid rfc3339");
     assert_eq!(ts.to_rfc3339(), "2026-12-19T03:15:30Z");
+    assert_eq!(
+        serde_json::to_string(&ts).expect("json timestamp"),
+        "\"2026-12-19T03:15:30Z\""
+    );
 
     let frac = TimestampMs::parse_rfc3339("2028-02-29T23:59:59.250Z").expect("leap day");
     assert_eq!(frac.to_rfc3339(), "2028-02-29T23:59:59.250Z");
+    assert_eq!(
+        serde_json::to_string(&frac).expect("json fractional timestamp"),
+        "\"2028-02-29T23:59:59.250Z\""
+    );
 
     assert!(matches!(
         TimestampMs::parse_rfc3339("2026-02-29T00:00:00Z"),

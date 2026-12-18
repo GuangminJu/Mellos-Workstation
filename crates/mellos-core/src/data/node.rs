@@ -281,8 +281,8 @@ pub enum NodeError {
     AgentForbiddenOnFrozen { node_id: NodeId },
     #[error("mode '{mode}' on node '{node_id}' requires an AI agent")]
     AgentRequiredForMode { node_id: NodeId, mode: &'static str },
-    #[error("frozen node '{node_id}' cannot define fallback agents")]
-    FallbackAgentForbiddenOnFrozen { node_id: NodeId },
+    #[error("node '{node_id}' cannot define fallback agents without a primary agent")]
+    FallbackAgentsRequirePrimaryAgent { node_id: NodeId },
     #[error("node '{node_id}' fallback agent cannot equal primary agent '{agent}'")]
     FallbackEqualsPrimaryAgent { node_id: NodeId, agent: AgentKind },
     #[error("node '{node_id}' declares duplicate fallback agent '{agent}'")]
@@ -320,11 +320,6 @@ impl ManagedNode {
             (DirectoryMode::Frozen, Some(_)) => {
                 return Err(NodeError::AgentForbiddenOnFrozen { node_id: params.id });
             }
-            (DirectoryMode::Frozen, None) => {
-                if !params.fallback_agents.is_empty() {
-                    return Err(NodeError::FallbackAgentForbiddenOnFrozen { node_id: params.id });
-                }
-            }
             (DirectoryMode::Manager { .. } | DirectoryMode::Leaf { .. }, None) => {
                 return Err(NodeError::AgentRequiredForMode {
                     node_id: params.id,
@@ -332,17 +327,27 @@ impl ManagedNode {
                 });
             }
             (
+                DirectoryMode::Frozen
+                | DirectoryMode::Contract { .. }
+                | DirectoryMode::Sandbox { .. },
+                None,
+            ) => {
+                if !params.fallback_agents.is_empty() {
+                    return Err(NodeError::FallbackAgentsRequirePrimaryAgent {
+                        node_id: params.id,
+                    });
+                }
+            }
+            (
                 DirectoryMode::Manager { .. }
                 | DirectoryMode::Leaf { .. }
                 | DirectoryMode::Contract { .. }
                 | DirectoryMode::Sandbox { .. },
-                primary_opt,
+                Some(primary),
             ) => {
                 let mut seen = Vec::with_capacity(params.fallback_agents.len());
                 for fallback in &params.fallback_agents {
-                    if let Some(primary) = primary_opt
-                        && fallback == primary
-                    {
+                    if fallback == primary {
                         return Err(NodeError::FallbackEqualsPrimaryAgent {
                             node_id: params.id,
                             agent: primary.clone(),

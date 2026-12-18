@@ -115,8 +115,9 @@ impl<'conn> ThoughtRepository<'conn> {
                 source,
             })?;
 
-        let (status_kind, resolution, resolved_at_ms) = encode_thought_status(thought.status());
-        let created = thought.created_at().as_epoch_ms().cast_signed();
+        let (status_kind, resolution, resolved_at_ms) = encode_thought_status(thought.status())?;
+        let created =
+            StoreError::encode_timestamp(thought.created_at(), "thoughts", "created_at_ms")?;
 
         self.conn.execute(
             "INSERT INTO thoughts (
@@ -210,7 +211,7 @@ impl<'conn> ThoughtRepository<'conn> {
         status: &ThoughtStatus,
         updated_at: TimestampMs,
     ) -> Result<(), StoreError> {
-        let (status_kind, resolution, resolved_at_ms) = encode_thought_status(status);
+        let (status_kind, resolution, resolved_at_ms) = encode_thought_status(status)?;
         let affected = self.conn.execute(
             "UPDATE thoughts
              SET status_kind = ?1, resolution = ?2, resolved_at_ms = ?3, updated_at_ms = ?4
@@ -219,7 +220,7 @@ impl<'conn> ThoughtRepository<'conn> {
                 status_kind,
                 resolution,
                 resolved_at_ms,
-                updated_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(updated_at, "thoughts", "updated_at_ms")?,
                 id.as_str(),
             ],
         )?;
@@ -250,7 +251,7 @@ impl<'conn> ThoughtRepository<'conn> {
                 reply.sender_role.as_str(),
                 reply.message.as_str(),
                 att_json,
-                reply.created_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(reply.created_at, "thought_replies", "created_at_ms")?,
             ],
         )?;
         Ok(())
@@ -292,7 +293,11 @@ impl<'conn> ThoughtRepository<'conn> {
                 ruling.action.as_str(),
                 ruling.ruling.as_str(),
                 notified_json,
-                ruling.created_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(
+                    ruling.created_at,
+                    "conflict_rulings",
+                    "created_at_ms"
+                )?,
             ],
         )?;
         Ok(())
@@ -322,18 +327,24 @@ impl<'conn> ThoughtRepository<'conn> {
     }
 }
 
-fn encode_thought_status(status: &ThoughtStatus) -> (&'static str, Option<&str>, Option<i64>) {
+fn encode_thought_status(
+    status: &ThoughtStatus,
+) -> Result<(&'static str, Option<&str>, Option<i64>), StoreError> {
     match status {
-        ThoughtStatus::Open => ("open", None, None),
-        ThoughtStatus::Watchlist => ("watchlist", None, None),
+        ThoughtStatus::Open => Ok(("open", None, None)),
+        ThoughtStatus::Watchlist => Ok(("watchlist", None, None)),
         ThoughtStatus::Resolved {
             resolution,
             resolved_at,
-        } => (
+        } => Ok((
             "resolved",
             Some(resolution.as_str()),
-            Some(resolved_at.as_epoch_ms().cast_signed()),
-        ),
+            Some(StoreError::encode_timestamp(
+                *resolved_at,
+                "thoughts",
+                "resolved_at_ms",
+            )?),
+        )),
     }
 }
 
@@ -408,7 +419,11 @@ fn parse_thought_status(
                     column: "resolution",
                     detail: e.to_string(),
                 })?,
-                resolved_at: TimestampMs::from_epoch_ms(res_ms.cast_unsigned()),
+                resolved_at: StoreError::decode_timestamp(
+                    res_ms,
+                    "thoughts",
+                    "resolved_at_ms",
+                )?,
             })
         }
         other => Err(StoreError::CorruptRecord {
@@ -480,7 +495,7 @@ fn parse_thought_row(row: &Row<'_>) -> rusqlite::Result<Result<Thought, StoreErr
             options,
             related_order_id,
             status,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(created_ms, "thoughts", "created_at_ms")?,
         })
         .map_err(|e| StoreError::CorruptRecord {
             table: "thoughts",
@@ -544,7 +559,11 @@ fn parse_reply_row(row: &Row<'_>) -> rusqlite::Result<Result<ThoughtReplyRecord,
                 detail: e.to_string(),
             })?,
             attachment_ids,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(
+                created_ms,
+                "thought_replies",
+                "created_at_ms",
+            )?,
         })
     })();
 
@@ -619,7 +638,11 @@ fn parse_ruling_row(row: &Row<'_>) -> rusqlite::Result<Result<ConflictRulingReco
                 detail: e.to_string(),
             })?,
             notified_nodes,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(
+                created_ms,
+                "conflict_rulings",
+                "created_at_ms",
+            )?,
         })
     })();
 

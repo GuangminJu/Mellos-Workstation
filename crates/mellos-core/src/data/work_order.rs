@@ -148,6 +148,7 @@ pub enum OrderState {
         last_proposal: NonEmptyText,
         last_by: NodeId,
     },
+    #[serde(rename = "escalated")]
     EscalatedToBoss {
         reason: NonEmptyText,
         escalated_at: TimestampMs,
@@ -178,7 +179,7 @@ impl OrderState {
             Self::Open => "open",
             Self::Accepted { .. } => "accepted",
             Self::Countered { .. } => "countered",
-            Self::EscalatedToBoss { .. } => "escalated_to_boss",
+            Self::EscalatedToBoss { .. } => "escalated",
             Self::Rejected { .. } => "rejected",
             Self::SupersededByBoss { .. } => "superseded_by_boss",
             Self::Completed { .. } => "completed",

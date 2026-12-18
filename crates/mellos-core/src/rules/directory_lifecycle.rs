@@ -257,12 +257,16 @@ pub fn plan_delete_dir(
         return DeleteDirPlan::Denied(DeleteDirDenial::UnauthorizedActor);
     };
 
+    if actor_node.mode().is_frozen() {
+        return DeleteDirPlan::Denied(DeleteDirDenial::UnauthorizedActor);
+    }
+
     let in_scope = if let Some(target_node) = managed_at_target {
         actor_node.mode().is_manager() && tree.is_ancestor_of(actor_node.id(), target_node.id())
     } else {
+        // Managers must never mutate inside managed child subtrees; only the owning node acts
+        // directly on unmanaged directories inside its own subtree.
         owner_node.id() == actor_node.id()
-            || (actor_node.mode().is_manager()
-                && tree.is_ancestor_of(actor_node.id(), owner_node.id()))
     };
 
     if !in_scope {

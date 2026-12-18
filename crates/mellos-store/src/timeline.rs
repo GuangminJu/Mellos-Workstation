@@ -115,7 +115,11 @@ impl<'conn> TimelineRepository<'conn> {
                 entry.waiver_id.as_ref().map(WaiverId::as_str),
                 entry.commit_hash.as_ref().map(NonEmptyText::as_str),
                 entry.actor_label.as_str(),
-                entry.created_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(
+                    entry.created_at,
+                    "decision_timeline",
+                    "created_at_ms"
+                )?,
             ],
         )?;
         Ok(())
@@ -183,6 +187,21 @@ impl<'conn> TimelineRepository<'conn> {
     }
 }
 
+fn decode_optional_column<T, E: std::fmt::Display>(
+    raw: Option<String>,
+    column: &'static str,
+    parse_fn: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<Option<T>, StoreError> {
+    match raw {
+        Some(v) => parse_fn(&v).map(Some).map_err(|e| StoreError::CorruptRecord {
+            table: "decision_timeline",
+            column,
+            detail: e.to_string(),
+        }),
+        None => Ok(None),
+    }
+}
+
 fn parse_timeline_row(
     row: &Row<'_>,
 ) -> rusqlite::Result<Result<DecisionTimelineEntry, StoreError>> {
@@ -201,90 +220,50 @@ fn parse_timeline_row(
     let created_ms: i64 = row.get(12)?;
 
     let parsed = (|| -> Result<DecisionTimelineEntry, StoreError> {
+        let t = "decision_timeline";
         let kind = TimelineEventKind::parse(&raw_kind).ok_or_else(|| StoreError::CorruptRecord {
-            table: "decision_timeline",
+            table: t,
             column: "kind",
             detail: format!("unknown kind '{raw_kind}'"),
         })?;
-        let thought_id = match raw_thought {
-            Some(v) => Some(ThoughtId::parse(&v).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
-                column: "thought_id",
-                detail: e.to_string(),
-            })?),
-            None => None,
-        };
-        let work_order_id = match raw_order {
-            Some(v) => Some(WorkOrderId::parse(&v).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
-                column: "work_order_id",
-                detail: e.to_string(),
-            })?),
-            None => None,
-        };
-        let group_id = match raw_group {
-            Some(v) => Some(OrderGroupId::parse(&v).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
-                column: "group_id",
-                detail: e.to_string(),
-            })?),
-            None => None,
-        };
-        let waiver_id = match raw_waiver {
-            Some(v) => Some(WaiverId::parse(&v).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
-                column: "waiver_id",
-                detail: e.to_string(),
-            })?),
-            None => None,
-        };
-        let commit_hash = match raw_commit {
-            Some(v) => Some(NonEmptyText::parse(&v).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
-                column: "commit_hash",
-                detail: e.to_string(),
-            })?),
-            None => None,
-        };
-
         Ok(DecisionTimelineEntry {
             id: TimelineEntryId::parse(&raw_id).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
+                table: t,
                 column: "id",
                 detail: e.to_string(),
             })?,
             workspace_id: WorkspaceId::parse(&raw_ws).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
+                table: t,
                 column: "workspace_id",
                 detail: e.to_string(),
             })?,
             branch: NonEmptyText::parse(&raw_branch).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
+                table: t,
                 column: "branch",
                 detail: e.to_string(),
             })?,
             node_id: NodeId::parse(&raw_node).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
+                table: t,
                 column: "node_id",
                 detail: e.to_string(),
             })?,
             kind,
             summary: NonEmptyText::parse(&raw_summary).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
+                table: t,
                 column: "summary",
                 detail: e.to_string(),
             })?,
-            thought_id,
-            work_order_id,
-            group_id,
-            waiver_id,
-            commit_hash,
+            thought_id: decode_optional_column(raw_thought, "thought_id", ThoughtId::parse)?,
+            work_order_id: decode_optional_column(raw_order, "work_order_id", WorkOrderId::parse)?,
+            group_id: decode_optional_column(raw_group, "group_id", OrderGroupId::parse)?,
+            waiver_id: decode_optional_column(raw_waiver, "waiver_id", WaiverId::parse)?,
+            commit_hash: decode_optional_column(raw_commit, "commit_hash", NonEmptyText::parse)?,
             actor_label: NonEmptyText::parse(&raw_actor).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
+                table: t,
                 column: "actor_label",
                 detail: e.to_string(),
             })?,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(created_ms, t, "created_at_ms")?,
         })
     })();
 

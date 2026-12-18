@@ -6,8 +6,8 @@ use mellos_core::data::paths::{RelDirPath, RelFilePath};
 use mellos_core::data::project::{AsrProvider, TtsProvider, VoiceAnnouncePolicy, VoiceConfig};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{
-    ParticipationMode, PulseColor, Thought, ThoughtCategory, ThoughtId, ThoughtLevel, ThoughtParams,
-    ThoughtStatus,
+    ParticipationMode, PulseColor, Thought, ThoughtCategory, ThoughtError, ThoughtId,
+    ThoughtLevel, ThoughtParams, ThoughtStatus,
 };
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
@@ -117,6 +117,23 @@ agent = "codex"
 }
 
 #[test]
+fn thought_rejects_empty_evidence() {
+    let err = Thought::new(ThoughtParams {
+        id: ThoughtId::parse("tht_empty_ev").unwrap(),
+        node_id: NodeId::parse("source/game-core/inventory").unwrap(),
+        level: ThoughtLevel::Yellow,
+        category: ThoughtCategory::DesignTradeoff,
+        summary: "Missing evidence should fail.".to_owned(),
+        evidence: vec![],
+        options: vec![],
+        related_order_id: None,
+        status: ThoughtStatus::Open,
+        created_at: TimestampMs::from_epoch_ms(1_000),
+    });
+    assert_eq!(err, Err(ThoughtError::EmptyEvidence));
+}
+
+#[test]
 fn pulse_routing_bubbles_child_alerts_to_collapsed_ancestors_and_computes_soft_pause() {
     let tree = build_deep_tree();
     let now = TimestampMs::from_epoch_ms(1_000);
@@ -143,7 +160,7 @@ fn pulse_routing_bubbles_child_alerts_to_collapsed_ancestors_and_computes_soft_p
         level: ThoughtLevel::Yellow,
         category: ThoughtCategory::DesignTradeoff,
         summary: "Shadow map cascade bias tradeoff needs quick check.".to_owned(),
-        evidence: vec![],
+        evidence: vec![RelFilePath::parse("Source/Rendering/Shadows.cpp").unwrap()],
         options: vec![],
         related_order_id: None,
         status: ThoughtStatus::Open,
@@ -157,7 +174,7 @@ fn pulse_routing_bubbles_child_alerts_to_collapsed_ancestors_and_computes_soft_p
         level: ThoughtLevel::Note,
         category: ThoughtCategory::ProgressNote,
         summary: "Aligned shared headers cleanly.".to_owned(),
-        evidence: vec![],
+        evidence: vec![RelFilePath::parse("Source/CMakeLists.txt").unwrap()],
         options: vec![],
         related_order_id: None,
         status: ThoughtStatus::Open,
@@ -348,10 +365,13 @@ fn work_order_counter_cap_auto_escalates_and_requires_boss_to_supersede() {
     )
     .unwrap();
     assert!(r3.auto_escalated);
+    assert_eq!(r3.updated.state().kind_name(), "escalated");
     assert!(matches!(
         r3.updated.state(),
         OrderState::EscalatedToBoss { .. }
     ));
+    let state_json = serde_json::to_string(r3.updated.state()).unwrap();
+    assert!(state_json.contains("\"state\":\"escalated\""));
 
     assert_eq!(
         transition_work_order(

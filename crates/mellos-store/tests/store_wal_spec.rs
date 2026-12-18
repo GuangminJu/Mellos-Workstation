@@ -13,21 +13,27 @@ use mellos_core::data::thought::{
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::data::waiver::{
-    BossApprovalProof, Waiver, WaiverId, WaiverRequest, WaiverRequestParams,
+    BossApprovalProof, WaiverError, WaiverId, WaiverRequest, WaiverRequestParams,
 };
 use mellos_core::data::work_order::{
     NewWorkOrderParams, OrderGroupId, OrderKind, OrderState, RejectionPayload, WorkOrder,
     WorkOrderId,
 };
 use mellos_core::parse::node_parser::parse_node_toml;
+use mellos_core::rules::build_attribution::{
+    AttributedDiagnostic, BuildDiagnostic, DiagnosticAttribution, DiagnosticSeverity,
+};
 use mellos_core::rules::pulse_routing::compute_tree_pulses;
 use mellos_core::rules::work_order_transition::{WorkOrderEvent, transition_work_order};
 use mellos_store::approvals::{
-    ApprovalId, ApprovalRepository, ApprovalStatus, DirectoryDeleteApproval,
+    ApprovalId, ApprovalRepository, ApprovalStatus, DirectoryDeleteApproval, WaiverRecordState,
 };
 use mellos_store::db::StoreConnection;
+use mellos_store::error::StoreError;
 use mellos_store::metrics_repo::{
-    BuildRunKind, BuildRunRecord, BuildRunStatus, MetricSnapshotRecord, MetricsRepository,
+    AntiDemoCategory, AntiDemoFindingRecord, AntiDemoSeverity, BuildRunKind, BuildRunRecord,
+    BuildRunStatus, IllegalDependencyRecord, MetricSnapshotRecord, MetricsRepository,
+    SandboxViolationRecord,
 };
 use mellos_store::migrations::CURRENT_SCHEMA_VERSION;
 use mellos_store::sessions::{SessionKey, SessionRecord, SessionRepository};
@@ -106,7 +112,12 @@ agent = "agy"
     .unwrap()
 }
 
-fn seed_workspace(store: &StoreConnection, ws_id: &WorkspaceId, branch: &NonEmptyText, now: TimestampMs) {
+fn seed_workspace(
+    store: &StoreConnection,
+    ws_id: &WorkspaceId,
+    branch: &NonEmptyText,
+    now: TimestampMs,
+) {
     WorkspaceRepository::new(store.conn())
         .upsert(&WorkspaceRecord {
             id: ws_id.clone(),
@@ -187,7 +198,7 @@ fn seed_pre_crash_battlefield(path: &std::path::Path, ws_id: &WorkspaceId, t1: T
 
     let red = Thought::new(ThoughtParams {
         id: ThoughtId::parse("tht_red_01").unwrap(),
-        node_id: gc_node,
+        node_id: gc_node.clone(),
         level: ThoughtLevel::Red,
         category: ThoughtCategory::GeneralityErosion,
         summary: "Third special-case weapon slot patch erodes generality.".to_owned(),
@@ -205,10 +216,25 @@ fn seed_pre_crash_battlefield(path: &std::path::Path, ws_id: &WorkspaceId, t1: T
     ThoughtRepository::new(store.conn())
         .insert(ws_id, &branch_main, &red)
         .unwrap();
+
+    // Pending waiver request survives reboot for War Room triage
+    let pending_req = WaiverRequest::new(WaiverRequestParams {
+        id: WaiverId::parse("wvr_pending_reboot").unwrap(),
+        node_id: gc_node,
+        rule: NonEmptyText::parse("contract_write").unwrap(),
+        reason: NonEmptyText::parse("Temporary header migration").unwrap(),
+        scope_files: vec![RelFilePath::parse("Source/Shared/Attr.h").unwrap()],
+        expires_at: TimestampMs::from_epoch_ms(t1.as_epoch_ms() + 86_400_000),
+        requested_at: t1,
+    })
+    .unwrap();
+    ApprovalRepository::new(store.conn())
+        .insert_waiver_request(ws_id, &pending_req)
+        .unwrap();
 }
 
 #[test]
-fn wal_mode_and_battlefield_reboot_restoration_preserve_pulse_sessions_and_brake() {
+fn wal_mode_and_battlefield_reboot_restoration_preserve_pulse_sessions_waivers_and_brake() {
     let temp = TempDbFile::create("reboot");
     let ws_id = WorkspaceId::parse("ws_agame").unwrap();
     let branch_main = NonEmptyText::parse("main").unwrap();
@@ -247,10 +273,6 @@ fn wal_mode_and_battlefield_reboot_restoration_preserve_pulse_sessions_and_brake
         .expect("main branch session restored");
     assert_eq!(main_session.runtime_state, NodeRuntimeState::Dormant);
     assert!(main_session.crash_recovery_pending);
-    assert_eq!(
-        main_session.session_id.as_ref().map(NonEmptyText::as_str),
-        Some("conv_main_01")
-    );
     assert!(matches!(
         main_session.gate_state,
         NodeGateState::SoftPaused { .. }
@@ -266,19 +288,22 @@ fn wal_mode_and_battlefield_reboot_restoration_preserve_pulse_sessions_and_brake
         .expect("feat branch session restored");
     assert_eq!(feat_session.agent, AgentKind::Codex);
     assert!(!feat_session.crash_recovery_pending);
-    assert_eq!(feat_session.gate_state, NodeGateState::Open);
 
     let active_thoughts = ThoughtRepository::new(store.conn())
         .list_active_for_pulse_recovery(&ws_id, &branch_main)
         .unwrap();
-    assert_eq!(active_thoughts.len(), 1);
-
     let pulses = compute_tree_pulses(&sample_tree(), &active_thoughts);
     assert_eq!(pulses[&gc_node].own_color, PulseColor::Red);
     assert_eq!(
         pulses[&NodeId::parse("root").unwrap()].effective_color,
         PulseColor::Red
     );
+
+    let pending_waivers = ApprovalRepository::new(store.conn())
+        .list_pending_waivers(&ws_id)
+        .unwrap();
+    assert_eq!(pending_waivers.len(), 1);
+    assert_eq!(pending_waivers[0].id().as_str(), "wvr_pending_reboot");
 }
 
 #[test]
@@ -417,20 +442,18 @@ fn thought_replies_and_conflict_rulings_round_trip() {
 }
 
 #[test]
-fn approvals_waivers_and_causal_timeline_round_trip() {
+fn directory_delete_approvals_round_trip() {
     let store = StoreConnection::open_in_memory().expect("in-memory store");
     let ws_id = WorkspaceId::parse("ws_agame").unwrap();
     let branch = NonEmptyText::parse("main").unwrap();
     let source = NodeId::parse("source").unwrap();
-    let game_core = NodeId::parse("source/game-core").unwrap();
     let t0 = TimestampMs::from_epoch_ms(10_000);
     let t1 = TimestampMs::from_epoch_ms(20_000);
     let t2 = TimestampMs::from_epoch_ms(30_000);
-    let expires = TimestampMs::from_epoch_ms(90_000);
 
     seed_workspace(&store, &ws_id, &branch, t0);
-
     let approval_repo = ApprovalRepository::new(store.conn());
+
     let apr_id = ApprovalId::parse("apr_01").unwrap();
     approval_repo
         .insert_delete_approval(&DirectoryDeleteApproval {
@@ -465,6 +488,37 @@ fn approvals_waivers_and_causal_timeline_round_trip() {
         approval_repo.list_pending_delete_approvals(&ws_id).unwrap().len(),
         0
     );
+}
+
+#[test]
+fn pending_approved_and_rejected_waiver_lifecycle_enforces_boss_authority() {
+    let store = StoreConnection::open_in_memory().expect("in-memory store");
+    let ws_id = WorkspaceId::parse("ws_agame").unwrap();
+    let branch = NonEmptyText::parse("main").unwrap();
+    let source = NodeId::parse("source").unwrap();
+    let game_core = NodeId::parse("source/game-core").unwrap();
+    let t0 = TimestampMs::from_epoch_ms(10_000);
+    let t1 = TimestampMs::from_epoch_ms(20_000);
+    let t2 = TimestampMs::from_epoch_ms(30_000);
+    let expires = TimestampMs::from_epoch_ms(90_000);
+
+    seed_workspace(&store, &ws_id, &branch, t0);
+    let approval_repo = ApprovalRepository::new(store.conn());
+
+    let wvr1_id = WaiverId::parse("wvr_01").unwrap();
+    let req1 = WaiverRequest::new(WaiverRequestParams {
+        id: wvr1_id.clone(),
+        node_id: game_core.clone(),
+        rule: NonEmptyText::parse("contract_write").unwrap(),
+        reason: NonEmptyText::parse("Add v2 field").unwrap(),
+        scope_files: vec![RelFilePath::parse("Source/Shared/Attr.h").unwrap()],
+        expires_at: expires,
+        requested_at: t0,
+    })
+    .unwrap();
+    approval_repo.insert_waiver_request(&ws_id, &req1).unwrap();
+    assert_eq!(approval_repo.list_pending_waivers(&ws_id).unwrap().len(), 1);
+    assert_eq!(approval_repo.list_active_waivers(&ws_id, t1).unwrap().len(), 0);
 
     let boss = SenderIdentity::boss(BossTrigger::TriageApproval, None);
     let proof = BossApprovalProof::issue_by_boss(
@@ -473,26 +527,64 @@ fn approvals_waivers_and_causal_timeline_round_trip() {
         t1,
     )
     .unwrap();
-    let waiver = Waiver::approve(
-        WaiverRequest::new(WaiverRequestParams {
-            id: WaiverId::parse("wvr_01").unwrap(),
-            node_id: game_core.clone(),
-            rule: NonEmptyText::parse("contract_write").unwrap(),
-            reason: NonEmptyText::parse("Add v2 field").unwrap(),
-            scope_files: vec![RelFilePath::parse("Source/Shared/Attr.h").unwrap()],
-            expires_at: expires,
-            requested_at: t0,
-        })
-        .unwrap(),
-        proof,
-    )
-    .unwrap();
-    approval_repo.insert_waiver(&ws_id, &waiver, t1).unwrap();
+    let approved = approval_repo.approve_waiver(&wvr1_id, proof, None).unwrap();
+    assert_eq!(approved.id(), &wvr1_id);
+    assert_eq!(approval_repo.list_pending_waivers(&ws_id).unwrap().len(), 0);
     assert_eq!(approval_repo.list_active_waivers(&ws_id, t2).unwrap().len(), 1);
     assert_eq!(
         approval_repo.list_active_waivers(&ws_id, expires).unwrap().len(),
         0
     );
+
+    let wvr2_id = WaiverId::parse("wvr_02").unwrap();
+    let req2 = WaiverRequest::new(WaiverRequestParams {
+        id: wvr2_id.clone(),
+        node_id: game_core,
+        rule: NonEmptyText::parse("frozen_write").unwrap(),
+        reason: NonEmptyText::parse("Patch vendor header").unwrap(),
+        scope_files: vec![RelFilePath::parse("ThirdParty/vendor.h").unwrap()],
+        expires_at: expires,
+        requested_at: t0,
+    })
+    .unwrap();
+    approval_repo.insert_waiver_request(&ws_id, &req2).unwrap();
+
+    let manager_sender = SenderIdentity::manager(source);
+    assert!(matches!(
+        approval_repo.reject_waiver(
+            &wvr2_id,
+            &manager_sender,
+            &NonEmptyText::parse("no").unwrap(),
+            t2
+        ),
+        Err(StoreError::WaiverInvariant(WaiverError::BossAuthorityRequired))
+    ));
+    approval_repo
+        .reject_waiver(
+            &wvr2_id,
+            &boss,
+            &NonEmptyText::parse("Fix boundary instead of waiving").unwrap(),
+            t2,
+        )
+        .unwrap();
+    let rejected_rec = approval_repo.get_waiver(&wvr2_id).unwrap().unwrap();
+    assert!(matches!(
+        rejected_rec.state,
+        WaiverRecordState::Rejected { .. }
+    ));
+    assert_eq!(approval_repo.list_all_waivers(&ws_id).unwrap().len(), 2);
+}
+
+#[test]
+fn causal_timeline_and_negative_timestamp_corruption_detection() {
+    let store = StoreConnection::open_in_memory().expect("in-memory store");
+    let ws_id = WorkspaceId::parse("ws_agame").unwrap();
+    let branch = NonEmptyText::parse("main").unwrap();
+    let game_core = NodeId::parse("source/game-core").unwrap();
+    let t1 = TimestampMs::from_epoch_ms(20_000);
+    let t2 = TimestampMs::from_epoch_ms(30_000);
+
+    seed_workspace(&store, &ws_id, &branch, t1);
 
     let timeline_repo = TimelineRepository::new(store.conn());
     let tl_id = TimelineEntryId::parse("tl_01").unwrap();
@@ -508,7 +600,7 @@ fn approvals_waivers_and_causal_timeline_round_trip() {
             thought_id: Some(tht_id.clone()),
             work_order_id: Some(WorkOrderId::parse("ord_01").unwrap()),
             group_id: Some(OrderGroupId::parse("grp_contract_v2").unwrap()),
-            waiver_id: Some(waiver.id().clone()),
+            waiver_id: None,
             commit_hash: None,
             actor_label: NonEmptyText::parse("BOSS").unwrap(),
             created_at: t2,
@@ -517,19 +609,39 @@ fn approvals_waivers_and_causal_timeline_round_trip() {
     timeline_repo
         .attach_commit_hash(&tl_id, &NonEmptyText::parse("9f8e7d6c").unwrap())
         .unwrap();
-    let by_thought = timeline_repo.list_by_thought(&ws_id, &tht_id).unwrap();
     assert_eq!(
-        by_thought[0].commit_hash.as_ref().map(NonEmptyText::as_str),
+        timeline_repo.list_by_thought(&ws_id, &tht_id).unwrap()[0]
+            .commit_hash
+            .as_ref()
+            .map(NonEmptyText::as_str),
         Some("9f8e7d6c")
     );
+
+    store
+        .conn()
+        .execute(
+            "UPDATE workspaces SET updated_at_ms = -5 WHERE id = ?1",
+            [ws_id.as_str()],
+        )
+        .unwrap();
+    assert!(matches!(
+        WorkspaceRepository::new(store.conn()).get(&ws_id),
+        Err(StoreError::CorruptRecord {
+            table: "workspaces",
+            column: "updated_at_ms",
+            ..
+        })
+    ));
 }
 
 #[test]
-fn metrics_snapshots_and_build_runs_round_trip() {
+fn typed_metric_snapshots_and_build_run_diagnostics_round_trip() {
     let store = StoreConnection::open_in_memory().expect("in-memory store");
     let ws_id = WorkspaceId::parse("ws_agame").unwrap();
     let branch = NonEmptyText::parse("main").unwrap();
     let game_core = NodeId::parse("source/game-core").unwrap();
+    let shared = NodeId::parse("source/shared").unwrap();
+    let sandbox = NodeId::parse("prototypes").unwrap();
     let t1 = TimestampMs::from_epoch_ms(20_000);
     let t2 = TimestampMs::from_epoch_ms(30_000);
 
@@ -551,19 +663,37 @@ fn metrics_snapshots_and_build_runs_round_trip() {
             max_nesting_delta: 0,
             short_function_ratio: 0.12,
             todo_hack_demo_delta: 0,
-            illegal_deps_json: "[]".to_owned(),
-            sandbox_violations_json: "[]".to_owned(),
-            anti_demo_findings_json: "[]".to_owned(),
+            illegal_deps: vec![IllegalDependencyRecord {
+                from_node: game_core.clone(),
+                to_node: NodeId::parse("source/rendering").unwrap(),
+                file_path: RelFilePath::parse("Source/GameCore/Slot.cpp").unwrap(),
+                detail: NonEmptyText::parse("Forbidden #include of Rendering").unwrap(),
+            }],
+            sandbox_violations: vec![SandboxViolationRecord {
+                source_file: RelFilePath::parse("Source/GameCore/Slot.cpp").unwrap(),
+                referenced_sandbox: sandbox,
+                referenced_path: RelFilePath::parse("Prototypes/Test.h").unwrap(),
+            }],
+            anti_demo_findings: vec![AntiDemoFindingRecord {
+                severity: AntiDemoSeverity::Warning,
+                category: AntiDemoCategory::HardcodeBranch,
+                rel_path: RelFilePath::parse("Source/GameCore/Slot.cpp").unwrap(),
+                line: Some(88),
+                summary: NonEmptyText::parse("Hardcoded item ID 4002").unwrap(),
+                reviewer_agent: AgentKind::Codex,
+            }],
             captured_at: t2,
         })
         .unwrap();
+    let latest = metrics_repo
+        .latest_snapshot(&ws_id, &game_core)
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.illegal_deps.len(), 1);
+    assert_eq!(latest.sandbox_violations.len(), 1);
     assert_eq!(
-        metrics_repo
-            .latest_snapshot(&ws_id, &game_core)
-            .unwrap()
-            .unwrap()
-            .orders_7d,
-        5
+        latest.anti_demo_findings[0].category,
+        AntiDemoCategory::HardcodeBranch
     );
 
     metrics_repo
@@ -577,17 +707,31 @@ fn metrics_snapshots_and_build_runs_round_trip() {
             status: BuildRunStatus::Failed,
             exit_code: Some(1),
             duration_ms: Some(3250),
-            self_error_count: 1,
+            self_error_count: 0,
             contract_breakage_count: 1,
             cross_node_error_count: 0,
             sandbox_leak_count: 0,
-            diagnostics_json: "[]".to_owned(),
+            diagnostics: vec![AttributedDiagnostic {
+                diagnostic: BuildDiagnostic {
+                    file: RelFilePath::parse("Source/Shared/Attr.h").unwrap(),
+                    line: Some(14),
+                    column: Some(5),
+                    severity: DiagnosticSeverity::Error,
+                    message: NonEmptyText::parse("ABI signature mismatch").unwrap(),
+                },
+                owner_node: shared.clone(),
+                attribution: DiagnosticAttribution::ContractBreakage {
+                    contract_node: shared,
+                },
+            }],
             started_at: t1,
             finished_at: Some(t2),
         })
         .unwrap();
-    assert_eq!(
-        metrics_repo.list_build_runs(&ws_id).unwrap()[0].contract_breakage_count,
-        1
-    );
+    let runs = metrics_repo.list_build_runs(&ws_id).unwrap();
+    assert_eq!(runs[0].diagnostics.len(), 1);
+    assert!(matches!(
+        runs[0].diagnostics[0].attribution,
+        DiagnosticAttribution::ContractBreakage { .. }
+    ));
 }

@@ -133,6 +133,8 @@ impl ThoughtStatus {
 pub enum ThoughtError {
     #[error("thought summary invalid: {0}")]
     InvalidSummary(#[from] TextError),
+    #[error("thought must include at least one evidence file path")]
+    EmptyEvidence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -166,6 +168,9 @@ pub struct ThoughtParams {
 impl Thought {
     pub fn new(params: ThoughtParams) -> Result<Self, ThoughtError> {
         let summary = NonEmptyText::parse_bounded(&params.summary, MAX_THOUGHT_SUMMARY_CHARS)?;
+        if params.evidence.is_empty() {
+            return Err(ThoughtError::EmptyEvidence);
+        }
         Ok(Self {
             id: params.id,
             node_id: params.node_id,

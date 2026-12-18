@@ -178,6 +178,27 @@ impl WaiverRequest {
 }
 
 /// An active or historical BOSS-approved waiver, valid by construction.
+///
+/// Outside crate boundary parsers, can ONLY be created via [`Waiver::approve`] with a move-only
+/// [`BossApprovalProof`].
+///
+/// ```compile_fail
+/// use mellos_core::data::waiver::Waiver;
+/// use mellos_core::data::node::NodeId;
+/// use mellos_core::data::text::NonEmptyText;
+/// use mellos_core::data::timestamp::TimestampMs;
+/// use mellos_core::data::waiver::WaiverId;
+/// let _ = Waiver {
+///     id: WaiverId::parse("wvr_fake").unwrap(),
+///     node_id: NodeId::parse("source/game-core").unwrap(),
+///     rule: NonEmptyText::parse("r").unwrap(),
+///     reason: NonEmptyText::parse("r").unwrap(),
+///     scope_files: vec![],
+///     approved_at: TimestampMs::from_epoch_ms(1),
+///     approval_rationale: NonEmptyText::parse("r").unwrap(),
+///     expires_at: TimestampMs::from_epoch_ms(2),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiver {
     id: WaiverId,
@@ -191,7 +212,7 @@ pub struct Waiver {
 }
 
 #[derive(Debug, Clone)]
-pub struct PersistedWaiverParams {
+pub(crate) struct PersistedWaiverParams {
     pub id: WaiverId,
     pub node_id: NodeId,
     pub rule: NonEmptyText,
@@ -223,19 +244,17 @@ impl Waiver {
         })
     }
 
-    /// Reconstructs a `Waiver` from verified persistent storage (`waivers.toml` or SQLite audit).
-    pub fn from_verified_storage(
+    /// Reconstructs a persisted BOSS-approved `Waiver` strictly inside crate boundary parsers.
+    pub(crate) fn from_verified_toml_record(
         params: PersistedWaiverParams,
-        approved_by_boss: bool,
     ) -> Result<Self, WaiverError> {
-        if !approved_by_boss {
-            return Err(WaiverError::BossAuthorityRequired);
-        }
         if params.scope_files.is_empty() {
             return Err(WaiverError::EmptyScopeFiles);
         }
-        let proof =
-            BossApprovalProof::from_verified_boss_record(params.approval_rationale, params.approved_at);
+        let proof = BossApprovalProof::from_verified_boss_record(
+            params.approval_rationale,
+            params.approved_at,
+        );
         if !params.expires_at.is_after(proof.approved_at) {
             return Err(WaiverError::ExpiryNotAfterApproval {
                 approved_at: proof.approved_at.as_epoch_ms(),

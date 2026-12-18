@@ -60,6 +60,14 @@ anti_demo_reviewer_agent = "codex"
     assert_eq!(cfg.concurrency.max_active_agents.get(), 4);
     assert_eq!(cfg.concurrency.wake_policy, WakePolicy::LruEvict);
     assert_eq!(cfg.voice.tts_provider, TtsProvider::WinRt);
+    assert_eq!(
+        serde_json::to_string(&cfg.voice.tts_provider).unwrap(),
+        "\"winrt\""
+    );
+    assert_eq!(
+        serde_json::to_string(&TtsProvider::Http).unwrap(),
+        "\"http\""
+    );
     assert_eq!(cfg.voice.asr_provider, AsrProvider::None);
 
     let auto_push_toml = r#"
@@ -187,8 +195,10 @@ own_writable_globs = ["CMakeLists.txt"]
             field: "own_writable_globs"
         })
     );
+}
 
-    // Fallback cannot equal primary agent
+#[test]
+fn node_parser_enforces_fallback_agent_invariants() {
     let bad_fallback = parse_node_toml(
         RelDirPath::parse("Source/GameCore").unwrap(),
         r#"
@@ -207,6 +217,40 @@ fallback_agents = ["codex"]
                 agent: AgentKind::Codex,
                 ..
             }
+        })
+    ));
+
+    let agentless_contract_with_fallback = parse_node_toml(
+        RelDirPath::parse("Source/Shared").unwrap(),
+        r#"
+schema_version = 1
+id = "source/shared"
+display_name = "Shared"
+mode = "contract"
+fallback_agents = ["codex"]
+"#,
+    );
+    assert!(matches!(
+        agentless_contract_with_fallback,
+        Err(NodeParseError::NodeInvariant {
+            source: NodeError::FallbackAgentsRequirePrimaryAgent { .. }
+        })
+    ));
+
+    let agentless_sandbox_with_fallback = parse_node_toml(
+        RelDirPath::parse("Prototypes").unwrap(),
+        r#"
+schema_version = 1
+id = "prototypes"
+display_name = "Prototypes"
+mode = "sandbox"
+fallback_agents = ["claude"]
+"#,
+    );
+    assert!(matches!(
+        agentless_sandbox_with_fallback,
+        Err(NodeParseError::NodeInvariant {
+            source: NodeError::FallbackAgentsRequirePrimaryAgent { .. }
         })
     ));
 }

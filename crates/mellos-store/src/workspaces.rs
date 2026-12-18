@@ -74,8 +74,8 @@ impl<'conn> WorkspaceRepository<'conn> {
                 record.participation_mode.as_str(),
                 i64::from(record.emergency_brake_active),
                 record.emergency_brake_reason.as_ref().map(NonEmptyText::as_str),
-                record.created_at.as_epoch_ms().cast_signed(),
-                record.updated_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(record.created_at, "workspaces", "created_at_ms")?,
+                StoreError::encode_timestamp(record.updated_at, "workspaces", "updated_at_ms")?,
             ],
         )?;
         Ok(())
@@ -127,7 +127,7 @@ impl<'conn> WorkspaceRepository<'conn> {
             "UPDATE workspaces SET active_branch = ?1, updated_at_ms = ?2 WHERE id = ?3",
             params![
                 branch.as_str(),
-                updated_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(updated_at, "workspaces", "updated_at_ms")?,
                 id.as_str()
             ],
         )?;
@@ -156,7 +156,7 @@ impl<'conn> WorkspaceRepository<'conn> {
                 participation.as_str(),
                 i64::from(emergency_brake_active),
                 emergency_brake_reason.map(NonEmptyText::as_str),
-                updated_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(updated_at, "workspaces", "updated_at_ms")?,
                 id.as_str(),
             ],
         )?;
@@ -231,8 +231,8 @@ fn parse_workspace_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkspaceRecord
             participation_mode,
             emergency_brake_active: raw_brake != 0,
             emergency_brake_reason,
-            created_at: TimestampMs::from_epoch_ms(created_ms.cast_unsigned()),
-            updated_at: TimestampMs::from_epoch_ms(updated_ms.cast_unsigned()),
+            created_at: StoreError::decode_timestamp(created_ms, "workspaces", "created_at_ms")?,
+            updated_at: StoreError::decode_timestamp(updated_ms, "workspaces", "updated_at_ms")?,
         })
     })();
 

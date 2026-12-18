@@ -163,16 +163,21 @@ CREATE TABLE IF NOT EXISTS waivers (
     rule TEXT NOT NULL,
     reason TEXT NOT NULL,
     scope_files_json TEXT NOT NULL,
-    approved_by_boss INTEGER NOT NULL,
-    approved_at_ms INTEGER NOT NULL,
-    approval_rationale TEXT NOT NULL,
+    status TEXT NOT NULL,
+    requested_at_ms INTEGER NOT NULL,
     expires_at_ms INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL,
+    approved_by_boss INTEGER NOT NULL DEFAULT 0,
+    approved_at_ms INTEGER,
+    approval_rationale TEXT,
+    rejected_reason TEXT,
+    decided_at_ms INTEGER,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_waivers_workspace_node
     ON waivers (workspace_id, node_id, expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_waivers_workspace_status
+    ON waivers (workspace_id, status);
 
 CREATE TABLE IF NOT EXISTS decision_timeline (
     id TEXT PRIMARY KEY,

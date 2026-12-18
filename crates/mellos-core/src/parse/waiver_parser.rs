@@ -145,19 +145,23 @@ pub fn parse_waivers_toml(text: &str) -> Result<Vec<Waiver>, WaiverParseError> {
             scope_files.push(parsed);
         }
 
-        let waiver = Waiver::from_verified_storage(
-            PersistedWaiverParams {
-                id: id.clone(),
-                node_id,
-                rule,
-                reason,
-                scope_files,
-                approved_at,
-                approval_rationale,
-                expires_at,
-            },
-            entry.approved_by_boss,
-        )
+        if !entry.approved_by_boss {
+            return Err(WaiverParseError::WaiverInvariant {
+                id,
+                source: WaiverError::BossAuthorityRequired,
+            });
+        }
+
+        let waiver = Waiver::from_verified_toml_record(PersistedWaiverParams {
+            id: id.clone(),
+            node_id,
+            rule,
+            reason,
+            scope_files,
+            approved_at,
+            approval_rationale,
+            expires_at,
+        })
         .map_err(|source| WaiverParseError::WaiverInvariant { id, source })?;
 
         waivers.push(waiver);

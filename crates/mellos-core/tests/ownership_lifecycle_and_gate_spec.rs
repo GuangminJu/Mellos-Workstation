@@ -472,6 +472,31 @@ fn directory_lifecycle_requires_boss_approval_for_non_empty_or_managed_deletes()
         plan_delete_dir(&tree, &boss, &RelDirPath::parse("Source/Shared").unwrap(), false),
         DeleteDirPlan::Denied(DeleteDirDenial::ActiveDependentsExist { .. })
     ));
+
+    // Ancestor Manager MUST NOT delete even an empty unmanaged subdir inside a managed child Leaf
+    assert_eq!(
+        plan_delete_dir(
+            &tree,
+            &source_mgr,
+            &RelDirPath::parse("Source/GameCore/TempEmpty").unwrap(),
+            true
+        ),
+        DeleteDirPlan::Denied(DeleteDirDenial::OutsideActorSubtree {
+            owner_id: NodeId::parse("source/game-core").unwrap()
+        })
+    );
+
+    // Frozen actor is never authorized to delete directories
+    let frozen_actor = SenderIdentity::peer(NodeId::parse("third-party").unwrap());
+    assert_eq!(
+        plan_delete_dir(
+            &tree,
+            &frozen_actor,
+            &RelDirPath::parse("Source/GameCore/TempEmpty").unwrap(),
+            true
+        ),
+        DeleteDirPlan::Denied(DeleteDirDenial::UnauthorizedActor)
+    );
 }
 
 #[test]

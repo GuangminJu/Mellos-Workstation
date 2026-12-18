@@ -12,9 +12,14 @@ pub enum TimestampError {
 }
 
 /// Pure, clock-free Unix epoch milliseconds timestamp with RFC 3339 UTC parsing/formatting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimestampMs(u64);
+
+impl Serialize for TimestampMs {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_rfc3339())
+    }
+}
 
 impl TimestampMs {
     #[must_use]

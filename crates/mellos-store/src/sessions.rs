@@ -71,7 +71,7 @@ impl<'conn> SessionRepository<'conn> {
                 gate_thought_id,
                 gate_reason,
                 i64::from(record.crash_recovery_pending),
-                record.updated_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(record.updated_at, "sessions", "updated_at_ms")?,
             ],
         )?;
         Ok(())
@@ -136,7 +136,7 @@ impl<'conn> SessionRepository<'conn> {
             params![
                 handoff_summary.as_str(),
                 last_seen_commit.map(NonEmptyText::as_str),
-                updated_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(updated_at, "sessions", "updated_at_ms")?,
                 key.workspace_id.as_str(),
                 key.branch.as_str(),
                 key.node_id.as_str(),
@@ -164,7 +164,7 @@ impl<'conn> SessionRepository<'conn> {
              WHERE workspace_id = ?3 AND runtime_state = ?4",
             params![
                 NodeRuntimeState::Dormant.as_str(),
-                recovered_at.as_epoch_ms().cast_signed(),
+                StoreError::encode_timestamp(recovered_at, "sessions", "updated_at_ms")?,
                 workspace_id.as_str(),
                 NodeRuntimeState::Working.as_str(),
             ],
@@ -300,7 +300,7 @@ fn parse_session_row(row: &Row<'_>) -> rusqlite::Result<Result<SessionRecord, St
             runtime_state,
             gate_state,
             crash_recovery_pending: raw_recovery != 0,
-            updated_at: TimestampMs::from_epoch_ms(updated_ms.cast_unsigned()),
+            updated_at: StoreError::decode_timestamp(updated_ms, "sessions", "updated_at_ms")?,
         })
     })();
 
