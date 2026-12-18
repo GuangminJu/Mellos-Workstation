@@ -1,0 +1,20 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Frontend & Tauri build artifacts
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/gen/
+
+# Local SQLite runtime databases
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
