@@ -1,1 +1,7 @@
-//! Dual-track quality gate: deterministic AST/Git hotspot metrics, language plugins, and anti-demo review.
+#![forbid(unsafe_code)]
+
+pub mod anti_demo_review;
+pub mod cpp_plugin;
+pub mod git_hotspots;
+pub mod lang_plugins;
+pub mod treesitter_scan;
