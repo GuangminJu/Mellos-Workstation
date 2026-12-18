@@ -1,0 +1,248 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { DaemonClient } from '../api/daemonClient';
+import { decodePtyServerControlFrame, decodeServerEventEnvelope } from '../api/eventDecoders';
+import { DaemonEventsSocket } from '../api/eventsSocket';
+import { encodeNodeSegment } from '../api/nodePathEncoding';
+import { decodeAntiDemoFinding } from '../api/telemetryDecoders';
+import { decodeTreeSnapshot } from '../api/workspaceDecoders';
+import { createRejectionPayload } from '../domain/governance';
+import { DaemonKey, WsTicket, parsePtyId } from '../domain/identifiers';
+import { err } from '../domain/result';
+import { parseLaunchRoute } from '../rules/launchMode';
+import { DirectPtySocket } from '../terminal/ptySocket';
+
+describe('Boundary Parsing & Security Invariants', () => {
+  it('redacts DaemonKey and WsTicket in stringification and JSON serialization', () => {
+    const keyRes = DaemonKey.parse('secret-daemon-key-999');
+    expect(keyRes.ok).toBe(true);
+    if (!keyRes.ok) return;
+
+    expect(String(keyRes.value)).not.toContain('secret-daemon-key-999');
+    expect(JSON.stringify({ key: keyRes.value })).not.toContain('secret-daemon-key-999');
+    expect(keyRes.value.toHeaderValue()).toBe('secret-daemon-key-999');
+
+    const ticketRes = WsTicket.parse('wst_one_time_ticket');
+    expect(ticketRes.ok).toBe(true);
+    if (!ticketRes.ok) return;
+
+    expect(String(ticketRes.value)).not.toContain('wst_one_time_ticket');
+    expect(JSON.stringify({ ticket: ticketRes.value })).not.toContain('wst_one_time_ticket');
+    expect(ticketRes.value.toQueryValue()).toBe('wst_one_time_ticket');
+  });
+
+  it('encodes :node URL segments using percent-encoding and ~root for dot root', () => {
+    expect(encodeNodeSegment('.')).toBe('~root');
+    expect(encodeNodeSegment('root')).toBe('root');
+    expect(encodeNodeSegment('source/game-core')).toBe('source%2Fgame-core');
+  });
+
+  it('decodes valid TreeSnapshot including nullable agent for frozen nodes and wake_policy', () => {
+    const decoded = decodeTreeSnapshot(
+      {
+        workspace: {
+          id: 'ws_1',
+          name: 'AGame',
+          repo_root: 'C:/AGame',
+          branch: 'main',
+          participation_mode: 'lead',
+          emergency_brake_active: false,
+          emergency_brake_reason: null,
+          max_active_agents: 4,
+          active_agent_count: 1,
+          wake_policy: 'lru_evict',
+          pending_boss_decisions: 0,
+          voice_config: {
+            enabled: true,
+            announce_policy: 'red_and_watched',
+            tts_provider: 'winrt',
+            tts_http: null,
+            asr_provider: 'none',
+            asr_http: null,
+            ptt_hotkey: 'Alt+Space',
+          },
+        },
+        root_node_id: 'root',
+        nodes: [
+          {
+            id: 'root',
+            parent_id: null,
+            rel_dir: '',
+            display_name: 'AGame',
+            mode_config: { mode: 'manager', own_writable_globs: ['CMakeLists.txt'] },
+            agent: 'claude',
+            fallback_agents: ['codex'],
+            git_mode: 'single_worktree',
+            effective_git_mode: 'single_worktree',
+            boundary_level: 'strict',
+            watch_voice: false,
+            runtime_state: 'Working',
+            gate_state: { kind: 'open' },
+            own_pulse: 'green',
+            effective_pulse: 'green',
+            bubbled_red_count: 0,
+            bubbled_yellow_count: 0,
+            unread_thoughts: 0,
+            active_pty_id: null,
+            session_id: null,
+            last_seen_commit: null,
+            has_handoff: false,
+            children: ['third-party'],
+          },
+          {
+            id: 'third-party',
+            parent_id: 'root',
+            rel_dir: 'ThirdParty',
+            display_name: 'ThirdParty',
+            mode_config: { mode: 'frozen' },
+            agent: null,
+            fallback_agents: [],
+            git_mode: 'inherit',
+            effective_git_mode: 'single_worktree',
+            boundary_level: 'strict',
+            watch_voice: false,
+            runtime_state: 'Dormant',
+            gate_state: { kind: 'open' },
+            own_pulse: 'green',
+            effective_pulse: 'green',
+            bubbled_red_count: 0,
+            bubbled_yellow_count: 0,
+            unread_thoughts: 0,
+            active_pty_id: null,
+            session_id: null,
+            last_seen_commit: null,
+            has_handoff: false,
+            children: [],
+          },
+        ],
+        unmanaged_dirs: [],
+        dependency_edges: [],
+        topology_error: null,
+      },
+      'tree',
+    );
+    expect(decoded.ok).toBe(true);
+    if (!decoded.ok) return;
+    expect(decoded.value.nodes[1]?.agent).toBeNull();
+    expect(decoded.value.workspace.wake_policy).toBe('lru_evict');
+  });
+
+  it('decodes unwrapped Pong and PTY control frames strictly at boundary', () => {
+    const pong = decodeServerEventEnvelope({ type: 'Pong', ts: 1766114500000 });
+    expect(pong.ok).toBe(true);
+    if (pong.ok && 'kind' in pong.value) {
+      expect(pong.value.kind).toBe('pong');
+    }
+
+    const replayEnd = decodePtyServerControlFrame({
+      type: 'ReplayEnd',
+      cols: 120,
+      rows: 36,
+      live: true,
+    });
+    expect(replayEnd.ok).toBe(true);
+
+    const invalid = decodePtyServerControlFrame({ type: 'UnknownFrame' });
+    expect(invalid.ok).toBe(false);
+  });
+
+  it('rejects incomplete work-order rejection payloads', () => {
+    expect(createRejectionPayload('', 'alt', 'tradeoff').ok).toBe(false);
+    expect(createRejectionPayload('rule', '   ', 'tradeoff').ok).toBe(false);
+    expect(createRejectionPayload('rule', 'alt', '').ok).toBe(false);
+    expect(createRejectionPayload('CHARTER §4', 'ModifierTag', '+1 round').ok).toBe(true);
+  });
+
+  it('parses popup launch query params cleanly', () => {
+    const route = parseLaunchRoute(
+      '?mode=popup&workspace=ws_agame&node=source%2Fgame-core&clicked_path=Source%2FGameCore%2FCombat',
+    );
+    expect(route.kind).toBe('popup');
+    if (route.kind === 'popup') {
+      expect(route.workspaceId).toBe('ws_agame');
+      expect(route.nodeId).toBe('source/game-core');
+      expect(route.clickedPath).toBe('Source/GameCore/Combat');
+      expect(route.isPreviewHarness).toBe(false);
+    }
+  });
+
+  it('enforces exact 5-variant AntiDemoFinding.category enum at boundary', () => {
+    const valid = decodeAntiDemoFinding(
+      {
+        severity: 'warning',
+        category: 'hardcode_branch',
+        rel_path: 'Source/GameCore/Slot.cpp',
+        line: 42,
+        summary: 'Hardcoded branch',
+        reviewer_agent: 'codex',
+      },
+      'finding',
+    );
+    expect(valid.ok).toBe(true);
+
+    const invalid = decodeAntiDemoFinding(
+      {
+        severity: 'warning',
+        category: 'invented_category',
+        rel_path: 'Source/GameCore/Slot.cpp',
+        line: 42,
+        summary: 'Unknown category',
+        reviewer_agent: 'codex',
+      },
+      'finding',
+    );
+    expect(invalid.ok).toBe(false);
+  });
+
+  it('aborts WebSocket connections without opening unauthenticated sockets on ticket failure', async () => {
+    const wsConstructor = vi.fn();
+    const originalWebSocket = globalThis.WebSocket;
+    const originalWindow = globalThis.window;
+    globalThis.WebSocket = wsConstructor as unknown as typeof WebSocket;
+    globalThis.window = {
+      setTimeout: vi.fn(() => 1),
+      clearTimeout: vi.fn(),
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+    } as unknown as Window & typeof globalThis;
+
+    try {
+      const failingClient = {
+        baseUrl: 'http://127.0.0.1:47890',
+        wsBaseUrl: 'ws://127.0.0.1:47890',
+        issueWsTicket: vi.fn(async () =>
+          err({ kind: 'http' as const, status: 401, code: 'UNAUTHORIZED', message: 'Bad key' }),
+        ),
+      } as unknown as DaemonClient;
+
+      const ptyId = parsePtyId('pty_test_01');
+      expect(ptyId.ok).toBe(true);
+      if (!ptyId.ok) return;
+
+      const ptyStatuses: string[] = [];
+      const ptySocket = new DirectPtySocket(failingClient, ptyId.value, {
+        onBinaryOutput: vi.fn(),
+        onControlFrame: vi.fn(),
+        onStatusChanged: (status) => ptyStatuses.push(status),
+      });
+      await ptySocket.connect();
+      expect(wsConstructor).not.toHaveBeenCalled();
+      expect(ptyStatuses).toContain('offline');
+
+      const eventStatuses: string[] = [];
+      const eventsSocket = new DaemonEventsSocket(failingClient, null, {
+        onStatusChanged: (status) => eventStatuses.push(status),
+        onEnvelope: vi.fn(),
+        onDecodeError: vi.fn(),
+      });
+      eventsSocket.start();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(wsConstructor).not.toHaveBeenCalled();
+      expect(eventStatuses).toContain('reconnecting');
+      eventsSocket.dispose();
+    } finally {
+      globalThis.WebSocket = originalWebSocket;
+      globalThis.window = originalWindow;
+    }
+  });
+});

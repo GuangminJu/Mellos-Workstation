@@ -1,0 +1,869 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createHttpDaemonClient, type DaemonClient } from '../api/daemonClient';
+import { DaemonEventsSocket } from '../api/eventsSocket';
+import { formatApiError } from '../api/httpTransport';
+import {
+  resolveDaemonConnection,
+  subscribeFocusTargetBridge,
+  subscribePttBridge,
+} from '../api/tauriBridge';
+import type { DirectoryDeleteApproval, Thought, Waiver } from '../domain/governance';
+import {
+  parseNodeId,
+  parseWorkspaceId,
+  type AttachmentId,
+  type NodeId,
+  type WorkspaceId,
+} from '../domain/identifiers';
+import type { TreeNode } from '../domain/topology';
+import type { ParticipationMode, VoiceAnnouncePolicy } from '../domain/workspace';
+import type { AppLaunchRoute } from '../rules/launchMode';
+import type { PastedScreenshotDraft } from '../rules/screenshotClipboard';
+import {
+  createInitialWorkstationState,
+  projectServerEvent,
+  type WorkstationState,
+} from '../state/workstationState';
+import type { WorkstationSession } from './workstationSessionTypes';
+
+export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSession {
+  const clientRef = useRef<DaemonClient | null>(null);
+  const eventsSocketRef = useRef<DaemonEventsSocket | null>(null);
+  const activeWorkspaceIdRef = useRef<WorkspaceId | null>(null);
+  const [connectNonce, setConnectNonce] = useState(0);
+  const [state, setState] = useState<WorkstationState>(() => createInitialWorkstationState(false));
+
+  activeWorkspaceIdRef.current = state.activeWorkspaceId;
+
+  const refreshNodeTelemetry = useCallback(
+    async (client: DaemonClient, workspaceId: WorkspaceId, nodeId: NodeId) => {
+      const [charterRes, diffGateRes] = await Promise.all([
+        client.getNodeCharter(workspaceId, nodeId),
+        client.getNodeDiffGate(workspaceId, nodeId),
+      ]);
+      setState((prev) => {
+        const nextCharter = new Map(prev.charterByNode);
+        if (charterRes.ok) {
+          nextCharter.set(nodeId, charterRes.value);
+        }
+        const nextDiffGate = new Map(prev.diffGateByNode);
+        if (diffGateRes.ok) {
+          nextDiffGate.set(nodeId, diffGateRes.value);
+        }
+        return {
+          ...prev,
+          charterByNode: nextCharter,
+          diffGateByNode: nextDiffGate,
+        };
+      });
+    },
+    [],
+  );
+
+  const hydrateWorkspace = useCallback(
+    async (
+      client: DaemonClient,
+      workspaceId: WorkspaceId,
+      preferredNodeId: NodeId | null,
+    ): Promise<void> => {
+      const [treeRes, thoughtsRes, ordersRes, waiversRes, deletesRes, timelineRes, metricsRes] =
+        await Promise.all([
+          client.getTree(workspaceId),
+          client.listThoughts(workspaceId, { limit: 100 }),
+          client.listOrders(workspaceId),
+          client.listWaivers(workspaceId),
+          client.listDirectoryDeleteApprovals(workspaceId),
+          client.getTimeline(workspaceId, { limit: 60 }),
+          client.getMetrics(workspaceId),
+        ]);
+
+      if (!treeRes.ok) {
+        setState((prev) => ({
+          ...prev,
+          connectionPhase: 'offline',
+          connectionDetail: formatApiError(treeRes.error),
+        }));
+        return;
+      }
+
+      const tree = treeRes.value;
+      const chosenNode =
+        (preferredNodeId && tree.nodes.some((n) => n.id === preferredNodeId)
+          ? preferredNodeId
+          : tree.nodes.find((n) => n.own_pulse === 'red')?.id ??
+            tree.nodes.find((n) => n.own_pulse === 'yellow')?.id ??
+            tree.root_node_id) ?? null;
+
+      setState((prev) => ({
+        ...prev,
+        connectionPhase: 'connected',
+        connectionDetail: null,
+        activeWorkspaceId: workspaceId,
+        tree,
+        selectedNodeId: chosenNode,
+        thoughts: thoughtsRes.ok ? thoughtsRes.value : prev.thoughts,
+        orders: ordersRes.ok ? ordersRes.value.orders : prev.orders,
+        orderGroups: ordersRes.ok ? ordersRes.value.groups : prev.orderGroups,
+        waivers: waiversRes.ok ? waiversRes.value : prev.waivers,
+        deleteApprovals: deletesRes.ok ? deletesRes.value : prev.deleteApprovals,
+        timeline: timelineRes.ok ? timelineRes.value : prev.timeline,
+        metrics: metricsRes.ok ? metricsRes.value : prev.metrics,
+      }));
+
+      if (chosenNode) {
+        void refreshNodeTelemetry(client, workspaceId, chosenNode);
+      }
+
+      eventsSocketRef.current?.dispose();
+      const ws = new DaemonEventsSocket(client, workspaceId, {
+        onStatusChanged(wsStatus, detail) {
+          setState((prev) => ({
+            ...prev,
+            wsStatus,
+            connectionPhase:
+              wsStatus === 'connected'
+                ? 'connected'
+                : prev.connectionPhase === 'offline'
+                  ? 'offline'
+                  : 'connecting',
+            connectionDetail: detail ?? prev.connectionDetail,
+          }));
+        },
+        onEnvelope(envelope) {
+          setState((prev) => projectServerEvent(prev, envelope));
+        },
+        onDecodeError(path, expected) {
+          setState((prev) => ({
+            ...prev,
+            lastNotice: {
+              kind: 'error',
+              text: `Ignored malformed event at ${path} (expected ${expected})`,
+            },
+          }));
+        },
+      });
+      eventsSocketRef.current = ws;
+      ws.start();
+    },
+    [refreshNodeTelemetry],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrap() {
+      setState((prev) => ({
+        ...prev,
+        connectionPhase: 'connecting',
+        connectionDetail: 'Connecting to local mellosd control plane (127.0.0.1)…',
+      }));
+      const config = await resolveDaemonConnection();
+      if (cancelled) return;
+
+      const client = createHttpDaemonClient({
+        baseUrl: config.baseUrl,
+        wsBaseUrl: config.wsBaseUrl,
+        daemonKey: config.daemonKey,
+      });
+      clientRef.current = client;
+
+      const health = await client.getHealth();
+      if (cancelled) return;
+      if (!health.ok) {
+        setState((prev) => ({
+          ...prev,
+          connectionPhase: 'offline',
+          connectionDetail: `mellosd unreachable at ${config.baseUrl} — start mellosd or open ?preview=1 for UI inspection.`,
+        }));
+        return;
+      }
+
+      const workspacesRes = await client.listWorkspaces();
+      if (cancelled) return;
+      if (!workspacesRes.ok) {
+        setState((prev) => ({
+          ...prev,
+          connectionPhase: 'offline',
+          connectionDetail: formatApiError(workspacesRes.error),
+        }));
+        return;
+      }
+
+      const workspaces = workspacesRes.value;
+      setState((prev) => ({ ...prev, workspaces }));
+
+      const targetWorkspaceId =
+        route.kind === 'popup'
+          ? route.workspaceId
+          : route.initialWorkspaceId ?? workspaces[0]?.id ?? null;
+      const targetNodeId = route.kind === 'popup' ? route.nodeId : route.initialNodeId;
+
+      if (targetWorkspaceId) {
+        await hydrateWorkspace(client, targetWorkspaceId, targetNodeId);
+      } else {
+        setState((prev) => ({
+          ...prev,
+          connectionPhase: 'connected',
+          connectionDetail: null,
+        }));
+      }
+    }
+
+    void bootstrap();
+    return () => {
+      cancelled = true;
+      eventsSocketRef.current?.dispose();
+      eventsSocketRef.current = null;
+    };
+  }, [connectNonce, hydrateWorkspace, route]);
+
+  useEffect(() => {
+    let cleanupPtt: (() => void) | null = null;
+    let cleanupFocus: (() => void) | null = null;
+
+    void subscribePttBridge((signal) => {
+      setState((prev) => ({
+        ...prev,
+        pttActive: signal.pressed,
+        pttShortcut: signal.shortcut,
+      }));
+    }).then((unlisten) => {
+      cleanupPtt = unlisten;
+    });
+
+    void subscribeFocusTargetBridge((target) => {
+      const parsedWorkspace = target.workspace ? parseWorkspaceId(target.workspace) : null;
+      const parsedNode = target.node ? parseNodeId(target.node) : null;
+      const targetWsId = parsedWorkspace?.ok ? parsedWorkspace.value : null;
+      const targetNodeId = parsedNode?.ok ? parsedNode.value : null;
+
+      if (targetWsId && targetWsId !== activeWorkspaceIdRef.current && clientRef.current) {
+        void hydrateWorkspace(clientRef.current, targetWsId, targetNodeId);
+        return;
+      }
+      if (targetNodeId) {
+        setState((prev) => ({ ...prev, selectedNodeId: targetNodeId }));
+        if (clientRef.current && activeWorkspaceIdRef.current) {
+          void refreshNodeTelemetry(clientRef.current, activeWorkspaceIdRef.current, targetNodeId);
+        }
+      }
+    }).then((unlisten) => {
+      cleanupFocus = unlisten;
+    });
+
+    return () => {
+      cleanupPtt?.();
+      cleanupFocus?.();
+    };
+  }, [hydrateWorkspace, refreshNodeTelemetry]);
+
+  async function uploadDraftScreenshots(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+    drafts: readonly PastedScreenshotDraft[],
+  ): Promise<readonly AttachmentId[]> {
+    const client = clientRef.current;
+    if (!client || drafts.length === 0) return [];
+    const ids: AttachmentId[] = [];
+    for (const draft of drafts) {
+      if (draft.uploadedAttachmentId) {
+        ids.push(draft.uploadedAttachmentId);
+        continue;
+      }
+      const res = await client.uploadScreenshot(workspaceId, nodeId, {
+        mime_type: draft.mimeType,
+        data_base64: draft.base64Body,
+        filename_hint: draft.filename,
+      });
+      if (res.ok) {
+        ids.push(res.value.attachment_id);
+      }
+    }
+    return ids;
+  }
+
+  const selectWorkspace = useCallback(
+    async (workspaceId: WorkspaceId) => {
+      if (clientRef.current) {
+        await hydrateWorkspace(clientRef.current, workspaceId, null);
+      }
+    },
+    [hydrateWorkspace],
+  );
+
+  const selectNode = useCallback(
+    (nodeId: NodeId) => {
+      setState((prev) => {
+        const node = prev.tree?.nodes.find((n) => n.id === nodeId);
+        const parentId = node?.parent_id ?? prev.splitSecondaryNodeId;
+        return {
+          ...prev,
+          selectedNodeId: nodeId,
+          splitSecondaryNodeId: parentId && parentId !== nodeId ? parentId : prev.splitSecondaryNodeId,
+        };
+      });
+      if (clientRef.current && activeWorkspaceIdRef.current) {
+        void refreshNodeTelemetry(clientRef.current, activeWorkspaceIdRef.current, nodeId);
+      }
+    },
+    [refreshNodeTelemetry],
+  );
+
+  const toggleSplitTerminal = useCallback(() => {
+    setState((prev) => {
+      if (prev.splitSecondaryNodeId) {
+        return { ...prev, splitSecondaryNodeId: null };
+      }
+      const selected = prev.tree?.nodes.find((n) => n.id === prev.selectedNodeId);
+      const fallback =
+        selected?.parent_id ??
+        prev.tree?.nodes.find((n) => n.id !== prev.selectedNodeId)?.id ??
+        null;
+      return { ...prev, splitSecondaryNodeId: fallback };
+    });
+  }, []);
+
+  const setParticipationMode = useCallback(async (mode: ParticipationMode) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.setParticipationMode(wsId, mode);
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((w) =>
+          w.id === wsId ? { ...w, participation_mode: res.value.participation_mode } : w,
+        ),
+        tree: prev.tree
+          ? {
+              ...prev.tree,
+              workspace: { ...prev.tree.workspace, participation_mode: res.value.participation_mode },
+            }
+          : null,
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
+  const setVoicePolicy = useCallback(
+    async (policy: VoiceAnnouncePolicy) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      const currentConfig = state.tree?.workspace.voice_config;
+      if (!wsId || !client || !currentConfig) return;
+      const updated = { ...currentConfig, enabled: policy !== 'muted', announce_policy: policy };
+      const res = await client.updateVoiceConfig(wsId, updated);
+      if (res.ok) {
+        setState((prev) => ({
+          ...prev,
+          tree: prev.tree
+            ? { ...prev.tree, workspace: { ...prev.tree.workspace, voice_config: res.value } }
+            : null,
+        }));
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [state.tree?.workspace.voice_config],
+  );
+
+  const toggleEmergencyBrake = useCallback(async () => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const nextActive = !(state.tree?.workspace.emergency_brake_active ?? false);
+    const reason = nextActive ? 'Engaged by BOSS from Top Command Bar' : null;
+    const res = await client.setEmergencyBrake(wsId, {
+      active: nextActive,
+      reason,
+      scope: 'workspace',
+    });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        tree: prev.tree
+          ? {
+              ...prev.tree,
+              workspace: {
+                ...prev.tree.workspace,
+                emergency_brake_active: res.value.active,
+                emergency_brake_reason: res.value.reason,
+              },
+            }
+          : null,
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, [state.tree?.workspace.emergency_brake_active]);
+
+  const wakeNode = useCallback(async (nodeId: NodeId) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.wakeNode(wsId, nodeId);
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        tree: prev.tree
+          ? {
+              ...prev.tree,
+              nodes: prev.tree.nodes.map((node) =>
+                node.id === nodeId
+                  ? {
+                      ...node,
+                      runtime_state: res.value.runtime_state,
+                      active_pty_id: res.value.pty_id,
+                      session_id: res.value.session_id,
+                    }
+                  : node,
+              ),
+            }
+          : null,
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
+  const ruleConflictAndNotifyBoth = useCallback(
+    async (
+      thought: Thought,
+      rulingText: string,
+      screenshots: readonly PastedScreenshotDraft[],
+    ) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const attachmentIds = await uploadDraftScreenshots(wsId, thought.node_id, screenshots);
+      if (thought.conflict_context) {
+        const res = await client.ruleConflict(wsId, thought.id, {
+          ruling: rulingText,
+          action: 'override_parent',
+          work_order_id: thought.conflict_context.work_order_id,
+          attachment_ids: attachmentIds,
+          waiver_spec: null,
+        });
+        if (res.ok) {
+          setState((prev) => ({
+            ...prev,
+            thoughts: prev.thoughts.map((t) => (t.id === thought.id ? res.value.thought : t)),
+            lastNotice: {
+              kind: 'info',
+              text: `Conflict ruled & synced to ${res.value.notified_nodes.join(', ')}.`,
+            },
+          }));
+        } else {
+          setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+        }
+        return;
+      }
+      const res = await client.replyThought(wsId, thought.id, {
+        message: rulingText,
+        lift_soft_pause: true,
+        attachment_ids: attachmentIds,
+        cc_parent: true,
+      });
+      if (res.ok) {
+        setState((prev) => ({
+          ...prev,
+          thoughts: prev.thoughts.map((t) => (t.id === thought.id ? res.value.thought : t)),
+          lastNotice: { kind: 'info', text: 'BOSS reply delivered and Soft-Pause lifted.' },
+        }));
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [],
+  );
+
+  const approveWaiverFromConflict = useCallback(
+    async (
+      thought: Thought,
+      rulingText: string,
+      screenshots: readonly PastedScreenshotDraft[],
+    ) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const attachmentIds = await uploadDraftScreenshots(wsId, thought.node_id, screenshots);
+      const res = await client.ruleConflict(wsId, thought.id, {
+        ruling: rulingText,
+        action: 'grant_waiver',
+        work_order_id: thought.conflict_context?.work_order_id ?? null,
+        attachment_ids: attachmentIds,
+        waiver_spec: {
+          rule: thought.category,
+          reason: rulingText,
+          expires_at: expiresAt,
+          scope_files: thought.evidence.length > 0 ? thought.evidence : ['*'],
+        },
+      });
+      if (res.ok) {
+        setState((prev) => ({
+          ...prev,
+          thoughts: prev.thoughts.map((t) => (t.id === thought.id ? res.value.thought : t)),
+          waivers: res.value.created_waiver
+            ? [res.value.created_waiver, ...prev.waivers]
+            : prev.waivers,
+          lastNotice: { kind: 'info', text: 'BOSS waiver approved and persisted.' },
+        }));
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [],
+  );
+
+  const trackInWatchlist = useCallback(async (thought: Thought, note: string) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.resolveThought(wsId, thought.id, {
+      status: 'watchlist',
+      resolution: note,
+    });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        thoughts: prev.thoughts.map((t) => (t.id === thought.id ? res.value : t)),
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
+  const sendBossMessage = useCallback(
+    async (
+      node: TreeNode,
+      message: string,
+      screenshots: readonly PastedScreenshotDraft[],
+      clickedPath: string | null = null,
+    ) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const attachmentIds = await uploadDraftScreenshots(wsId, node.id, screenshots);
+      const res = await client.sendBossMessage(wsId, node.id, {
+        message,
+        trigger: 'direct_terminal',
+        clicked_path: clickedPath ?? (node.rel_dir || null),
+        attachment_ids: attachmentIds,
+        cc_parent: true,
+      });
+      if (res.ok) {
+        setState((prev) => ({
+          ...prev,
+          lastNotice: {
+            kind: 'info',
+            text: `Delivered [WHO: BOSS] to ${node.display_name} (CC: ${res.value.cc_notified_nodes.join(', ') || 'none'}).`,
+          },
+        }));
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [],
+  );
+
+  const createSubdir: WorkstationSession['createSubdir'] = useCallback(
+    async (payload) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const res = await client.createManagedSubdir(wsId, {
+        parent_node_id: payload.parentNodeId,
+        name: payload.name,
+        mode_config: payload.modeConfig,
+        agent: payload.agent,
+        mission: payload.mission,
+        non_goals: payload.nonGoals,
+      });
+      if (res.ok) {
+        await hydrateWorkspace(client, wsId, res.value.id);
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [hydrateWorkspace],
+  );
+
+  const designateMode: WorkstationSession['designateMode'] = useCallback(
+    async (payload) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const res = await client.designateNodeMode(wsId, {
+        rel_dir: payload.relDir,
+        display_name: payload.displayName,
+        mode_config: payload.modeConfig,
+        agent: payload.agent,
+        fallback_agents: [],
+        mission: payload.mission,
+      });
+      if (res.ok) {
+        await hydrateWorkspace(client, wsId, res.value.node.id);
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [hydrateWorkspace],
+  );
+
+  const promoteLeaf: WorkstationSession['promoteLeaf'] = useCallback(
+    async (payload) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const res = await client.promoteLeafToManager(wsId, payload.nodeId, {
+        own_writable_globs: payload.ownWritableGlobs,
+        child_specs: [
+          {
+            rel_subdir: payload.childSubdir,
+            display_name: payload.childDisplayName,
+            agent: payload.childAgent,
+            mission: payload.childMission,
+            allowed_deps: [],
+          },
+        ],
+      });
+      if (res.ok) {
+        await hydrateWorkspace(client, wsId, res.value.parent.id);
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [hydrateWorkspace],
+  );
+
+  const switchAgent: WorkstationSession['switchAgent'] = useCallback(async (payload) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.switchNodeAgent(wsId, payload.nodeId, {
+      target_agent: payload.targetAgent,
+      persist_to_node_toml: payload.persistToNodeToml,
+      reason: payload.reason,
+    });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        tree: prev.tree
+          ? {
+              ...prev.tree,
+              nodes: prev.tree.nodes.map((node) =>
+                node.id === payload.nodeId
+                  ? {
+                      ...node,
+                      agent: res.value.active_agent,
+                      active_pty_id: res.value.pty_id,
+                      session_id: res.value.session_id,
+                    }
+                  : node,
+              ),
+            }
+          : null,
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
+  const handoffNode: WorkstationSession['handoffNode'] = useCallback(async (payload) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.handoffNode(wsId, payload.nodeId, {
+      summary_lines: payload.summaryLines,
+      auto_restart: payload.autoRestart,
+      reason: payload.reason,
+    });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        lastNotice: {
+          kind: 'info',
+          text: `Wrote ${res.value.handoff_path} (${res.value.handoff_lines.length} lines).`,
+        },
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
+  const toggleWatchVoice = useCallback(async (node: TreeNode) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.setWatchVoice(wsId, node.id, !node.watch_voice);
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        tree: prev.tree
+          ? {
+              ...prev.tree,
+              nodes: prev.tree.nodes.map((n) =>
+                n.id === node.id ? { ...n, watch_voice: res.value.watch_voice } : n,
+              ),
+            }
+          : null,
+      }));
+    }
+  }, []);
+
+  const requestDelete: WorkstationSession['requestDelete'] = useCallback(async (payload) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.requestDeleteDirectory(wsId, payload.nodeId, {
+      target_rel_path: payload.targetRelPath,
+      reason: payload.reason,
+      allow_immediate_empty: false,
+    });
+    if (res.ok) {
+      const createdApproval = res.value.approval;
+      if (createdApproval) {
+        setState((prev) => ({
+          ...prev,
+          deleteApprovals: [createdApproval, ...prev.deleteApprovals],
+          lastNotice: { kind: 'info', text: 'Directory deletion requires BOSS approval in War Room.' },
+        }));
+      }
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
+  const approveDelete = useCallback(async (approval: DirectoryDeleteApproval, note: string) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.approveDirectoryDelete(wsId, approval.id, note);
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        deleteApprovals: prev.deleteApprovals.map((a) => (a.id === approval.id ? res.value : a)),
+      }));
+    }
+  }, []);
+
+  const rejectDelete = useCallback(async (approval: DirectoryDeleteApproval, reason: string) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.rejectDirectoryDelete(wsId, approval.id, reason);
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        deleteApprovals: prev.deleteApprovals.map((a) => (a.id === approval.id ? res.value : a)),
+      }));
+    }
+  }, []);
+
+  const approveWaiver = useCallback(async (waiver: Waiver, note: string) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.approveWaiver(wsId, waiver.id, {
+      expires_at: waiver.expires_at,
+      note,
+    });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        waivers: prev.waivers.map((w) => (w.id === waiver.id ? res.value : w)),
+      }));
+    }
+  }, []);
+
+  const rejectWaiver = useCallback(async (waiver: Waiver, reason: string) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.rejectWaiver(wsId, waiver.id, { reason });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        waivers: prev.waivers.map((w) => (w.id === waiver.id ? res.value : w)),
+      }));
+    }
+  }, []);
+
+  const runBuildTest = useCallback(async (nodeId: NodeId) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.submitBuildTest(wsId, {
+      kind: 'build_and_test',
+      requested_by_node: nodeId,
+      command_override: null,
+    });
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        lastNotice: {
+          kind: 'info',
+          text: res.value.coalesced
+            ? `Coalesced onto active build run ${res.value.run_id}.`
+            : `Submitted build run ${res.value.run_id} (queue #${res.value.queue_position}).`,
+        },
+      }));
+    }
+  }, []);
+
+  const sendPttTranscript = useCallback(
+    async (transcript: string) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const res = await client.sendPttTranscript(wsId, {
+        transcript,
+        focused_node_id: state.selectedNodeId,
+        last_announced_node_id: state.activeUtterance?.nodeId ?? null,
+        confirm_immediately: true,
+      });
+      if (res.ok) {
+        setState((prev) => ({
+          ...prev,
+          lastNotice: { kind: 'info', text: res.value.envelope_preview },
+        }));
+      } else {
+        setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+      }
+    },
+    [state.activeUtterance?.nodeId, state.selectedNodeId],
+  );
+
+  return {
+    state,
+    client: clientRef.current,
+    previewTranscripts: null,
+    retryConnection: () => setConnectNonce((n) => n + 1),
+    selectWorkspace,
+    selectNode,
+    toggleSplitTerminal,
+    setParticipationMode,
+    setVoicePolicy,
+    toggleEmergencyBrake,
+    wakeNode,
+    ruleConflictAndNotifyBoth,
+    approveWaiverFromConflict,
+    trackInWatchlist,
+    sendBossMessage,
+    createSubdir,
+    designateMode,
+    promoteLeaf,
+    switchAgent,
+    handoffNode,
+    toggleWatchVoice,
+    requestDelete,
+    approveDelete,
+    rejectDelete,
+    approveWaiver,
+    rejectWaiver,
+    runBuildTest,
+    sendPttTranscript,
+    clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
+  };
+}
