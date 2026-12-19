@@ -1,19 +1,23 @@
-//! Delivers Mellos messages to a live agent by typing them into its terminal, one at a time,
-//! only while the terminal is quiet and has bracketed paste on. A fresh session first waits for
-//! the BOSS's first keystroke, and messages between units wait while the emergency stop is on.
+//! Delivers messages to a live agent by typing them into its terminal, one at a time, only
+//! while the terminal has bracketed paste on. What the BOSS sends is typed at once, as if the
+//! BOSS had typed it there; everything else waits for the terminal to be quiet. A fresh session
+//! first waits for the BOSS's first keystroke, and messages between units wait while the
+//! emergency stop is on.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mellos_core::data::identity::Sender;
 use mellos_pty::input_injection::{TerminalInputState, encode_pasted_message};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-/// How long the terminal must show no output and receive no keystrokes before a message is
-/// typed. Agent CLIs redraw a spinner while they work, so a quiet terminal is waiting for input.
+/// How long the terminal must show no output and receive no keystrokes before a message that
+/// is not the BOSS's is typed. Agent CLIs redraw a spinner while they work, so a quiet terminal
+/// is waiting for input.
 const QUIET: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(200);
 
@@ -21,9 +25,35 @@ const POLL: Duration = Duration::from_millis(200);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QueuedTerminalMessage {
     pub rendered: String,
-    /// `true` for what the BOSS and Mellos itself say; `false` for a message from another unit,
-    /// which waits while the emergency stop is on.
-    pub passes_emergency_stop: bool,
+    pub origin: MessageOrigin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageOrigin {
+    Boss,
+    Mellos,
+    /// Another unit: waits while the emergency stop is on.
+    Unit,
+}
+
+impl From<&Sender> for MessageOrigin {
+    fn from(sender: &Sender) -> Self {
+        match sender {
+            Sender::Boss { .. } => Self::Boss,
+            Sender::Mellos => Self::Mellos,
+            Sender::Superior(_) | Sender::Subordinate(_) => Self::Unit,
+        }
+    }
+}
+
+/// What the terminal can take at this moment.
+#[derive(Debug, Clone, Copy)]
+struct Readiness {
+    /// The program reads a pasted message as one input.
+    takes_paste: bool,
+    /// And neither the program nor the person has done anything for `QUIET`.
+    quiet: bool,
+    unit_messages_held: bool,
 }
 
 /// Live delivery readiness snapshot for a hosted terminal mailbox.
@@ -107,12 +137,7 @@ impl TerminalMailboxes {
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
-    pub(crate) fn post(
-        &self,
-        pty_id: &PtyId,
-        rendered: String,
-        passes_emergency_stop: bool,
-    ) -> bool {
+    pub(crate) fn post(&self, pty_id: &PtyId, rendered: String, origin: MessageOrigin) -> bool {
         let guard = self.lock();
         let Some(handle) = guard.get(pty_id) else {
             return false;
@@ -121,7 +146,7 @@ impl TerminalMailboxes {
             .tx
             .send(MailboxCommand::Enqueue(QueuedTerminalMessage {
                 rendered,
-                passes_emergency_stop,
+                origin,
             }))
             .is_ok()
         {
@@ -184,19 +209,29 @@ impl TerminalMailboxes {
     }
 }
 
-/// Removes and returns the next message that may be typed now.
+/// Removes and returns the next message that may be typed now. A message passes the messages
+/// of other units that still wait, and nothing passes what Mellos itself says.
 fn pop_next_eligible(
     pending: &mut VecDeque<QueuedTerminalMessage>,
-    unit_messages_held: bool,
+    ready: Readiness,
 ) -> Option<(usize, QueuedTerminalMessage)> {
-    let idx = if unit_messages_held {
-        pending.iter().position(|msg| msg.passes_emergency_stop)?
-    } else if pending.is_empty() {
-        return None;
-    } else {
-        0
-    };
-    pending.remove(idx).map(|msg| (idx, msg))
+    let mut idx = None;
+    for (at, message) in pending.iter().enumerate() {
+        let typed_now = match message.origin {
+            MessageOrigin::Boss => ready.takes_paste,
+            MessageOrigin::Mellos => ready.quiet,
+            MessageOrigin::Unit => ready.quiet && !ready.unit_messages_held,
+        };
+        if typed_now {
+            idx = Some(at);
+            break;
+        }
+        if message.origin != MessageOrigin::Unit {
+            break;
+        }
+    }
+    let idx = idx?;
+    pending.remove(idx).map(|message| (idx, message))
 }
 
 fn sync_mailbox_status(
@@ -279,10 +314,15 @@ async fn deliver(
                     awaits_boss_key = false;
                     sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
                 }
-                if awaits_boss_key || !state.accepts_message(now, QUIET) {
+                if awaits_boss_key {
                     continue;
                 }
-                let Some((idx, message)) = pop_next_eligible(&mut pending, unit_messages_held) else {
+                let ready = Readiness {
+                    takes_paste: state.bracketed_paste(),
+                    quiet: state.accepts_message(now, QUIET),
+                    unit_messages_held,
+                };
+                let Some((idx, message)) = pop_next_eligible(&mut pending, ready) else {
                     continue;
                 };
                 match session.write_input(encode_pasted_message(&message.rendered)) {
@@ -317,28 +357,64 @@ async fn deliver(
 mod tests {
     use super::*;
 
-    fn message(rendered: &str, passes_emergency_stop: bool) -> QueuedTerminalMessage {
+    fn message(rendered: &str, origin: MessageOrigin) -> QueuedTerminalMessage {
         QueuedTerminalMessage {
             rendered: rendered.to_owned(),
-            passes_emergency_stop,
+            origin,
         }
     }
+
+    fn pop(queue: &mut VecDeque<QueuedTerminalMessage>, ready: Readiness) -> Option<String> {
+        pop_next_eligible(queue, ready).map(|(_, message)| message.rendered)
+    }
+
+    const BUSY: Readiness = Readiness {
+        takes_paste: true,
+        quiet: false,
+        unit_messages_held: false,
+    };
+    const QUIET_NOW: Readiness = Readiness {
+        takes_paste: true,
+        quiet: true,
+        unit_messages_held: false,
+    };
 
     #[test]
     fn unit_messages_wait_while_held_and_keep_their_order() {
         let mut queue = VecDeque::from([
-            message("from-superior", false),
-            message("stop-notice", true),
-            message("from-subordinate", false),
+            message("from-superior", MessageOrigin::Unit),
+            message("stop-notice", MessageOrigin::Mellos),
+            message("from-subordinate", MessageOrigin::Unit),
         ]);
+        let held = Readiness {
+            unit_messages_held: true,
+            ..QUIET_NOW
+        };
 
-        let (_, first) = pop_next_eligible(&mut queue, true).expect("the stop notice passes");
-        assert_eq!(first.rendered, "stop-notice");
-        assert!(pop_next_eligible(&mut queue, true).is_none());
+        assert_eq!(pop(&mut queue, held).as_deref(), Some("stop-notice"));
+        assert_eq!(pop(&mut queue, held), None);
+        assert_eq!(pop(&mut queue, QUIET_NOW).as_deref(), Some("from-superior"));
+        assert_eq!(
+            pop(&mut queue, QUIET_NOW).as_deref(),
+            Some("from-subordinate")
+        );
+    }
 
-        let (_, second) = pop_next_eligible(&mut queue, false).expect("released");
-        let (_, third) = pop_next_eligible(&mut queue, false).expect("released");
-        assert_eq!(second.rendered, "from-superior");
-        assert_eq!(third.rendered, "from-subordinate");
+    #[test]
+    fn the_boss_is_typed_while_the_agent_works_but_not_ahead_of_the_brief() {
+        let mut queue = VecDeque::from([
+            message("from-superior", MessageOrigin::Unit),
+            message("boss", MessageOrigin::Boss),
+        ]);
+        assert_eq!(pop(&mut queue, BUSY).as_deref(), Some("boss"));
+        assert_eq!(pop(&mut queue, BUSY), None);
+
+        let mut fresh = VecDeque::from([
+            message("brief", MessageOrigin::Mellos),
+            message("boss", MessageOrigin::Boss),
+        ]);
+        assert_eq!(pop(&mut fresh, BUSY), None);
+        assert_eq!(pop(&mut fresh, QUIET_NOW).as_deref(), Some("brief"));
+        assert_eq!(pop(&mut fresh, BUSY).as_deref(), Some("boss"));
     }
 }

@@ -15,6 +15,7 @@ use crate::events::ServerEvent;
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, StoredScreenshot, node_not_found};
 use crate::session_lifecycle::attachment_path;
+use crate::terminal_delivery::MessageOrigin;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BossMessageRequest {
@@ -221,7 +222,7 @@ impl Orchestrator {
             self.terminal_mailboxes.hold_unit_messages(pty_id, active);
             if active {
                 self.terminal_mailboxes
-                    .post(pty_id, stop_notice.clone(), true);
+                    .post(pty_id, stop_notice.clone(), MessageOrigin::Mellos);
             }
         }
         let _ = self.events.publish(

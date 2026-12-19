@@ -133,9 +133,12 @@ impl Orchestrator {
             })
             .ok()
             .flatten()?;
-        let passes_emergency_stop = matches!(envelope.sender, Sender::Boss { .. } | Sender::Mellos);
         self.terminal_mailboxes
-            .post(&pty_id, envelope.format_rendered(), passes_emergency_stop)
+            .post(
+                &pty_id,
+                envelope.format_rendered(),
+                (&envelope.sender).into(),
+            )
             .then_some(pty_id)
     }
 
@@ -472,8 +475,8 @@ fn session_opening_messages(
     now: TimestampMs,
 ) -> Vec<QueuedTerminalMessage> {
     let queued = |envelope: Envelope| QueuedTerminalMessage {
+        origin: (&envelope.sender).into(),
         rendered: envelope.format_rendered(),
-        passes_emergency_stop: true,
     };
     let mut messages = vec![queued(Envelope {
         sender: Sender::Mellos,
@@ -591,11 +594,6 @@ mod tests {
             from_a_directory[1]
                 .rendered
                 .contains("FROM: BOSS | PATH: Source/Combat")
-        );
-        assert!(
-            from_a_directory
-                .iter()
-                .all(|message| message.passes_emergency_stop)
         );
     }
 }
