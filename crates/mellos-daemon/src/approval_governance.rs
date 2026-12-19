@@ -486,39 +486,8 @@ impl Orchestrator {
                 .expect("updated approval exists")
         };
 
-        let tl_id = generate_prefixed_id("tl");
-        let entry = DecisionTimelineEntry {
-            id: TimelineEntryId::parse(&tl_id).expect("valid id"),
-            workspace_id: workspace_id.clone(),
-            branch,
-            node_id: updated.requested_by_node.clone(),
-            kind: TimelineEventKind::DirectoryApproval,
-            summary: NonEmptyText::parse(&format!(
-                "BOSS approved deletion of '{}'",
-                updated.target_rel_path
-            ))
-            .expect("non-empty"),
-            thought_id: None,
-            work_order_id: None,
-            group_id: None,
-            waiver_id: None,
-            commit_hash: None,
-            actor_label: NonEmptyText::parse("BOSS:triage_approval").expect("literal"),
-            created_at: now,
-        };
-        {
-            let conn = self
-                .store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            TimelineRepository::new(conn.conn()).append(&entry)?;
-        }
-        let _ = self.events.publish(
-            workspace_id.clone(),
-            ServerEvent::TimelineAppended {
-                entry: Box::new(TimelineEntryDto::from(&entry)),
-            },
-        );
+        let summary = format!("BOSS approved deletion of '{}'", updated.target_rel_path);
+        let tl_id = self.record_delete_decision(workspace_id, branch, &updated, &summary, now)?;
         self.reload_workspace(workspace_id)?;
 
         Ok(DeleteApprovalDecisionResponse {
@@ -568,19 +537,36 @@ impl Orchestrator {
                 .expect("updated approval exists")
         };
 
+        let summary = format!(
+            "BOSS rejected deletion of '{}': {}",
+            updated.target_rel_path,
+            reason.as_str()
+        );
+        let tl_id = self.record_delete_decision(workspace_id, branch, &updated, &summary, now)?;
+        self.reload_workspace(workspace_id)?;
+
+        Ok(DeleteApprovalDecisionResponse {
+            approval: DirectoryDeleteApprovalDto::from(&updated),
+            timeline_entry_id: tl_id,
+        })
+    }
+
+    fn record_delete_decision(
+        &self,
+        workspace_id: &WorkspaceId,
+        branch: NonEmptyText,
+        decided: &DirectoryDeleteApproval,
+        summary: &str,
+        now: TimestampMs,
+    ) -> Result<String, ApiError> {
         let tl_id = generate_prefixed_id("tl");
         let entry = DecisionTimelineEntry {
             id: TimelineEntryId::parse(&tl_id).expect("valid id"),
             workspace_id: workspace_id.clone(),
             branch,
-            node_id: updated.requested_by_node.clone(),
+            node_id: decided.requested_by_node.clone(),
             kind: TimelineEventKind::DirectoryApproval,
-            summary: NonEmptyText::parse(&format!(
-                "BOSS rejected deletion of '{}': {}",
-                updated.target_rel_path,
-                reason.as_str()
-            ))
-            .expect("non-empty"),
+            summary: NonEmptyText::parse(summary).expect("non-empty"),
             thought_id: None,
             work_order_id: None,
             group_id: None,
@@ -602,12 +588,7 @@ impl Orchestrator {
                 entry: Box::new(TimelineEntryDto::from(&entry)),
             },
         );
-        self.reload_workspace(workspace_id)?;
-
-        Ok(DeleteApprovalDecisionResponse {
-            approval: DirectoryDeleteApprovalDto::from(&updated),
-            timeline_entry_id: tl_id,
-        })
+        Ok(tl_id)
     }
 
     #[allow(clippy::too_many_arguments)]

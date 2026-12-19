@@ -606,17 +606,15 @@ impl Orchestrator {
             now,
         );
 
-        let thought_dto = ThoughtDto::from_domain(
-            &updated_thought,
+        let (thought_dto, order_dto) = conflict_ruling_dtos(
             workspace_id,
-            branch.as_str(),
+            &branch,
             &tree,
+            max_rounds,
+            &updated_thought,
             updated_order.as_ref(),
-            Some(ruling_text.as_str().to_owned()),
+            &ruling_text,
         );
-        let order_dto = updated_order
-            .as_ref()
-            .map(|o| WorkOrderDto::from_domain(o, workspace_id, branch.as_str(), max_rounds.get()));
         self.broadcast_conflict_ruling_events(
             workspace_id,
             &thought_dto,
@@ -1090,6 +1088,28 @@ fn collect_notified_nodes(
         nodes.push(sync_plan.primary_target.clone());
     }
     nodes
+}
+
+fn conflict_ruling_dtos(
+    workspace_id: &WorkspaceId,
+    branch: &NonEmptyText,
+    tree: &mellos_core::data::tree::TreeTopology,
+    max_rounds: std::num::NonZeroU8,
+    ruled_thought: &Thought,
+    updated_order: Option<&WorkOrder>,
+    ruling_text: &NonEmptyText,
+) -> (ThoughtDto, Option<WorkOrderDto>) {
+    let thought_dto = ThoughtDto::from_domain(
+        ruled_thought,
+        workspace_id,
+        branch.as_str(),
+        tree,
+        updated_order,
+        Some(ruling_text.as_str().to_owned()),
+    );
+    let order_dto = updated_order
+        .map(|o| WorkOrderDto::from_domain(o, workspace_id, branch.as_str(), max_rounds.get()));
+    (thought_dto, order_dto)
 }
 
 fn append_conflict_decisions_to_disk(

@@ -327,7 +327,7 @@ impl TestFixture {
 }
 
 #[tokio::test]
-async fn auth_fail_closed_origin_ws_tickets_and_channel_isolation() {
+async fn auth_fail_closed_origin_and_channel_isolation() {
     let mut fx = boot_fixture().await;
 
     // 1. Unauthenticated health succeeds without secrets.
@@ -429,7 +429,14 @@ async fn auth_fail_closed_origin_ws_tickets_and_channel_isolation() {
         .expect("spoofed agent");
     assert_eq!(spoofed_agent.status(), StatusCode::UNAUTHORIZED);
 
-    // 6. Single-use WS ticket: first connect succeeds + Ping->Pong; reuse fails!
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn ws_ticket_is_single_use() {
+    let mut fx = boot_fixture().await;
+
+    // First connect succeeds + Ping->Pong; reuse fails.
     let ticket = fx.fetch_ws_ticket().await;
     let ws_url = format!("{}/ws/events?ticket={ticket}", fx.ws_base_url());
     let (mut ws, _) = connect_async(&ws_url).await.expect("first ws connect");
@@ -789,6 +796,14 @@ async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
             .any(|a| a["node_id"] == "root" && a["effective_pulse"] == "red")
     );
 
+    verify_red_bubbled_to_source(&fx).await;
+
+    verify_conflict_ruling_and_causal_timeline(&fx, &source_tok, &order_id, &thought_id).await;
+    let _ = ev_ws.close(None).await;
+    fx.shutdown_daemon().await;
+}
+
+async fn verify_red_bubbled_to_source(fx: &TestFixture) {
     let tree: Value = fx
         .client
         .get(format!(
@@ -812,10 +827,6 @@ async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
     assert_eq!(source_node["own_pulse"], "green");
     assert_eq!(source_node["effective_pulse"], "red");
     assert_eq!(source_node["bubbled_red_count"], 1);
-
-    verify_conflict_ruling_and_causal_timeline(&fx, &source_tok, &order_id, &thought_id).await;
-    let _ = ev_ws.close(None).await;
-    fx.shutdown_daemon().await;
 }
 
 async fn verify_build_attribution(fx: &TestFixture) {
@@ -1408,6 +1419,12 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
     .await;
     assert_eq!(self_res["result"]["soft_pause_lifted"], false);
 
+    verify_approved_delete_is_listed(&fx, &approval_id).await;
+
+    fx.shutdown_daemon().await;
+}
+
+async fn verify_approved_delete_is_listed(fx: &TestFixture, approval_id: &str) {
     // Approve delete in ws_a -> `?status=approved` lists it cleanly.
     let _ = fx
         .client
@@ -1437,8 +1454,6 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
         .expect("approved json");
     assert_eq!(approved_list["approvals"].as_array().expect("arr").len(), 1);
     assert_eq!(approved_list["approvals"][0]["status"], "approved");
-
-    fx.shutdown_daemon().await;
 }
 
 async fn verify_preexisting_baseline_and_tamper(fx: &TestFixture) {

@@ -134,115 +134,114 @@ fn parse_globs(
     Ok(out)
 }
 
+fn parse_manager_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
+    reject_if_some(raw.allowed_deps.as_ref(), "manager", "allowed_deps")?;
+    reject_if_some(raw.public_api_globs.as_ref(), "manager", "public_api_globs")?;
+    reject_if_some(raw.allowed_readers.as_ref(), "manager", "allowed_readers")?;
+    reject_if_some(raw.approver.as_ref(), "manager", "approver")?;
+    reject_if_some(raw.expires_at.as_ref(), "manager", "expires_at")?;
+    let own_writable_globs = parse_globs(raw.own_writable_globs.take(), "own_writable_globs")?;
+    Ok(DirectoryMode::Manager { own_writable_globs })
+}
+
+fn parse_leaf_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
+    reject_if_some(
+        raw.own_writable_globs.as_ref(),
+        "leaf",
+        "own_writable_globs",
+    )?;
+    reject_if_some(raw.allowed_readers.as_ref(), "leaf", "allowed_readers")?;
+    reject_if_some(raw.approver.as_ref(), "leaf", "approver")?;
+    reject_if_some(raw.expires_at.as_ref(), "leaf", "expires_at")?;
+    let mut allowed_deps = Vec::new();
+    for dep in raw.allowed_deps.take().unwrap_or_default() {
+        let dep_id = NodeId::parse(&dep)
+            .map_err(|source| NodeParseError::InvalidAllowedDep { value: dep, source })?;
+        allowed_deps.push(dep_id);
+    }
+    let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
+    Ok(DirectoryMode::Leaf {
+        allowed_deps,
+        public_api_globs,
+    })
+}
+
+fn parse_contract_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
+    reject_if_some(
+        raw.own_writable_globs.as_ref(),
+        "contract",
+        "own_writable_globs",
+    )?;
+    reject_if_some(raw.allowed_deps.as_ref(), "contract", "allowed_deps")?;
+    reject_if_some(raw.expires_at.as_ref(), "contract", "expires_at")?;
+    let mut allowed_readers = Vec::new();
+    for reader in raw.allowed_readers.take().unwrap_or_default() {
+        let reader_id =
+            NodeId::parse(&reader).map_err(|source| NodeParseError::InvalidAllowedReader {
+                value: reader,
+                source,
+            })?;
+        allowed_readers.push(reader_id);
+    }
+    let approver = match raw.approver.take() {
+        Some(value) => ContractApprover::parse(&value)
+            .ok_or(NodeParseError::InvalidContractApprover { value })?,
+        None => ContractApprover::Parent,
+    };
+    let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
+    Ok(DirectoryMode::Contract {
+        allowed_readers,
+        approver,
+        public_api_globs,
+    })
+}
+
+fn parse_frozen_mode(raw: &RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
+    reject_if_some(
+        raw.own_writable_globs.as_ref(),
+        "frozen",
+        "own_writable_globs",
+    )?;
+    reject_if_some(raw.allowed_deps.as_ref(), "frozen", "allowed_deps")?;
+    reject_if_some(raw.public_api_globs.as_ref(), "frozen", "public_api_globs")?;
+    reject_if_some(raw.allowed_readers.as_ref(), "frozen", "allowed_readers")?;
+    reject_if_some(raw.approver.as_ref(), "frozen", "approver")?;
+    reject_if_some(raw.expires_at.as_ref(), "frozen", "expires_at")?;
+    Ok(DirectoryMode::Frozen)
+}
+
+fn parse_sandbox_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
+    reject_if_some(
+        raw.own_writable_globs.as_ref(),
+        "sandbox",
+        "own_writable_globs",
+    )?;
+    reject_if_some(raw.allowed_deps.as_ref(), "sandbox", "allowed_deps")?;
+    reject_if_some(raw.public_api_globs.as_ref(), "sandbox", "public_api_globs")?;
+    reject_if_some(raw.allowed_readers.as_ref(), "sandbox", "allowed_readers")?;
+    reject_if_some(raw.approver.as_ref(), "sandbox", "approver")?;
+    let expires_at = match raw.expires_at.take() {
+        Some(ts) => Some(
+            ts.parse()
+                .map_err(|source| NodeParseError::InvalidSandboxExpiry { source })?,
+        ),
+        None => None,
+    };
+    Ok(DirectoryMode::Sandbox { expires_at })
+}
+
 /// Parses the mode and its mode-specific fields, taking them out of `raw`.
 fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    let mode = match raw.mode.trim() {
-        "manager" => {
-            reject_if_some(raw.allowed_deps.as_ref(), "manager", "allowed_deps")?;
-            reject_if_some(raw.public_api_globs.as_ref(), "manager", "public_api_globs")?;
-            reject_if_some(raw.allowed_readers.as_ref(), "manager", "allowed_readers")?;
-            reject_if_some(raw.approver.as_ref(), "manager", "approver")?;
-            reject_if_some(raw.expires_at.as_ref(), "manager", "expires_at")?;
-            let own_writable_globs =
-                parse_globs(raw.own_writable_globs.take(), "own_writable_globs")?;
-            DirectoryMode::Manager { own_writable_globs }
-        }
-        "leaf" => {
-            reject_if_some(
-                raw.own_writable_globs.as_ref(),
-                "leaf",
-                "own_writable_globs",
-            )?;
-            reject_if_some(raw.allowed_readers.as_ref(), "leaf", "allowed_readers")?;
-            reject_if_some(raw.approver.as_ref(), "leaf", "approver")?;
-            reject_if_some(raw.expires_at.as_ref(), "leaf", "expires_at")?;
-            let mut allowed_deps = Vec::new();
-            if let Some(raw_deps) = raw.allowed_deps.take() {
-                for dep in raw_deps {
-                    let dep_id = NodeId::parse(&dep).map_err(|source| {
-                        NodeParseError::InvalidAllowedDep { value: dep, source }
-                    })?;
-                    allowed_deps.push(dep_id);
-                }
-            }
-            let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
-            DirectoryMode::Leaf {
-                allowed_deps,
-                public_api_globs,
-            }
-        }
-        "contract" => {
-            reject_if_some(
-                raw.own_writable_globs.as_ref(),
-                "contract",
-                "own_writable_globs",
-            )?;
-            reject_if_some(raw.allowed_deps.as_ref(), "contract", "allowed_deps")?;
-            reject_if_some(raw.expires_at.as_ref(), "contract", "expires_at")?;
-            let mut allowed_readers = Vec::new();
-            if let Some(raw_readers) = raw.allowed_readers.take() {
-                for reader in raw_readers {
-                    let reader_id = NodeId::parse(&reader).map_err(|source| {
-                        NodeParseError::InvalidAllowedReader {
-                            value: reader,
-                            source,
-                        }
-                    })?;
-                    allowed_readers.push(reader_id);
-                }
-            }
-            let approver = match raw.approver.take() {
-                Some(value) => ContractApprover::parse(&value)
-                    .ok_or(NodeParseError::InvalidContractApprover { value })?,
-                None => ContractApprover::Parent,
-            };
-            let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
-            DirectoryMode::Contract {
-                allowed_readers,
-                approver,
-                public_api_globs,
-            }
-        }
-        "frozen" => {
-            reject_if_some(
-                raw.own_writable_globs.as_ref(),
-                "frozen",
-                "own_writable_globs",
-            )?;
-            reject_if_some(raw.allowed_deps.as_ref(), "frozen", "allowed_deps")?;
-            reject_if_some(raw.public_api_globs.as_ref(), "frozen", "public_api_globs")?;
-            reject_if_some(raw.allowed_readers.as_ref(), "frozen", "allowed_readers")?;
-            reject_if_some(raw.approver.as_ref(), "frozen", "approver")?;
-            reject_if_some(raw.expires_at.as_ref(), "frozen", "expires_at")?;
-            DirectoryMode::Frozen
-        }
-        "sandbox" => {
-            reject_if_some(
-                raw.own_writable_globs.as_ref(),
-                "sandbox",
-                "own_writable_globs",
-            )?;
-            reject_if_some(raw.allowed_deps.as_ref(), "sandbox", "allowed_deps")?;
-            reject_if_some(raw.public_api_globs.as_ref(), "sandbox", "public_api_globs")?;
-            reject_if_some(raw.allowed_readers.as_ref(), "sandbox", "allowed_readers")?;
-            reject_if_some(raw.approver.as_ref(), "sandbox", "approver")?;
-            let expires_at = match raw.expires_at.take() {
-                Some(ts) => Some(
-                    ts.parse()
-                        .map_err(|source| NodeParseError::InvalidSandboxExpiry { source })?,
-                ),
-                None => None,
-            };
-            DirectoryMode::Sandbox { expires_at }
-        }
-        other => {
-            return Err(NodeParseError::InvalidMode {
-                value: other.to_owned(),
-            });
-        }
-    };
-
-    Ok(mode)
+    match raw.mode.trim() {
+        "manager" => parse_manager_mode(raw),
+        "leaf" => parse_leaf_mode(raw),
+        "contract" => parse_contract_mode(raw),
+        "frozen" => parse_frozen_mode(raw),
+        "sandbox" => parse_sandbox_mode(raw),
+        other => Err(NodeParseError::InvalidMode {
+            value: other.to_owned(),
+        }),
+    }
 }
 
 /// Parses `<dir>/.mellos/node.toml` once at the boundary into a valid-by-construction `ManagedNode`.

@@ -42,11 +42,34 @@ use crate::ws_handlers::{ws_events_handler, ws_pty_handler};
 
 /// Constructs the complete Axum router for `mellosd` covering every wire-protocol v1.0 route.
 pub fn build_router(orch: Arc<Orchestrator>) -> Router {
-    let api_routes = Router::new()
-        // §3.1 Health & WS Ticket
+    Router::new()
+        .merge(health_and_ticket_routes())
+        .merge(workspace_and_topology_routes())
+        .merge(session_routes())
+        .merge(thought_routes())
+        .merge(order_and_waiver_routes())
+        .merge(directory_approval_routes())
+        .merge(build_metrics_and_timeline_routes())
+        .merge(control_and_voice_routes())
+        .merge(agent_bridge_routes())
+        .merge(websocket_routes())
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&orch),
+            origin_and_cors_middleware,
+        ))
+        .with_state(orch)
+}
+
+/// §3.1 Health & WS Ticket
+fn health_and_ticket_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/auth/ws-ticket", post(ws_ticket_handler))
-        // §3.2 Workspaces & Tree Topology
+}
+
+/// §3.2 Workspaces & Tree Topology
+fn workspace_and_topology_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route("/api/v1/workspaces", get(list_workspaces_handler))
         .route("/api/v1/workspaces/open", post(open_workspace_handler))
         .route("/api/v1/workspaces/{id}/tree", get(get_tree_handler))
@@ -70,7 +93,11 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/reload",
             post(reload_workspace_handler),
         )
-        // §3.3 Sessions, Right-Click Open, Handoff, Failover & Screenshots
+}
+
+/// §3.3 Sessions, Right-Click Open, Handoff, Failover & Screenshots
+fn session_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route("/api/v1/open", post(open_path_handler))
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/wake",
@@ -109,7 +136,11 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready",
             post(confirm_terminal_ready_handler),
         )
-        // §3.4 Thoughts, Pulse & Conflict Rulings
+}
+
+/// §3.4 Thoughts, Pulse & Conflict Rulings
+fn thought_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route(
             "/api/v1/workspaces/{id}/thoughts",
             get(list_thoughts_handler),
@@ -126,7 +157,11 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/thoughts/{tid}/rule-conflict",
             post(rule_conflict_handler),
         )
-        // §3.5 Work Orders, Linked Groups & Waivers
+}
+
+/// §3.5 Work Orders, Linked Groups & Waivers
+fn order_and_waiver_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route(
             "/api/v1/workspaces/{id}/orders",
             get(list_orders_handler).post(create_order_handler),
@@ -148,7 +183,11 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/waivers/{wid}/reject",
             post(reject_waiver_handler),
         )
-        // §3.6 Directory Approvals
+}
+
+/// §3.6 Directory Approvals
+fn directory_approval_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route(
             "/api/v1/workspaces/{id}/approvals/directory-deletes",
             get(list_delete_approvals_handler),
@@ -165,7 +204,11 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/approvals/directory-deletes/{aid}/reject",
             post(reject_delete_handler),
         )
-        // §3.7 Serialized Build/Test Runner, Metrics & Causal Timeline
+}
+
+/// §3.7 Serialized Build/Test Runner, Metrics & Causal Timeline
+fn build_metrics_and_timeline_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route(
             "/api/v1/workspaces/{id}/build-test",
             post(submit_build_test_handler),
@@ -179,7 +222,11 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/timeline",
             get(get_timeline_handler),
         )
-        // §3.8 Controls & Voice
+}
+
+/// §3.8 Controls & Voice
+fn control_and_voice_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
         .route(
             "/api/v1/workspaces/{id}/participation-mode",
             put(participation_mode_handler),
@@ -196,18 +243,18 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
             "/api/v1/workspaces/{id}/voice/ptt-transcript",
             post(ptt_transcript_handler),
         )
-        // §3.9 Agent Internal Bridge
-        .route("/api/v1/agent/tool/{name}", post(agent_tool_handler))
-        // §4 WebSockets
-        .route("/ws/events", get(ws_events_handler))
-        .route("/ws/pty/{pty_id}", get(ws_pty_handler));
+}
 
-    api_routes
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&orch),
-            origin_and_cors_middleware,
-        ))
-        .with_state(orch)
+/// §3.9 Agent Internal Bridge
+fn agent_bridge_routes() -> Router<Arc<Orchestrator>> {
+    Router::new().route("/api/v1/agent/tool/{name}", post(agent_tool_handler))
+}
+
+/// §4 WebSockets
+fn websocket_routes() -> Router<Arc<Orchestrator>> {
+    Router::new()
+        .route("/ws/events", get(ws_events_handler))
+        .route("/ws/pty/{pty_id}", get(ws_pty_handler))
 }
 
 async fn origin_and_cors_middleware(
