@@ -10,7 +10,8 @@ use crate::adapter::{
 
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
 /// `--permission-mode bypassPermissions` never prompts, `--continue` resumes the most recent
-/// conversation in the current directory.
+/// conversation in the current directory, `--append-system-prompt-file` adds a file's text to
+/// the system prompt of a fresh and of a continued session alike.
 ///
 /// Claude Code 2.1 opens a fresh session at the input prompt when two things are on record in
 /// the person's own Claude files; otherwise it opens on a menu whose default is "No, exit":
@@ -103,6 +104,10 @@ impl AgentAdapter for ClaudeAdapter {
                 .is_some_and(|claude_json| claude_trusts_folder(&claude_json, working_dir))
     }
 
+    fn reads_brief_file(&self) -> bool {
+        true
+    }
+
     fn build_interactive_launch(
         &self,
         request: &LaunchRequest,
@@ -111,6 +116,8 @@ impl AgentAdapter for ClaudeAdapter {
         let mut args = vec![
             "--permission-mode".to_owned(),
             "bypassPermissions".to_owned(),
+            "--append-system-prompt-file".to_owned(),
+            request.brief_file.display().to_string(),
         ];
         if request.start_mode == SessionStartMode::ContinueLastInDir {
             args.push("--continue".to_owned());

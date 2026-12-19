@@ -123,6 +123,8 @@ pub struct LaunchRequest {
     pub node_id: NodeId,
     pub launch_id: NonEmptyText,
     pub working_dir: PathBuf,
+    /// The unit's session brief, written before the launch.
+    pub brief_file: PathBuf,
     pub daemon_url: LoopbackDaemonUrl,
     pub start_mode: SessionStartMode,
 }
@@ -170,6 +172,9 @@ pub trait AgentAdapter: fmt::Debug + Send + Sync {
     /// Whether a session with no conversation to continue opens in `working_dir` at the input
     /// prompt, with no choice screen (folder trust, first-run notice) in front of it.
     fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool;
+    /// Whether the launch makes the agent read `LaunchRequest::brief_file` as standing
+    /// instructions by itself. When it does not, the brief has to be typed to it as a message.
+    fn reads_brief_file(&self) -> bool;
     fn build_interactive_launch(
         &self,
         request: &LaunchRequest,

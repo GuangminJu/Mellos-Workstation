@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ use serde_json::json;
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
-use crate::runtime_files::DAEMON_PRIVATE_ENV;
+use crate::runtime_files::{DAEMON_PRIVATE_ENV, atomic_write_bytes};
 use crate::security::AgentPrincipal;
 use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage};
 use crate::workspace_loader::node_abs_dir;
@@ -331,7 +332,7 @@ impl Orchestrator {
             })
             .transpose()?;
 
-        let (agent, working_dir, launched_here_before, emergency_brake_active, first_messages) =
+        let (agent, working_dir, launched_here_before, emergency_brake_active, brief, image_paths) =
             self.with_workspace(workspace_id, |ws| {
                 let node = ws
                     .config
@@ -352,13 +353,8 @@ impl Orchestrator {
                     node_abs_dir(&ws.repo_root, node.dir()),
                     launched_here_before,
                     ws.emergency_brake_active,
-                    session_opening_messages(
-                        brief,
-                        req.initial_prompt.as_deref(),
-                        focus_path,
-                        image_paths,
-                        now,
-                    ),
+                    brief,
+                    image_paths,
                 ))
             })?;
 
@@ -371,6 +367,18 @@ impl Orchestrator {
         };
         let adapter =
             resolve_adapter(&agent, &self.custom_agents).map_err(|err| agent_unavailable(&err))?;
+        let brief_file = working_dir.join(".mellos").join("BRIEF.md");
+        if fs::read(&brief_file).ok().as_deref() != Some(brief.as_str().as_bytes()) {
+            atomic_write_bytes(&brief_file, brief.as_str().as_bytes())
+                .map_err(|err| ApiError::internal(format!("cannot write the brief: {err}")))?;
+        }
+        let first_messages = session_opening_messages(
+            (!adapter.reads_brief_file()).then_some(brief),
+            req.initial_prompt.as_deref(),
+            focus_path,
+            image_paths,
+            now,
+        );
         let start_mode = if !req.force_fresh_session
             && adapter.has_conversation_to_continue(&working_dir, launched_here_before)
         {
@@ -404,6 +412,7 @@ impl Orchestrator {
                     node_id: node_id.clone(),
                     launch_id: launch_id.clone(),
                     working_dir,
+                    brief_file,
                     daemon_url,
                     start_mode,
                 },
@@ -500,10 +509,11 @@ fn build_spawn_spec(launch: &LaunchSpec, mellos_bin: &Path) -> Result<SpawnSpec,
     Ok(spawn_spec)
 }
 
-/// What a starting agent is told first: the session brief, then what the BOSS asked for when
-/// the BOSS started it with a prompt or from a directory.
+/// What is typed to a starting agent first: the session brief, when its launch did not make it
+/// read the brief by itself, then what the BOSS asked for when the BOSS started it with a
+/// prompt or from a directory.
 fn session_opening_messages(
-    brief: NonEmptyText,
+    typed_brief: Option<NonEmptyText>,
     initial_prompt: Option<&str>,
     focus_path: Option<RelDirPath>,
     image_paths: Vec<NonEmptyText>,
@@ -513,12 +523,17 @@ fn session_opening_messages(
         origin: (&envelope.sender).into(),
         rendered: envelope.format_rendered(),
     };
-    let mut messages = vec![queued(Envelope {
-        sender: Sender::Mellos,
-        body: brief,
-        image_attachments: Vec::new(),
-        created_at: now,
-    })];
+    let mut messages: Vec<QueuedTerminalMessage> = typed_brief
+        .map(|brief| {
+            queued(Envelope {
+                sender: Sender::Mellos,
+                body: brief,
+                image_attachments: Vec::new(),
+                created_at: now,
+            })
+        })
+        .into_iter()
+        .collect();
 
     let boss_body = initial_prompt
         .and_then(|prompt| NonEmptyText::parse(prompt).ok())
@@ -617,12 +632,16 @@ mod tests {
         let brief = NonEmptyText::parse("# Mellos session brief").expect("brief");
         let now = TimestampMs::from_epoch_ms(1_700_000_000_000);
 
-        let brief_only = session_opening_messages(brief.clone(), None, None, Vec::new(), now);
+        let brief_only = session_opening_messages(Some(brief.clone()), None, None, Vec::new(), now);
         assert_eq!(brief_only.len(), 1);
         assert!(brief_only[0].rendered.contains("FROM: MELLOS"));
+        assert_eq!(
+            session_opening_messages(None, None, None, Vec::new(), now),
+            Vec::new()
+        );
 
         let from_a_directory = session_opening_messages(
-            brief,
+            Some(brief),
             None,
             Some(RelDirPath::parse("Source/Combat").expect("dir")),
             Vec::new(),

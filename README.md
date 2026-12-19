@@ -74,6 +74,7 @@ mellos daemon stop          # 停掉后台服务和全部 Agent
 
 - `node.toml`：`schema_version`、`id`、`display_name`、`agent`，只有这四项。
 - `CHARTER.md`：这个单元负责什么，自由文本，Agent 启动时会读到自己和所有上级的。
+- `BRIEF.md`：Mellos 每次启动这个单元的 Agent 前生成的启动说明（它是谁、上下级是谁、章程、约定）。Claude 启动时直接把它当作自己的固定说明读入，不会作为一条消息出现在对话里；其他 Agent 目前还是在终端里收到这段文字。不要手改，会被覆盖。
 
 项目根的 `.mellos/project.toml` 只有 `schema_version` 和项目名 `name`。同时运行多少个 Agent 没有上限，Mellos 不会为了腾位置停掉谁；上级派活时自己决定唤醒几个。出现别的字段会报错并指出是哪个。改了这些文件会自动生效。
 

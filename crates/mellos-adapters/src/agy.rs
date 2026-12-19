@@ -47,6 +47,10 @@ impl AgentAdapter for AgyAdapter {
         true
     }
 
+    fn reads_brief_file(&self) -> bool {
+        false
+    }
+
     fn build_interactive_launch(
         &self,
         request: &LaunchRequest,

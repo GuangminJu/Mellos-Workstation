@@ -58,7 +58,10 @@ running configuration stays and the error is shown in the tree snapshot (`topolo
 
 ## The session brief
 
-When a unit's agent starts it is told, in this order:
+Before each launch Mellos writes the brief to `<unit dir>/.mellos/BRIEF.md`. An agent whose
+program can take standing instructions from a file at launch (Claude) reads it that way, on a
+fresh and on a continued session alike, and nothing is typed into its terminal. Any other
+agent gets the same text typed as its first message. The brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;

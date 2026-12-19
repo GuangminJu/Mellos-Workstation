@@ -18,6 +18,7 @@ fn request(start_mode: SessionStartMode) -> LaunchRequest {
         node_id: NodeId::parse("source/game-core").unwrap(),
         launch_id: NonEmptyText::parse("launch_01").unwrap(),
         working_dir: PathBuf::from("C:/Projects/AGame/Source/GameCore"),
+        brief_file: PathBuf::from("C:/Projects/AGame/Source/GameCore/.mellos/BRIEF.md"),
         daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
         start_mode,
     }
