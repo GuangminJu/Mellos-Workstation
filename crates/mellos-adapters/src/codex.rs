@@ -12,6 +12,7 @@ use crate::adapter::{
 /// session of the current directory (`--all` would disable that filter).
 /// `--no-daemon` keeps each hosted node isolated under its ConPTY Job Object and prevents
 /// Windows elevated (`High` integrity) launch failures against a non-elevated background server.
+/// `--no-alt-screen` keeps the conversation in the hosting terminal's scrollback.
 /// `-c check_for_update_on_startup=false` is a per-launch override; Codex runs with the user's
 /// own `CODEX_HOME`, so its login and config stay the user's.
 #[derive(Debug, Clone)]
@@ -97,6 +98,9 @@ impl AgentAdapter for CodexAdapter {
         // Always run standalone under the node's ConPTY Job Object; on Windows elevated
         // processes fail to connect to a non-elevated shared Codex background server.
         args.push("--no-daemon".to_owned());
+        // Codex otherwise takes the whole screen and the mouse wheel; inline, its history goes
+        // to the terminal's own scrollback, which the wheel and the scrollbar move through.
+        args.push("--no-alt-screen".to_owned());
         args.push("-C".to_owned());
         args.push(request.working_dir.display().to_string());
         // Otherwise Codex can open on an update menu whose default runs `npm install -g`.
