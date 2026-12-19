@@ -35,21 +35,6 @@ pub struct InitOutcome {
     pub written_files: Vec<PathBuf>,
 }
 
-pub const DEFAULT_INIT_AGENT: &str = "agy";
-
-impl InitOptions {
-    /// What `mellos init <path>` means with no further arguments.
-    #[must_use]
-    pub fn with_defaults(path: PathBuf) -> Self {
-        Self {
-            path,
-            name: None,
-            agent: DEFAULT_INIT_AGENT.to_owned(),
-            force: false,
-        }
-    }
-}
-
 /// Makes the directory a workspace of one root unit.
 pub fn run_init_command(options: &InitOptions) -> Result<InitOutcome, InitError> {
     if !options.path.is_dir() {

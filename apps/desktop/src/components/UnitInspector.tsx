@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowLeftRight, ArrowUp, type LucideIcon } from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
 import type { MessageDirection, UnitMessage } from '../domain/message';
-import { findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
+import { AGENT_KINDS, findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
 import { RuntimeBadge } from './RuntimeBadge';
@@ -27,9 +27,10 @@ export interface UnitInspectorProps {
   readonly messages: readonly UnitMessage[];
   readonly charter: UnitCharter | null;
   readonly onSelectNode: (nodeId: NodeId) => void;
+  readonly onChangeAgent: (node: UnitNode, agent: string) => void;
 }
 
-export function UnitInspector({ tree, node, messages, charter, onSelectNode }: UnitInspectorProps) {
+export function UnitInspector({ tree, node, messages, charter, onSelectNode, onChangeAgent }: UnitInspectorProps) {
   const now = new Date();
   const locale = uiLanguage();
   const superior = findUnit(tree, node.parent_id);
@@ -62,7 +63,21 @@ export function UnitInspector({ tree, node, messages, charter, onSelectNode }: U
           )}
           <dl className="status-facts">
             <dt>Agent</dt>
-            <dd className="mono">{node.agent ?? t('none')}</dd>
+            <dd>
+              <select
+                className="control-select"
+                aria-label="Agent"
+                title={t('Which agent runs this unit. A change takes effect the next time the unit starts.')}
+                value={node.agent ?? ''}
+                onChange={(event) => onChangeAgent(node, event.target.value)}
+              >
+                {[...new Set([...(node.agent ? [node.agent] : []), ...AGENT_KINDS])].map((kind) => (
+                  <option key={kind} value={kind}>
+                    {kind}
+                  </option>
+                ))}
+              </select>
+            </dd>
             <dt>{t('Superior')}</dt>
             <dd>{superior ? unitLink(superior.id) : 'BOSS'}</dd>
             <dt>{t('Subordinates')}</dt>

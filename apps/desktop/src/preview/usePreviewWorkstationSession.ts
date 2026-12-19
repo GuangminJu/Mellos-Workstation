@@ -94,6 +94,10 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       return true;
     },
 
+    setUnitAgent() {
+      setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
+    },
+
     reportError: (text) => setState((prev) => withNotice(prev, 'error', text)),
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };

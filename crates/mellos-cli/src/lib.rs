@@ -24,7 +24,7 @@ use crate::daemon_bootstrap::{
     DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status, stop_daemon,
 };
 use crate::daemon_client::AgentDaemonClient;
-use crate::init_cmd::{DEFAULT_INIT_AGENT, InitOptions, run_init_command};
+use crate::init_cmd::{InitOptions, run_init_command};
 use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
@@ -95,7 +95,8 @@ pub enum CliCommand {
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = DEFAULT_INIT_AGENT)]
+        /// The agent that runs the root unit: claude, codex, agy, or a custom agent's name.
+        #[arg(long)]
         agent: String,
         #[arg(long)]
         force: bool,
@@ -191,6 +192,29 @@ fn confirm_on_console(question: &str) -> bool {
     )
 }
 
+/// Asks which agent runs the new project's root unit; an empty answer gives up.
+fn choose_agent_on_console() -> Option<String> {
+    const BUILT_IN: [&str; 3] = ["claude", "codex", "agy"];
+    loop {
+        eprint!("Which agent runs this project? 1) claude  2) codex  3) agy  (Enter to cancel): ");
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer).is_err() {
+            return None;
+        }
+        let answer = answer.trim().to_ascii_lowercase();
+        if answer.is_empty() {
+            return None;
+        }
+        let by_number = answer
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| BUILT_IN.get(number.checked_sub(1)?));
+        if let Some(agent) = by_number.or_else(|| BUILT_IN.iter().find(|name| **name == answer)) {
+            return Some((*agent).to_owned());
+        }
+    }
+}
+
 fn print_json<T: serde::Serialize>(value: &T) {
     if let Ok(rendered) = serde_json::to_string_pretty(value) {
         println!("{rendered}");
@@ -236,7 +260,13 @@ pub async fn run_cli(cli: Cli) -> i32 {
                     "Initialize a Mellos project in '{}'?",
                     options.path.display()
                 ))
-                && init_workspace(&InitOptions::with_defaults(options.path.clone()))
+                && let Some(agent) = choose_agent_on_console()
+                && init_workspace(&InitOptions {
+                    path: options.path.clone(),
+                    name: None,
+                    agent,
+                    force: false,
+                })
             {
                 attempt = open_path(&paths, &cli_exe, &options).await;
             }

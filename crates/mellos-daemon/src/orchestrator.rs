@@ -26,9 +26,7 @@ use crate::id_gen::{now_timestamp_ms, workspace_id_for_root};
 use crate::runtime_files::RuntimePaths;
 use crate::security::DaemonAuth;
 use crate::terminal_delivery::TerminalMailboxes;
-use crate::workspace_loader::{
-    LoadedWorkspaceConfig, initialize_minimal_workspace, load_workspace_from_disk,
-};
+use crate::workspace_loader::{LoadedWorkspaceConfig, load_workspace_from_disk};
 
 #[derive(Debug, Clone)]
 pub struct StoredScreenshot {
@@ -92,7 +90,6 @@ pub struct WorkspaceContext {
 #[derive(Debug, Clone, Serialize)]
 pub struct OpenWorkspaceResponse {
     pub workspace: WorkspaceSummaryDto,
-    pub initialized: bool,
 }
 
 #[derive(Debug)]
@@ -241,7 +238,7 @@ impl Orchestrator {
                 eprintln!("mellosd: workspace '{root}' not restored: .mellos/project.toml is gone");
                 continue;
             }
-            if let Err(err) = self.open_workspace(root, false, None) {
+            if let Err(err) = self.open_workspace(root) {
                 eprintln!("mellosd: workspace '{root}' not restored: {}", err.message);
             }
         }
@@ -256,12 +253,7 @@ impl Orchestrator {
         guard.values().map(build_workspace_summary).collect()
     }
 
-    pub fn open_workspace(
-        &self,
-        raw_repo_root: &str,
-        initialize_if_missing: bool,
-        default_agent: Option<AgentKind>,
-    ) -> Result<OpenWorkspaceResponse, ApiError> {
+    pub fn open_workspace(&self, raw_repo_root: &str) -> Result<OpenWorkspaceResponse, ApiError> {
         let repo_root = RepoRoot::parse(raw_repo_root)
             .map_err(|err| ApiError::invalid_request(format!("invalid repo_root: {err}")))?;
         let root_path = PathBuf::from(repo_root.as_str());
@@ -275,30 +267,7 @@ impl Orchestrator {
         if let Ok(summary) =
             self.with_workspace(&workspace_id, |ws| Ok(build_workspace_summary(ws)))
         {
-            return Ok(OpenWorkspaceResponse {
-                workspace: summary,
-                initialized: false,
-            });
-        }
-
-        let initialized = !root_path.join(".mellos").join("project.toml").exists();
-        if initialized {
-            if !initialize_if_missing {
-                return Err(ApiError::unprocessable(
-                    ApiErrorCode::TopologyValidationFailed,
-                    format!("missing .mellos/project.toml in '{repo_root}'"),
-                    json!({ "repo_root": repo_root.as_str() }),
-                ));
-            }
-            let dir_name = root_path.file_name().and_then(|name| name.to_str());
-            let name = NonEmptyText::parse(dir_name.unwrap_or("Workspace"))
-                .map_err(|err| ApiError::invalid_request(format!("invalid project name: {err}")))?;
-            initialize_minimal_workspace(
-                &repo_root,
-                &name,
-                default_agent.unwrap_or(AgentKind::Agy),
-            )
-            .map_err(|err| ApiError::internal(format!("failed initializing workspace: {err}")))?;
+            return Ok(OpenWorkspaceResponse { workspace: summary });
         }
 
         let loaded = load_workspace_from_disk(&repo_root).map_err(|err| {
@@ -349,10 +318,7 @@ impl Orchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(workspace_id, ctx);
 
-        Ok(OpenWorkspaceResponse {
-            workspace: summary,
-            initialized,
-        })
+        Ok(OpenWorkspaceResponse { workspace: summary })
     }
 
     /// Records the workspace and returns what the store keeps of it from earlier runs.

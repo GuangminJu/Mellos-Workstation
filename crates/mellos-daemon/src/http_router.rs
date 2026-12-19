@@ -94,6 +94,10 @@ fn node_routes() -> Router<Arc<Orchestrator>> {
             post(confirm_terminal_ready_handler),
         )
         .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/agent",
+            put(unit_agent_handler),
+        )
+        .route(
             "/api/v1/workspaces/{id}/nodes/{node}/charter",
             get(node_charter_handler),
         )
@@ -202,9 +206,6 @@ async fn list_workspaces_handler(
 #[derive(Deserialize)]
 struct OpenWorkspaceBody {
     repo_root: String,
-    #[serde(default)]
-    initialize_if_missing: bool,
-    default_agent: Option<String>,
 }
 
 async fn open_workspace_handler(
@@ -213,13 +214,7 @@ async fn open_workspace_handler(
     Json(body): Json<OpenWorkspaceBody>,
 ) -> Result<Json<Value>, ApiError> {
     orch.auth().authenticate_boss(&headers)?;
-    let default_agent = match body.default_agent {
-        Some(raw) if !raw.trim().is_empty() => Some(AgentKind::parse(&raw).map_err(|err| {
-            ApiError::invalid_request(format!("invalid default_agent '{raw}': {err}"))
-        })?),
-        _ => None,
-    };
-    let resp = orch.open_workspace(&body.repo_root, body.initialize_if_missing, default_agent)?;
+    let resp = orch.open_workspace(&body.repo_root)?;
     Ok(Json(json!(resp)))
 }
 
@@ -323,6 +318,27 @@ async fn node_charter_handler(
     let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
     let resp = orch.get_node_charter(&ws_id, &node_id)?;
     Ok(Json(json!(resp)))
+}
+
+#[derive(Deserialize)]
+struct UnitAgentBody {
+    agent: String,
+}
+
+async fn unit_agent_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<UnitAgentBody>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    let agent = AgentKind::parse(&body.agent).map_err(|err| {
+        ApiError::invalid_request(format!("invalid agent '{}': {err}", body.agent))
+    })?;
+    orch.set_unit_agent(&ws_id, &node_id, agent)?;
+    Ok(Json(json!({ "node_id": node_id })))
 }
 
 async fn confirm_terminal_ready_handler(

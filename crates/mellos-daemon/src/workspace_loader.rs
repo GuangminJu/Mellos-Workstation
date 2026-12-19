@@ -2,15 +2,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
+use mellos_core::data::node::{ManagedNode, NodeId};
 use mellos_core::data::paths::{RelDirPath, RepoRoot};
 use mellos_core::data::project::ProjectConfig;
-use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::tree::TreeTopology;
-use mellos_core::parse::node_parser::parse_node_toml;
+use mellos_core::parse::node_parser::{parse_node_toml, render_node_toml};
 use mellos_core::parse::project_parser::parse_project_toml;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
-use mellos_core::rules::unit_files::{UnitFiles, new_workspace_files, unit_files};
+use mellos_core::rules::unit_files::{UnitFiles, unit_files};
 use thiserror::Error;
 
 use crate::dto::UnmanagedDirDto;
@@ -197,21 +196,6 @@ fn read_charter(path: &Path) -> Result<Option<String>, WorkspaceLoadError> {
     }
 }
 
-/// Makes `repo_root` a workspace with one root unit.
-pub fn initialize_minimal_workspace(
-    repo_root: &RepoRoot,
-    project_name: &NonEmptyText,
-    root_agent: AgentKind,
-) -> Result<(), RuntimeFileError> {
-    let files = new_workspace_files(project_name, root_agent);
-    let mellos_dir = node_mellos_dir(repo_root, &RelDirPath::root());
-    atomic_write_bytes(
-        &mellos_dir.join("project.toml"),
-        files.project_toml.as_bytes(),
-    )?;
-    write_unit_files_to(&mellos_dir, &files.root)
-}
-
 /// Writes `<unit dir>/.mellos/node.toml` and `CHARTER.md`, creating the directory when needed.
 pub fn write_unit_files(
     repo_root: &RepoRoot,
@@ -221,6 +205,14 @@ pub fn write_unit_files(
     write_unit_files_to(
         &node_mellos_dir(repo_root, node.dir()),
         &unit_files(node, mission),
+    )
+}
+
+/// Replaces `<unit dir>/.mellos/node.toml` with what `node` says now.
+pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), RuntimeFileError> {
+    atomic_write_bytes(
+        &node_mellos_dir(repo_root, node.dir()).join("node.toml"),
+        render_node_toml(node).as_bytes(),
     )
 }
 
@@ -250,6 +242,10 @@ pub fn node_abs_dir(repo_root: &RepoRoot, dir: &RelDirPath) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use mellos_core::data::node::AgentKind;
+    use mellos_core::data::text::NonEmptyText;
+    use mellos_core::rules::unit_files::new_workspace_files;
+
     use super::*;
 
     #[test]
@@ -259,7 +255,14 @@ mod tests {
         let root = RepoRoot::parse(&dir.display().to_string()).expect("repo root");
 
         let name = NonEmptyText::parse("AGame").expect("name");
-        initialize_minimal_workspace(&root, &name, AgentKind::Agy).expect("init workspace");
+        let files = new_workspace_files(&name, AgentKind::Agy);
+        let mellos_dir = node_mellos_dir(&root, &RelDirPath::root());
+        atomic_write_bytes(
+            &mellos_dir.join("project.toml"),
+            files.project_toml.as_bytes(),
+        )
+        .expect("project.toml");
+        write_unit_files_to(&mellos_dir, &files.root).expect("root unit files");
         let loaded = load_workspace_from_disk(&root).expect("load workspace");
         assert_eq!(loaded.project.name.as_str(), "AGame");
         assert_eq!(loaded.topology.root_id().as_str(), "root");

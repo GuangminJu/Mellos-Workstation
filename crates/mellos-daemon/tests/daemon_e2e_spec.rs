@@ -144,8 +144,7 @@ async fn boot_fixture() -> TestFixture {
         .post(format!("{}/api/v1/workspaces/open", daemon.base_url()))
         .header(HEADER_MELLOS_KEY, &daemon_key)
         .json(&json!({
-            "repo_root": repo_dir.to_string_lossy().replace('\\', "/"),
-            "initialize_if_missing": false
+            "repo_root": repo_dir.to_string_lossy().replace('\\', "/")
         }))
         .send()
         .await

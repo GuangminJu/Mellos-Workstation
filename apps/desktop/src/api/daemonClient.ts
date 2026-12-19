@@ -68,6 +68,7 @@ export interface DaemonClient {
     active: boolean,
   ): Promise<Result<{ readonly active: boolean; readonly reason: string | null }, ApiError>>;
   createUnit(workspaceId: WorkspaceId, request: NewUnitRequest): Promise<Result<NodeId, ApiError>>;
+  setUnitAgent(workspaceId: WorkspaceId, nodeId: NodeId, agent: string): Promise<Result<null, ApiError>>;
   wakeNode(workspaceId: WorkspaceId, nodeId: NodeId): Promise<Result<WakeOutcome, ApiError>>;
   /** Answers whether the message is already in the unit's terminal; false means it is queued. */
   sendBossMessage(
@@ -174,6 +175,10 @@ export function createHttpDaemonClient(options: {
           return readBrand(rec.value, 'node_id', 'nodes_create', parseNodeId);
         },
       );
+    },
+
+    setUnitAgent(workspaceId, nodeId, agent) {
+      return transport.requestJson('PUT', `${nodePath(workspaceId, nodeId)}/agent`, { agent }, () => ok(null));
     },
 
     wakeNode(workspaceId, nodeId) {

@@ -16,6 +16,7 @@ pub mod security;
 pub mod server;
 pub mod session_lifecycle;
 mod terminal_delivery;
+pub mod unit_agent;
 pub mod unit_creation;
 pub mod workspace_loader;
 pub mod ws_handlers;

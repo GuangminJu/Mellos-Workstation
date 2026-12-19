@@ -58,10 +58,10 @@ pnpm build
 
 ## 使用
 
-在项目目录上右键选“Open in Mellos Workstation”，或者：
+在项目目录上右键选“Open in Mellos Workstation”（新目录会先问你用哪个 Agent），或者：
 
 ```powershell
-mellos init .               # 在当前目录生成 .mellos/，把它变成最上面的单元
+mellos init . --agent claude  # 在当前目录生成 .mellos/，把它变成最上面的单元；必须指定 Agent（claude / codex / agy）
 mellos open <path>          # 打开管着 <path> 的那个单元的对话
 mellos daemon stop          # 停掉后台服务和全部 Agent
 ```

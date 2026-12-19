@@ -114,7 +114,7 @@ impl Orchestrator {
             return Ok(None);
         };
 
-        let opened = self.open_workspace(&workspace_dir.display().to_string(), false, None)?;
+        let opened = self.open_workspace(&workspace_dir.display().to_string())?;
         let (rel_dir, rel_display) = relative_dir_from_abs(
             &normalize_windows_path(abs_path),
             &opened.workspace.repo_root,

@@ -1,12 +1,9 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import type { NewUnitRequest } from '../api/daemonClient';
-import type { UnitNode } from '../domain/tree';
+import { AGENT_KINDS, type UnitNode } from '../domain/tree';
 import { t } from '../i18n/translate';
 import { directoryName } from '../rules/unitTreeLayout';
-
-/** The agent kinds the daemon has adapters for. */
-const AGENT_KINDS = ['claude', 'codex', 'agy', 'generic'] as const;
 
 export interface CreateUnitModalProps {
   /** The unit the new one will report to. */

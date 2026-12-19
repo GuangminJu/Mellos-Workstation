@@ -5,6 +5,9 @@ export const RUNTIME_STATES = ['Dormant', 'Working', 'Waiting', 'Crashed'] as co
 
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 
+/** The agent kinds the daemon has adapters for. */
+export const AGENT_KINDS = ['claude', 'codex', 'agy', 'generic'] as const;
+
 export interface UnitNode {
   readonly id: NodeId;
   readonly parent_id: NodeId | null;

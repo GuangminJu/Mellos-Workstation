@@ -344,6 +344,16 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
 
     sendBossMessage,
     createUnit,
+
+    setUnitAgent(node, agent) {
+      const at = target();
+      if (!at) return;
+      void at.client.setUnitAgent(at.workspaceId, node.id, agent).then((saved) => {
+        if (saved.ok) void loadTree(at.client, at.workspaceId, node.id);
+        else reportError(formatApiError(saved.error));
+      });
+    },
+
     reportError,
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };

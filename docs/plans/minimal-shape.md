@@ -88,7 +88,7 @@ agent gets the same text typed as its first message. The brief says, in this ord
 | `POST /api/v1/open` | | unchanged |
 | `GET`, `PUT /api/v1/settings/language` | | unchanged |
 | `GET /api/v1/workspaces` | | `{ "workspaces": [WorkspaceSummary] }` |
-| `POST /api/v1/workspaces/open` | unchanged | unchanged |
+| `POST /api/v1/workspaces/open` | `{ "repo_root" }` | `{ "workspace" }`; refused when the directory has no `.mellos/project.toml` (only `mellos init --agent` makes one) |
 | `GET /api/v1/workspaces/{id}/tree` | | `TreeSnapshot` |
 | `PUT /api/v1/workspaces/{id}/emergency-brake` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "mission" }` | `{ "node_id" }` |
@@ -96,6 +96,7 @@ agent gets the same text typed as its first message. The brief says, in this ord
 | `POST /api/v1/workspaces/{id}/nodes/{node}/boss-message` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/screenshot` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready` | unchanged | unchanged |
+| `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml`, and the unit's next start runs the new agent |
 | `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null }` |
 | `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
 
