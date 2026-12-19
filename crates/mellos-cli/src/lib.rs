@@ -15,7 +15,7 @@ pub mod shell_cmds;
 pub mod tool_catalog;
 pub mod tool_cmds;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use mellos_pty::protocol::PtyId;
@@ -27,7 +27,7 @@ use crate::daemon_bootstrap::{
 };
 use crate::daemon_client::AgentDaemonClient;
 use crate::init_cmd::{InitOptions, run_init_command};
-use crate::open_cmd::{OpenOptions, run_open_command};
+use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
 };
@@ -58,6 +58,10 @@ pub enum CliCommand {
         terminal: bool,
         #[arg(long)]
         agent: Option<String>,
+        /// Set by the Explorer right-click entry: its console closes with the process, so a
+        /// run that opened nothing waits for Enter before exiting.
+        #[arg(long, hide = true)]
+        from_explorer: bool,
     },
     /// Attach the local terminal directly to a live PTY session over binary WebSocket.
     Attach { pty_id: String },
@@ -172,6 +176,32 @@ fn load_agent_client(paths: &DaemonRuntimePaths) -> Result<AgentDaemonClient, St
         .map_err(|err| err.to_string())
 }
 
+/// Opens `options.path` in the desktop app or a terminal, reporting the outcome on the
+/// console. `false` when nothing was opened.
+async fn open_path(paths: &DaemonRuntimePaths, cli_exe: &Path, options: &OpenOptions) -> bool {
+    let client = match ensure_daemon_running(paths, cli_exe, DEFAULT_BOOTSTRAP_TIMEOUT).await {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("mellos open: {err}");
+            return false;
+        }
+    };
+    match run_open_command(&client, options, cli_exe).await {
+        Ok(OpenCommandOutcome::UnmanagedDirectory { guidance, .. }) => {
+            eprintln!("mellos open: {guidance}");
+            false
+        }
+        Ok(outcome) => {
+            print_json(&outcome);
+            true
+        }
+        Err(err) => {
+            eprintln!("mellos open: {err}");
+            false
+        }
+    }
+}
+
 fn print_json<T: serde::Serialize>(value: &T) {
     if let Ok(rendered) = serde_json::to_string_pretty(value) {
         println!("{rendered}");
@@ -196,31 +226,20 @@ pub async fn run_cli(cli: Cli) -> i32 {
             popup,
             terminal,
             agent,
+            from_explorer,
         } => {
-            let client =
-                match ensure_daemon_running(&paths, &cli_exe, DEFAULT_BOOTSTRAP_TIMEOUT).await {
-                    Ok(c) => c,
-                    Err(err) => {
-                        eprintln!("mellos open: {err}");
-                        return 1;
-                    }
-                };
             let options = OpenOptions {
                 path,
                 popup,
                 terminal,
                 agent,
             };
-            match run_open_command(&client, &options, &cli_exe).await {
-                Ok(outcome) => {
-                    print_json(&outcome);
-                    0
-                }
-                Err(err) => {
-                    eprintln!("mellos open: {err}");
-                    1
-                }
+            let opened = open_path(&paths, &cli_exe, &options).await;
+            if from_explorer && !opened {
+                eprintln!("Press Enter to close this window.");
+                let _ = std::io::stdin().read_line(&mut String::new());
             }
+            i32::from(!opened)
         }
 
         CliCommand::Attach { pty_id } => {

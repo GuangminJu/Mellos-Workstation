@@ -50,6 +50,14 @@ pnpm build
 
 桌面壳 `apps/desktop/src-tauri` 是独立于根 workspace 的 crate，用 Tauri CLI（`cargo install tauri-cli`）在 `apps/desktop` 下运行 `cargo tauri dev`。启动时它会自动拉起同目录的 `mellosd`。
 
+## 安装
+
+```powershell
+.\scripts\install.ps1
+```
+
+脚本以 release 模式编译 `mellos.exe`、`mellosd.exe`、`mellos-desktop.exe`，一起放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。三个程序必须在同一目录：`mellos open` 靠同目录的 `mellos-desktop.exe` 打开界面，后者靠同目录的 `mellosd.exe` 拉起守护进程。更新时重新运行脚本，它会先停掉正在运行的守护进程和桌面端。
+
 ## 使用
 
 ```powershell

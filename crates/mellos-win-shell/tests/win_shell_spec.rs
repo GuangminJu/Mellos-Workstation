@@ -63,7 +63,7 @@ fn context_menu_plan_generates_exact_hkcu_directory_and_background_verbs() {
         .unwrap();
     assert_eq!(
         open_verb.command_line,
-        r#""C:\Program Files\Mellos\mellos.exe" open "%V""#
+        r#""C:\Program Files\Mellos\mellos.exe" open "%V" --from-explorer"#
     );
 
     let popup_verb = plan
@@ -73,7 +73,7 @@ fn context_menu_plan_generates_exact_hkcu_directory_and_background_verbs() {
         .unwrap();
     assert_eq!(
         popup_verb.command_line,
-        r#""C:\Program Files\Mellos\mellos.exe" open "%V" --popup"#
+        r#""C:\Program Files\Mellos\mellos.exe" open "%V" --popup --from-explorer"#
     );
 
     // Disabling popup removes popup entries from install while keeping them in uninstall_subkeys.
