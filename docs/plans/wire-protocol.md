@@ -404,6 +404,14 @@ Issues a single-use, 30-second opaque ticket for browser/WebView WebSocket conne
   { "ticket": "wst_9f8a...", "expires_at": "2026-12-19T03:00:30Z" }
   ```
 
+#### `POST /api/v1/daemon/stop` *(Header: `X-Mellos-Key`)*
+Stops `mellosd`: every agent session is ended and the process exits, which releases the workspace directories. The response is sent before shutdown begins.
+- **Request**: `{}` (empty JSON object)
+- **Response `200`**:
+  ```json
+  { "stopping": true }
+  ```
+
 ---
 
 ### 3.2 Workspaces & Tree Topology *(Header: `X-Mellos-Key`)*

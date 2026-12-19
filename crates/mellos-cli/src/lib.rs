@@ -23,7 +23,7 @@ use mellos_pty::protocol::PtyId;
 use crate::attach_cmd::attach_pty;
 use crate::credentials::DaemonRuntimePaths;
 use crate::daemon_bootstrap::{
-    DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status,
+    DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status, stop_daemon,
 };
 use crate::daemon_client::AgentDaemonClient;
 use crate::init_cmd::{DEFAULT_INIT_AGENT, DEFAULT_INIT_GIT_MODE, InitOptions, run_init_command};
@@ -162,6 +162,8 @@ pub enum DaemonAction {
     Status,
     /// Ensure `mellosd` is running, auto-spawning sibling `mellosd.exe` if needed.
     Start,
+    /// Stop `mellosd` and every agent it runs, releasing the workspace directories.
+    Stop,
 }
 
 fn current_cli_exe() -> PathBuf {
@@ -429,6 +431,20 @@ pub async fn run_cli(cli: Cli) -> i32 {
                     }
                 }
             }
+            DaemonAction::Stop => match stop_daemon(&paths, DEFAULT_BOOTSTRAP_TIMEOUT).await {
+                Ok(true) => {
+                    eprintln!("mellos daemon stop: stopped");
+                    0
+                }
+                Ok(false) => {
+                    eprintln!("mellos daemon stop: no daemon is running");
+                    0
+                }
+                Err(err) => {
+                    eprintln!("mellos daemon stop: {err}");
+                    1
+                }
+            },
         },
 
         CliCommand::Init {

@@ -22,8 +22,15 @@ async fn main() {
         handle.paths().daemon_json_path.display()
     );
 
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        eprintln!("mellosd signal wait error: {err}");
+    tokio::select! {
+        interrupted = tokio::signal::ctrl_c() => {
+            if let Err(err) = interrupted {
+                eprintln!("mellosd signal wait error: {err}");
+            }
+        }
+        () = handle.orchestrator().stop_requested() => {
+            eprintln!("mellosd stopping on request");
+        }
     }
 
     handle.shutdown().await;

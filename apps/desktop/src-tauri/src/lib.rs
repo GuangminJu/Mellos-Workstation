@@ -1,6 +1,7 @@
 mod daemon_config;
 mod daemon_launcher;
 mod ptt_bridge;
+mod tray;
 mod window_launch;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -165,7 +166,18 @@ pub fn run() {
             let intent = parse_launch_args(argv);
             apply_launch_intent(app, intent);
         }))
+        .on_window_event(|window, event| {
+            // Agents keep working in the daemon after the window is gone, so closing the main
+            // window only hides it: the tray icon stays as the way back in and the way to quit.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
+            tray::install(app)?;
             let handle = app.handle();
             let mut initial_focus = None;
             match parse_launch_args(std::env::args()) {

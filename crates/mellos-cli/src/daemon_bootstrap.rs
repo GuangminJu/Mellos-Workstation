@@ -25,6 +25,8 @@ pub enum BootstrapError {
         timeout_ms: u128,
         log: PathBuf,
     },
+    #[error("mellosd accepted the stop request but was still answering after {timeout_ms}ms")]
+    StopTimedOut { timeout_ms: u128 },
     #[error("cannot open daemon log '{path}': {detail}")]
     LogUnavailable { path: PathBuf, detail: String },
     #[error("daemon client error: {0}")]
@@ -131,6 +133,32 @@ pub async fn ensure_daemon_running(
         binary: daemon_bin,
         timeout_ms: timeout.as_millis(),
         log: daemon_log_path(paths),
+    })
+}
+
+/// Stops a running `mellosd` and waits until it no longer answers, so its agents are gone
+/// and the workspace directories are released. `false` when none was running.
+pub async fn stop_daemon(
+    paths: &DaemonRuntimePaths,
+    timeout: Duration,
+) -> Result<bool, BootstrapError> {
+    let Ok(client) = BossDaemonClient::from_runtime_paths(paths) else {
+        return Ok(false);
+    };
+    if client.health().await.is_err() {
+        return Ok(false);
+    }
+    client.stop_daemon().await?;
+
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if client.health().await.is_err() {
+            return Ok(true);
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    Err(BootstrapError::StopTimedOut {
+        timeout_ms: timeout.as_millis(),
     })
 }
 

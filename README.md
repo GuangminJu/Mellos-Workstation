@@ -63,12 +63,17 @@ pnpm build
 ```powershell
 mellos init .               # 在仓库根生成最小可用的 .mellos/ 治理文件
 mellos daemon start         # 确保本机 mellosd 在运行
+mellos daemon stop          # 停掉 mellosd 和全部 Agent，释放工作区目录
 mellos open <path>          # 打开或附着到管辖 <path> 的目录负责人的活对话
 mellos tools                # 列出全部治理工具及其 JSON Schema
 mellos shell-install        # 注册资源管理器右键菜单（HKCU，免管理员）
 ```
 
 每个子命令的参数见 `mellos <command> --help`。`thought`、`status`、`dir`、`order`、`waiver`、`topology`、`build`、`tool` 是给受管 Agent 用的，需要守护进程签发的 `MELLOS_TOKEN`，人直接运行会报错。
+
+## 后台运行
+
+关掉主窗口只是把它隐藏：`mellosd` 和 Agent 继续在后台工作，并且占用着工作区目录（Windows 下无法移动、改名或删除）。系统托盘里的 Mellos 图标表示它还在运行，左键点击回到窗口，右键菜单里的“Quit and stop all agents”会停掉 `mellosd` 和全部 Agent 并释放目录；命令行等价于 `mellos daemon stop`。
 
 ## 信任模型
 

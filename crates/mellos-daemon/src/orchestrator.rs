@@ -176,6 +176,7 @@ pub struct Orchestrator {
     pub(crate) watch_tx: mpsc::UnboundedSender<WorkspaceWatchSignal>,
     pub(crate) tts_worker: Option<Arc<WinRtTtsWorker>>,
     pub(crate) workspaces: Mutex<BTreeMap<WorkspaceId, WorkspaceContext>>,
+    stop_requested: tokio::sync::Notify,
 }
 
 #[derive(Debug)]
@@ -212,7 +213,18 @@ impl Orchestrator {
             watch_tx: init.watch_tx,
             tts_worker: init.tts_worker,
             workspaces: Mutex::new(BTreeMap::new()),
+            stop_requested: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Asks the process hosting this daemon to shut it down.
+    pub fn request_stop(&self) {
+        self.stop_requested.notify_one();
+    }
+
+    /// Completes once [`Self::request_stop`] has been called.
+    pub async fn stop_requested(&self) {
+        self.stop_requested.notified().await;
     }
 
     #[must_use]

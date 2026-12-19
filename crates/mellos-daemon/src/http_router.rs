@@ -65,6 +65,7 @@ fn health_and_ticket_routes() -> Router<Arc<Orchestrator>> {
     Router::new()
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/auth/ws-ticket", post(ws_ticket_handler))
+        .route("/api/v1/daemon/stop", post(stop_daemon_handler))
 }
 
 /// §3.2 Workspaces & Tree Topology
@@ -313,6 +314,15 @@ async fn ws_ticket_handler(
         "ticket": issued.expose_for_response(),
         "expires_at": issued.expires_at(),
     })))
+}
+
+async fn stop_daemon_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    orch.request_stop();
+    Ok(Json(json!({ "stopping": true })))
 }
 
 async fn list_workspaces_handler(

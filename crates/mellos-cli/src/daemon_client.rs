@@ -297,6 +297,23 @@ impl BossDaemonClient {
         decode_json_or_api_error(resp).await
     }
 
+    /// Asks the daemon to end every agent session and exit.
+    pub async fn stop_daemon(&self) -> Result<(), DaemonClientError> {
+        let url = format!("{}/api/v1/daemon/stop", self.base_url.as_str());
+        let resp = self
+            .http
+            .post(&url)
+            .header(DAEMON_KEY_HEADER, self.key.header_value()?)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .map_err(|err| DaemonClientError::Transport {
+                detail: err.to_string(),
+            })?;
+        let _: serde_json::Value = decode_json_or_api_error(resp).await?;
+        Ok(())
+    }
+
     pub async fn request_ws_ticket(&self) -> Result<WsTicketResponse, DaemonClientError> {
         let url = format!("{}/api/v1/auth/ws-ticket", self.base_url.as_str());
         let resp = self
