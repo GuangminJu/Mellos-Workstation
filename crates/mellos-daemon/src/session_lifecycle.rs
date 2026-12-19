@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -687,7 +688,7 @@ impl Orchestrator {
     ) -> Result<WakeNodeResponse, ApiError> {
         let now = now_timestamp_ms();
         let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
-        let spawn_spec = build_spawn_spec(&prep)?;
+        let spawn_spec = build_spawn_spec(&prep, &self.mellos_bin)?;
 
         let session = self
             .pty_registry
@@ -950,8 +951,10 @@ impl Orchestrator {
         };
         // Agent CLIs open a fresh session on a choice screen (folder trust, first-run notices)
         // whose default an injected Enter would pick; Claude's defaults to "No, exit". A
-        // continued session in the same directory starts at the input prompt.
-        let awaits_boss_key = start_mode == SessionStartMode::Fresh;
+        // continued session in the same directory starts at the input prompt, and so does a
+        // fresh one of an agent that is launched with its directory already trusted.
+        let awaits_boss_key =
+            start_mode == SessionStartMode::Fresh && !caps.fresh_session_starts_at_prompt;
 
         let issued = self.issue_launch_spec(
             workspace_id,
@@ -1200,13 +1203,29 @@ struct PreparedNodeLaunch {
     cold_start_diff_injected: bool,
 }
 
-fn build_spawn_spec(prep: &PreparedNodeLaunch) -> Result<SpawnSpec, ApiError> {
+/// The search path for an agent's shell: the daemon's own, led by the directory holding
+/// `mellos`, so the bare command `mellos` runs wherever the agent learned of it. `None` when
+/// `mellos_bin` names no directory.
+fn search_path_with_mellos(mellos_bin: &Path, inherited: Option<OsString>) -> Option<String> {
+    let dir = mellos_bin.parent().filter(|dir| dir.is_absolute())?;
+    let rest = inherited.unwrap_or_default();
+    let joined = std::env::join_paths(
+        std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest)),
+    )
+    .ok()?;
+    joined.into_string().ok()
+}
+
+fn build_spawn_spec(prep: &PreparedNodeLaunch, mellos_bin: &Path) -> Result<SpawnSpec, ApiError> {
     let mut spawn_spec = SpawnSpec::new(&prep.launch_spec.program.display().to_string())
         .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
         .with_args(prep.launch_spec.args.clone())
         .with_cwd(prep.launch_spec.working_dir.clone());
     for key in DAEMON_PRIVATE_ENV {
         spawn_spec = spawn_spec.without_inherited_env(key);
+    }
+    if let Some(path) = search_path_with_mellos(mellos_bin, std::env::var_os("PATH")) {
+        spawn_spec = spawn_spec.with_env("PATH", path);
     }
     for (k, v) in &prep.launch_spec.env {
         spawn_spec = spawn_spec.with_env(k.clone(), v.clone());

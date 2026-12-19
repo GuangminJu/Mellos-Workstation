@@ -33,6 +33,7 @@ impl AgentAdapter for ClaudeAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: true,
+            fresh_session_starts_at_prompt: false,
             headless: true,
             sandbox: false,
         }

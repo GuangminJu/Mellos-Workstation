@@ -41,6 +41,7 @@ impl AgentAdapter for AgyAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: true,
+            fresh_session_starts_at_prompt: true,
             headless: true,
             sandbox: true,
         }

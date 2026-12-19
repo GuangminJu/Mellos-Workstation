@@ -194,6 +194,7 @@ impl AgentAdapter for GenericAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: self.spec.continue_args.is_some(),
+            fresh_session_starts_at_prompt: false,
             headless: self.spec.headless_args.is_some(),
             sandbox: self.spec.sandbox_args.is_some(),
         }
