@@ -1,0 +1,68 @@
+# Mellos Workstation
+
+“目录即组织”的 AI 工程指挥室：把文件系统目录树映射为权责分明的研发团队，每个受管目录有自己的 Agent 负责人（`agy` / `codex` / `claude` / 任意 `generic` CLI），你作为 BOSS 通过脉搏目录树、心声、冲突对照卡与右键秒进活对话全程在场裁决。
+
+- 设计总纲：[docs/plans/2026-12-19-mellos-workstation-architecture.md](docs/plans/2026-12-19-mellos-workstation-architecture.md)
+- 线上协议（前后端与 CLI 的单一契约）：[docs/plans/wire-protocol.md](docs/plans/wire-protocol.md)
+- 最初的愿景：[docs/2026-12-19-idea-brief.md](docs/2026-12-19-idea-brief.md)
+
+## 平台
+
+目前只支持 Windows：终端基于 Win32 ConPTY + Job Object，默认语音为 WinRT `SpeechSynthesizer`，右键菜单注册在 HKCU。
+
+## 仓库结构
+
+依赖单向流动：`core ← {store, pty, adapters, voice, metrics, win-shell} ← daemon ← {cli, desktop}`。
+
+| 路径 | 职责 |
+| :--- | :--- |
+| `crates/mellos-core` | 纯函数领域核心（零 I/O）：五态目录模式、归属溯源、Scope Gate、脉搏冒泡、工单迁移 |
+| `crates/mellos-store` | SQLite WAL 持久化，按聚合分仓 |
+| `crates/mellos-pty` | ConPTY 会话、Job Object、环形缓冲、输入注入 |
+| `crates/mellos-adapters` | `agy` / `codex` / `claude` / `generic` 启动与续聊适配 |
+| `crates/mellos-voice` | WinRT TTS、外部 HTTP TTS/ASR、播报队列、PTT 路由 |
+| `crates/mellos-metrics` | tree-sitter 扫描、Git 热点、反 Demo 审查 |
+| `crates/mellos-win-shell` | 免管理员右键菜单、IDE 外部工具片段、窗口聚焦 |
+| `crates/mellos-daemon` | `mellosd`：仅监听 127.0.0.1 的 HTTP/WS 守护进程与编排器 |
+| `crates/mellos-cli` | `mellos`：单二进制 CLI |
+| `apps/desktop` | React 19 + TypeScript + xterm.js 前端，`src-tauri/` 为 Tauri v2 薄壳 |
+| `.mellos/` | 本仓库用 Mellos 自己治理自己的章程与节点配置 |
+
+## 构建与检查
+
+需要 Rust（edition 2024）、Node.js 与 pnpm。
+
+```powershell
+cargo build --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all -- --check
+```
+
+前端（在 `apps/desktop` 下）：
+
+```powershell
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+桌面壳 `apps/desktop/src-tauri` 是独立于根 workspace 的 crate，用 Tauri CLI（`cargo install tauri-cli`）在 `apps/desktop` 下运行 `cargo tauri dev`。启动时它会自动拉起同目录的 `mellosd`。
+
+## 使用
+
+```powershell
+mellos init .               # 在仓库根生成最小可用的 .mellos/ 治理文件
+mellos daemon start         # 确保本机 mellosd 在运行
+mellos open <path>          # 打开或附着到管辖 <path> 的目录负责人的活对话
+mellos topology             # 查看目录组织拓扑与当前告警
+mellos tools                # 列出全部治理工具及其 JSON Schema
+mellos shell-install        # 注册资源管理器右键菜单（HKCU，免管理员）
+```
+
+每个子命令的参数见 `mellos <command> --help`。
+
+## 许可证
+
+[MIT](LICENSE)
