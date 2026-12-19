@@ -30,6 +30,8 @@ pub enum RuntimeFileError {
         #[source]
         source: std::io::Error,
     },
+    #[error("another mellosd already holds the data directory '{data_dir}'")]
+    AlreadyRunning { data_dir: String },
     #[error("daemon.key is invalid: {reason}")]
     InvalidDaemonKey { reason: String },
     #[error("unsupported screenshot MIME type '{mime}'")]
@@ -61,6 +63,12 @@ impl DaemonDiscoveryFile {
             started_at: started_at.to_rfc3339(),
         }
     }
+}
+
+/// Exclusive hold on a data directory, released when dropped.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _held: fs::File,
 }
 
 /// Resolved per-user runtime directory layout for `mellosd`.
@@ -105,6 +113,30 @@ impl RuntimePaths {
             })?;
         }
         Ok(())
+    }
+
+    /// Takes the data directory for this process: one `mellosd` per directory, so the SQLite
+    /// file and `daemon.json` have a single writer.
+    pub fn acquire_instance_lock(&self) -> Result<InstanceLock, RuntimeFileError> {
+        self.ensure_dirs()?;
+        let lock_path = self.data_dir.join("daemon.lock");
+        let io_error = |source| RuntimeFileError::Io {
+            path: lock_path.display().to_string(),
+            source,
+        };
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(io_error)?;
+        match file.try_lock() {
+            Ok(()) => Ok(InstanceLock { _held: file }),
+            Err(fs::TryLockError::WouldBlock) => Err(RuntimeFileError::AlreadyRunning {
+                data_dir: self.data_dir.display().to_string(),
+            }),
+            Err(fs::TryLockError::Error(source)) => Err(io_error(source)),
+        }
     }
 
     /// Loads `%LOCALAPPDATA%\mellos\daemon.key` (or generates a 256-bit key if missing).

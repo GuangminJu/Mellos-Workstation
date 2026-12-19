@@ -17,8 +17,16 @@ pub enum BootstrapError {
     DaemonBinaryNotFound { cli_exe: PathBuf },
     #[error("failed to spawn mellosd from '{binary}': {detail}")]
     SpawnFailed { binary: PathBuf, detail: String },
-    #[error("mellosd started from '{binary}' but did not become healthy within {timeout_ms}ms")]
-    StartTimedOut { binary: PathBuf, timeout_ms: u128 },
+    #[error(
+        "mellosd started from '{binary}' but did not become healthy within {timeout_ms}ms; see '{log}'"
+    )]
+    StartTimedOut {
+        binary: PathBuf,
+        timeout_ms: u128,
+        log: PathBuf,
+    },
+    #[error("cannot open daemon log '{path}': {detail}")]
+    LogUnavailable { path: PathBuf, detail: String },
     #[error("daemon client error: {0}")]
     Client(#[from] DaemonClientError),
 }
@@ -122,7 +130,12 @@ pub async fn ensure_daemon_running(
     Err(BootstrapError::StartTimedOut {
         binary: daemon_bin,
         timeout_ms: timeout.as_millis(),
+        log: daemon_log_path(paths),
     })
+}
+
+fn daemon_log_path(paths: &DaemonRuntimePaths) -> PathBuf {
+    paths.root_dir().join("mellosd.log")
 }
 
 #[allow(clippy::zombie_processes)]
@@ -130,11 +143,24 @@ fn spawn_detached_daemon(
     daemon_bin: &Path,
     paths: &DaemonRuntimePaths,
 ) -> Result<(), BootstrapError> {
+    let log_path = daemon_log_path(paths);
+    let log_unavailable = |err: std::io::Error| BootstrapError::LogUnavailable {
+        path: log_path.clone(),
+        detail: err.to_string(),
+    };
+    std::fs::create_dir_all(paths.root_dir()).map_err(log_unavailable)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(log_unavailable)?;
+    let log_for_stdout = log.try_clone().map_err(log_unavailable)?;
+
     let mut cmd = Command::new(daemon_bin);
     cmd.env("MELLOS_RUNTIME_DIR", paths.root_dir())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(log_for_stdout)
+        .stderr(log);
 
     #[cfg(windows)]
     {

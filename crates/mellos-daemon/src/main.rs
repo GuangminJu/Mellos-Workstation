@@ -4,8 +4,11 @@ use mellos_daemon::server::{DaemonOptions, start_daemon};
 
 #[tokio::main]
 async fn main() {
-    let options = DaemonOptions::default();
-    let handle = match start_daemon(options).await {
+    let started = match DaemonOptions::from_env() {
+        Ok(options) => start_daemon(options).await,
+        Err(err) => Err(err),
+    };
+    let handle = match started {
         Ok(h) => h,
         Err(err) => {
             eprintln!("mellosd startup failed: {err}");

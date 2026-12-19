@@ -422,8 +422,15 @@ impl BuildRunner {
             finished_at: Some(finished_at),
         };
 
-        if let Ok(conn) = self.store.lock() {
-            let _ = MetricsRepository::new(conn.conn()).insert_build_run(&record);
+        let stored = {
+            let conn = self
+                .store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            MetricsRepository::new(conn.conn()).insert_build_run(&record)
+        };
+        if let Err(err) = stored {
+            eprintln!("mellosd: build run {} not recorded: {err}", job.run_id);
         }
 
         let done_tx_to_signal = {

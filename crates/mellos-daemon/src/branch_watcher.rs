@@ -62,10 +62,10 @@ pub fn spawn_workspace_watcher(
     })?;
 
     if git_dir.is_dir() {
-        let _ = watcher.watch(&git_dir, RecursiveMode::NonRecursive);
+        watcher.watch(&git_dir, RecursiveMode::NonRecursive)?;
     }
     if root_mellos_dir.is_dir() {
-        let _ = watcher.watch(&root_mellos_dir, RecursiveMode::Recursive);
+        watcher.watch(&root_mellos_dir, RecursiveMode::Recursive)?;
     }
 
     Ok(WorkspaceWatcherHandle { _watcher: watcher })

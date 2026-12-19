@@ -315,23 +315,30 @@ impl Orchestrator {
     }
 
     /// Re-opens all persisted workspaces from SQLite WAL on daemon startup/reboot.
-    pub fn restore_persisted_workspaces(&self) {
+    pub fn restore_persisted_workspaces(&self) -> Result<(), mellos_store::error::StoreError> {
         let records = {
             let conn = self
                 .store
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            WorkspaceRepository::new(conn.conn())
-                .list()
-                .unwrap_or_default()
+            WorkspaceRepository::new(conn.conn()).list()?
         };
 
         for rec in records {
-            let root_path = PathBuf::from(rec.repo_root.as_str());
-            if root_path.join(".mellos").join("project.toml").exists() {
-                let _ = self.open_workspace(rec.repo_root.as_str(), false, None);
+            let root = rec.repo_root.as_str();
+            if !PathBuf::from(root)
+                .join(".mellos")
+                .join("project.toml")
+                .exists()
+            {
+                eprintln!("mellosd: workspace '{root}' not restored: .mellos/project.toml is gone");
+                continue;
+            }
+            if let Err(err) = self.open_workspace(root, false, None) {
+                eprintln!("mellosd: workspace '{root}' not restored: {}", err.message);
             }
         }
+        Ok(())
     }
 
     /// Lists summaries for all open workspaces.
@@ -409,8 +416,19 @@ impl Orchestrator {
         let mut nodes_runtime = build_hydrated_node_states(&loaded, &persisted_sessions, now);
 
         let voice_profile = prepare_voice_profile_with_fallback(&loaded.project.voice);
-        let watcher =
-            spawn_workspace_watcher(workspace_id.clone(), &repo_root, self.watch_tx.clone()).ok();
+        let watcher = match spawn_workspace_watcher(
+            workspace_id.clone(),
+            &repo_root,
+            self.watch_tx.clone(),
+        ) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                eprintln!(
+                    "mellosd: branch switches and governance edits in '{repo_root}' go unnoticed: {err}"
+                );
+                None
+            }
+        };
 
         let summary = {
             let mut guard = self
@@ -590,7 +608,7 @@ impl Orchestrator {
         }
 
         let now = now_timestamp_ms();
-        let next_config = load_workspace_from_disk(&repo_root).ok();
+        let next_config = load_workspace_from_disk(&repo_root);
 
         let (suspended_nodes, ptys_to_close, tree_event) = {
             let mut guard = self
@@ -611,10 +629,13 @@ impl Orchestrator {
                 }
             }
 
-            if let Some(cfg) = next_config {
-                ws.config = cfg;
-                ws.topology_error = None;
-                ws.disk_config_pending = None;
+            match next_config {
+                Ok(cfg) => {
+                    ws.config = cfg;
+                    ws.topology_error = None;
+                    ws.disk_config_pending = None;
+                }
+                Err(err) => ws.topology_error = Some(err.to_string()),
             }
             ws.branch = next_branch.clone();
 
@@ -623,11 +644,16 @@ impl Orchestrator {
                     .store
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let _ = WorkspaceRepository::new(conn.conn()).update_branch(
+                if let Err(err) = WorkspaceRepository::new(conn.conn()).update_branch(
                     workspace_id,
                     &next_branch,
                     now,
-                );
+                ) {
+                    eprintln!(
+                        "mellosd: branch '{next_branch}' of {} not persisted: {err}",
+                        workspace_id.as_str()
+                    );
+                }
                 SessionRepository::new(conn.conn())
                     .list_for_branch(workspace_id, &next_branch)
                     .unwrap_or_default()

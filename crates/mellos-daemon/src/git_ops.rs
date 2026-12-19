@@ -489,10 +489,26 @@ pub fn cherry_pick_commits(
         git_nul_paths(repo_root, &["diff", "--name-only", "--diff-filter=U", "-z"])
             .unwrap_or_default();
 
-    // Always abort an active cherry-pick so main worktree stays clean.
-    let _ = git_command(&root_path)
-        .args(["cherry-pick", "--abort"])
-        .output();
+    let stopped_midway = git_command(&root_path)
+        .args(["rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD"])
+        .output()
+        .map_err(|source| GitOpError::SpawnFailed { source })?
+        .status
+        .success();
+    if stopped_midway {
+        let abort = git_command(&root_path)
+            .args(["cherry-pick", "--abort"])
+            .output()
+            .map_err(|source| GitOpError::SpawnFailed { source })?;
+        if !abort.status.success() {
+            return Err(GitOpError::CommandFailed {
+                message: format!(
+                    "git cherry-pick --abort failed, '{repo_root}' is left mid cherry-pick: {}",
+                    String::from_utf8_lossy(&abort.stderr).trim()
+                ),
+            });
+        }
+    }
 
     if !conflict_paths.is_empty() {
         return Ok(CherryPickOutcome::Conflict { conflict_paths });

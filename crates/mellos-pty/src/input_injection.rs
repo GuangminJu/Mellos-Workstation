@@ -87,19 +87,36 @@ pub fn is_typed_input(bytes: &[u8]) -> bool {
 }
 
 /// Encodes `text` as one bracketed paste followed by Enter. Line breaks become `\r`, as a
-/// terminal sends them, and any paste delimiters inside the text are removed so the text
-/// cannot end the paste early.
+/// terminal sends them. Every other control character except tab is dropped: a paste
+/// delimiter starts with `ESC`, so text without one cannot end the paste early.
 #[must_use]
 pub fn encode_pasted_message(text: &str) -> Vec<u8> {
-    let cleaned = text
-        .replace("\x1b[200~", "")
-        .replace("\x1b[201~", "")
+    let cleaned: String = text
         .replace("\r\n", "\n")
-        .replace('\n', "\r");
+        .chars()
+        .filter_map(|ch| match ch {
+            '\n' | '\r' => Some('\r'),
+            '\t' => Some('\t'),
+            other if other.is_control() => None,
+            other => Some(other),
+        })
+        .collect();
     let mut out = Vec::with_capacity(cleaned.len() + PASTE_BEGIN.len() + PASTE_END.len() + 1);
     out.extend_from_slice(PASTE_BEGIN);
     out.extend_from_slice(cleaned.as_bytes());
     out.extend_from_slice(PASTE_END);
     out.push(b'\r');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PASTE_BEGIN, PASTE_END, encode_pasted_message};
+
+    #[test]
+    fn pasted_text_cannot_end_its_own_paste() {
+        let encoded = encode_pasted_message("a\x1b[20\x1b[201~1~\rb\nc");
+        let body = &encoded[PASTE_BEGIN.len()..encoded.len() - PASTE_END.len() - 1];
+        assert_eq!(body, b"a[20[201~1~\rb\rc");
+    }
 }

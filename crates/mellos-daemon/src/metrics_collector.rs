@@ -153,8 +153,18 @@ impl Orchestrator {
                 anti_demo_findings: findings_map.get(node.id()).cloned().unwrap_or_default(),
                 captured_at: now,
             };
-            if let Ok(conn) = self.store.lock() {
-                let _ = MetricsRepository::new(conn.conn()).insert_snapshot(&snapshot_rec);
+            let stored = {
+                let conn = self
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                MetricsRepository::new(conn.conn()).insert_snapshot(&snapshot_rec)
+            };
+            if let Err(err) = stored {
+                eprintln!(
+                    "mellosd: metrics snapshot for {} not recorded: {err}",
+                    node.id()
+                );
             }
             node_metrics.push(computed.dto);
         }

@@ -171,12 +171,24 @@ pub fn ensure_daemon_running(timeout: Duration) -> DaemonLaunchReport {
 #[allow(clippy::zombie_processes)]
 fn spawn_detached_daemon(daemon_bin: &Path, mellos_dir: Option<&Path>) -> Result<(), String> {
     let mut cmd = Command::new(daemon_bin);
-    if let Some(dir) = mellos_dir {
-        cmd.env("MELLOS_RUNTIME_DIR", dir);
+    cmd.stdin(Stdio::null());
+    match mellos_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            let log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("mellosd.log"))
+                .map_err(|err| err.to_string())?;
+            let log_for_stdout = log.try_clone().map_err(|err| err.to_string())?;
+            cmd.env("MELLOS_RUNTIME_DIR", dir)
+                .stdout(log_for_stdout)
+                .stderr(log);
+        }
+        None => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
 
     #[cfg(windows)]
     {

@@ -17,7 +17,7 @@ use crate::http_router::build_router;
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::{Orchestrator, OrchestratorInit};
 use crate::runtime_files::{
-    DEFAULT_DAEMON_PORT, DaemonDiscoveryFile, RuntimeFileError, RuntimePaths,
+    DEFAULT_DAEMON_PORT, DaemonDiscoveryFile, InstanceLock, RuntimeFileError, RuntimePaths,
     load_custom_agent_registry,
 };
 use crate::security::DaemonAuth;
@@ -28,6 +28,8 @@ pub enum DaemonStartError {
     RuntimeFiles(#[from] RuntimeFileError),
     #[error("SQLite WAL persistence open failed: {0}")]
     Store(#[from] mellos_store::error::StoreError),
+    #[error("MELLOS_PORT '{raw}' is not a port number between 1 and 65535")]
+    InvalidPort { raw: String },
     #[error("failed binding loopback HTTP listener on 127.0.0.1: {source}")]
     BindFailed {
         #[source]
@@ -47,16 +49,31 @@ pub struct DaemonOptions {
     pub mellos_bin: Option<PathBuf>,
 }
 
+impl DaemonOptions {
+    /// Options for the installed daemon: the defaults, with the port taken from `MELLOS_PORT`
+    /// when that is set.
+    pub fn from_env() -> Result<Self, DaemonStartError> {
+        let port = match std::env::var("MELLOS_PORT") {
+            Ok(raw) => raw
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|&port| port > 0)
+                .ok_or(DaemonStartError::InvalidPort { raw })?,
+            Err(_) => DEFAULT_DAEMON_PORT,
+        };
+        Ok(Self {
+            port,
+            ..Self::default()
+        })
+    }
+}
+
 impl Default for DaemonOptions {
     fn default() -> Self {
-        let port = std::env::var("MELLOS_PORT")
-            .ok()
-            .and_then(|v| v.trim().parse::<u16>().ok())
-            .filter(|&p| p > 0)
-            .unwrap_or(DEFAULT_DAEMON_PORT);
         Self {
             data_dir: None,
-            port,
+            port: DEFAULT_DAEMON_PORT,
             fallback_ephemeral_port: true,
             write_discovery_file: true,
             enable_native_tts: cfg!(windows),
@@ -71,6 +88,7 @@ impl Default for DaemonOptions {
 pub struct DaemonHandle {
     addr: SocketAddr,
     paths: RuntimePaths,
+    _instance_lock: InstanceLock,
     owns_discovery_file: bool,
     orchestrator: Arc<Orchestrator>,
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -127,6 +145,7 @@ impl DaemonHandle {
 /// and begins serving HTTP/WS requests.
 pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, DaemonStartError> {
     let paths = RuntimePaths::resolve(options.data_dir)?;
+    let instance_lock = paths.acquire_instance_lock()?;
     let daemon_key = paths.load_or_create_daemon_key()?;
     let store = StoreConnection::open(&paths.db_path)?;
 
@@ -147,7 +166,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
         .mellos_bin
         .unwrap_or_else(resolve_default_mellos_bin);
     let tts_worker = if options.enable_native_tts {
-        WinRtTtsWorker::spawn_default().ok().map(Arc::new)
+        match WinRtTtsWorker::spawn_default() {
+            Ok(worker) => Some(Arc::new(worker)),
+            Err(err) => {
+                eprintln!("mellosd: voice announcements are off: {err}");
+                None
+            }
+        }
     } else {
         None
     };
@@ -166,7 +191,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
         tts_worker,
     }));
 
-    orchestrator.restore_persisted_workspaces();
+    orchestrator.restore_persisted_workspaces()?;
 
     let orch_for_watcher = Arc::clone(&orchestrator);
     let watcher_task = tokio::spawn(async move {
@@ -202,6 +227,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
     Ok(DaemonHandle {
         addr,
         paths,
+        _instance_lock: instance_lock,
         owns_discovery_file: options.write_discovery_file,
         orchestrator,
         shutdown_tx: Some(shutdown_tx),

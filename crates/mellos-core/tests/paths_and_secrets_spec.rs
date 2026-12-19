@@ -86,6 +86,18 @@ fn relative_paths_normalize_windows_separators_and_reject_escapes() {
         })
     );
     assert_eq!(
+        RelFilePath::parse(".git./HEAD"),
+        Err(PathError::TrailingDotOrSpace {
+            segment: ".git.".to_owned()
+        })
+    );
+    assert_eq!(
+        RelFilePath::parse("Source/nul.txt"),
+        Err(PathError::DeviceName {
+            segment: "nul.txt".to_owned()
+        })
+    );
+    assert_eq!(
         RelFilePath::parse("/etc/passwd"),
         Err(PathError::AbsoluteNotAllowed)
     );

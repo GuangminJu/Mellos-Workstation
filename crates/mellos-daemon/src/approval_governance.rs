@@ -1,6 +1,6 @@
 use mellos_core::data::identity::{BossTrigger, SenderIdentity};
 use mellos_core::data::node::NodeId;
-use mellos_core::data::paths::RelDirPath;
+use mellos_core::data::paths::{RelDirPath, RepoRoot};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::waiver::{BossApprovalProof, WaiverId};
@@ -379,8 +379,7 @@ impl Orchestrator {
             })?;
 
         if req.allow_immediate_empty && is_empty && !is_managed {
-            let abs = node_abs_dir(&repo_root, &target_dir);
-            if abs.exists() {
+            if let Some(abs) = existing_unaliased_dir(&repo_root, &target_dir)? {
                 std::fs::remove_dir(&abs).map_err(|err| {
                     ApiError::internal(format!("failed deleting empty dir: {err}"))
                 })?;
@@ -469,8 +468,7 @@ impl Orchestrator {
             }
         })?;
 
-        let abs = node_abs_dir(&repo_root, &approval.target_rel_path);
-        if abs.exists() {
+        if let Some(abs) = existing_unaliased_dir(&repo_root, &approval.target_rel_path)? {
             std::fs::remove_dir_all(&abs)
                 .map_err(|err| ApiError::internal(format!("failed deleting directory: {err}")))?;
         }
@@ -660,4 +658,38 @@ impl Orchestrator {
 
         Ok(DirectoryDeleteApprovalDto::from(&record))
     }
+}
+
+/// The directory `dir` names on disk, or `None` when nothing is there. Refuses a path that
+/// reaches its target through an alias (8.3 short name, junction, symlink): what would be
+/// removed is then not what the request named.
+fn existing_unaliased_dir(
+    repo_root: &RepoRoot,
+    dir: &RelDirPath,
+) -> Result<Option<std::path::PathBuf>, ApiError> {
+    let abs = node_abs_dir(repo_root, dir);
+    if !abs.exists() {
+        return Ok(None);
+    }
+    let resolve = |path: &std::path::Path| {
+        std::fs::canonicalize(path).map_err(|err| {
+            ApiError::internal(format!("failed resolving '{}': {err}", path.display()))
+        })
+    };
+    let mut expected = resolve(std::path::Path::new(repo_root.as_str()))?;
+    expected.extend(dir.as_str().split('/'));
+    let resolved = resolve(&abs)?;
+    let same =
+        resolved.to_string_lossy().to_lowercase() == expected.to_string_lossy().to_lowercase();
+    if !same {
+        return Err(ApiError::unprocessable(
+            ApiErrorCode::InvalidRequest,
+            format!(
+                "'{dir}' resolves to '{}', not to the directory it names",
+                resolved.display()
+            ),
+            json!({}),
+        ));
+    }
+    Ok(Some(abs))
 }

@@ -23,6 +23,10 @@ pub enum PathError {
     TrailingSlashOnFile,
     #[error("file path cannot refer to the repository root")]
     RootNotAllowedForFile,
+    #[error("path segment '{segment}' ends with '.' or a space, which Windows strips")]
+    TrailingDotOrSpace { segment: String },
+    #[error("path segment '{segment}' is a Windows device name")]
+    DeviceName { segment: String },
     #[error("path contains forbidden character '{ch}'")]
     ForbiddenChar { ch: char },
     #[error("directory segment cannot contain path separators")]
@@ -50,6 +54,31 @@ fn is_windows_drive_prefix(normalized: &str) -> bool {
 
 fn is_reserved_control_segment(segment: &str) -> bool {
     segment.eq_ignore_ascii_case(".git") || segment.eq_ignore_ascii_case(".mellos")
+}
+
+const WIN32_DEVICE_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Win32 strips trailing dots and spaces from a path component and maps device names to
+/// devices whatever their extension, so such a segment names something other than itself.
+fn check_segment_names_itself(segment: &str) -> Result<(), PathError> {
+    if segment.ends_with('.') || segment.ends_with(' ') {
+        return Err(PathError::TrailingDotOrSpace {
+            segment: segment.to_owned(),
+        });
+    }
+    let stem = segment.split('.').next().unwrap_or(segment);
+    if WIN32_DEVICE_NAMES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
+        return Err(PathError::DeviceName {
+            segment: segment.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn check_forbidden_path_chars(segment: &str, allow_glob_chars: bool) -> Result<(), PathError> {
@@ -175,6 +204,7 @@ impl DirSegment {
                 segment: trimmed.to_owned(),
             });
         }
+        check_segment_names_itself(trimmed)?;
         check_forbidden_path_chars(trimmed, false)?;
         Ok(Self(trimmed.to_owned()))
     }
@@ -246,6 +276,7 @@ fn parse_relative_segments(
                 segment: seg.to_owned(),
             });
         }
+        check_segment_names_itself(seg)?;
         check_forbidden_path_chars(seg, allow_glob_chars)?;
         segments.push(seg.to_owned());
     }
