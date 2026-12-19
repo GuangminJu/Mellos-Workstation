@@ -1,0 +1,10 @@
+schema_version = 1
+id = "crates/mellos-core"
+display_name = "mellos-core"
+mode = "leaf"
+agent = "codex"
+fallback_agents = ["agy", "claude"]
+git_mode = "inherit"
+watch_voice = true
+allowed_deps = ["docs"]
+public_api_globs = ["src/**/*.rs"]

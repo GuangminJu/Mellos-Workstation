@@ -1,0 +1,10 @@
+schema_version = 1
+id = "crates/mellos-adapters"
+display_name = "mellos-adapters"
+mode = "leaf"
+agent = "agy"
+fallback_agents = ["codex", "claude"]
+git_mode = "inherit"
+watch_voice = false
+allowed_deps = ["crates/mellos-core", "docs"]
+public_api_globs = ["src/**/*.rs"]

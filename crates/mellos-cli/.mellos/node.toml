@@ -1,0 +1,16 @@
+schema_version = 1
+id = "crates/mellos-cli"
+display_name = "mellos-cli"
+mode = "leaf"
+agent = "claude"
+fallback_agents = ["codex", "agy"]
+git_mode = "inherit"
+watch_voice = false
+allowed_deps = [
+    "crates/mellos-core",
+    "crates/mellos-adapters",
+    "crates/mellos-win-shell",
+    "crates/mellos-pty",
+    "docs",
+]
+public_api_globs = ["src/**/*.rs"]

@@ -1,0 +1,19 @@
+schema_version = 1
+id = "crates/mellos-daemon"
+display_name = "mellos-daemon"
+mode = "leaf"
+agent = "codex"
+fallback_agents = ["claude", "agy"]
+git_mode = "inherit"
+watch_voice = true
+allowed_deps = [
+    "crates/mellos-core",
+    "crates/mellos-store",
+    "crates/mellos-pty",
+    "crates/mellos-win-shell",
+    "crates/mellos-voice",
+    "crates/mellos-adapters",
+    "crates/mellos-metrics",
+    "docs",
+]
+public_api_globs = ["src/**/*.rs"]

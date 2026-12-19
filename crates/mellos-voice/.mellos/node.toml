@@ -1,0 +1,10 @@
+schema_version = 1
+id = "crates/mellos-voice"
+display_name = "mellos-voice"
+mode = "leaf"
+agent = "claude"
+fallback_agents = ["agy", "codex"]
+git_mode = "inherit"
+watch_voice = false
+allowed_deps = ["crates/mellos-core", "docs"]
+public_api_globs = ["src/**/*.rs"]
