@@ -6,7 +6,7 @@ use mellos_adapters::adapter::{
     resolve_adapter,
 };
 use mellos_adapters::agy::AgyAdapter;
-use mellos_adapters::claude::{ClaudeAdapter, claude_trusts_folder};
+use mellos_adapters::claude::{ClaudeAdapter, claude_project_folder, claude_trusts_folder};
 use mellos_adapters::codex::{CodexAdapter, resolve_windows_codex_command};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
 use mellos_core::data::node::{AgentKind, NodeId};
@@ -149,4 +149,12 @@ fn claude_trusts_a_folder_it_accepted_and_the_folders_under_it() {
     assert!(trusts(r"D:\GTA7\Simulation\Physics"));
     assert!(!trusts(r"D:\GTA7-copy"));
     assert!(!trusts(r"D:\Other"));
+}
+
+#[test]
+fn claude_names_a_directorys_conversation_folder_the_way_claude_does() {
+    assert_eq!(
+        claude_project_folder(std::path::Path::new(r"D:\GTA7\Simulation")),
+        "D--GTA7-Simulation"
+    );
 }

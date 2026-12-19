@@ -6,7 +6,6 @@ use mellos_core::data::node::AgentKind;
 use crate::adapter::{
     AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
 };
-use crate::capabilities::AdapterCapabilities;
 
 /// Adapter for the `codex` CLI (flags checked against local `codex --help`, 0.159.2):
 /// `--dangerously-bypass-approvals-and-sandbox` never prompts. `resume --last` picks the most recent
@@ -69,10 +68,12 @@ impl AgentAdapter for CodexAdapter {
         AgentKind::Codex
     }
 
-    fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities {
-            continue_last_in_dir: true,
-        }
+    fn has_conversation_to_continue(
+        &self,
+        _working_dir: &Path,
+        launched_here_before: bool,
+    ) -> bool {
+        launched_here_before
     }
 
     fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {

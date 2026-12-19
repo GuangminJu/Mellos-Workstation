@@ -7,7 +7,6 @@ use mellos_core::data::node::AgentKind;
 use crate::adapter::{
     AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
 };
-use crate::capabilities::AdapterCapabilities;
 
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
 /// `--permission-mode bypassPermissions` never prompts, `--continue` resumes the most recent
@@ -19,6 +18,11 @@ use crate::capabilities::AdapterCapabilities;
 ///   above it (keys use forward slashes, and the drive letter's case varies);
 /// - `~/.claude/settings.json` has `skipDangerousModePermissionPrompt`, the accepted warning
 ///   of bypass mode.
+///
+/// Claude writes a conversation as a `.jsonl` file in `~/.claude/projects/<folder>`, where the
+/// folder is the directory's path with every character that is not an ASCII letter or digit
+/// turned into `-` (`D:\GTA7\Simulation` is `D--GTA7-Simulation`), and only once the first
+/// message is sent. `--continue` in a directory without one exits with code 1.
 #[derive(Debug, Clone)]
 pub struct ClaudeAdapter {
     program: PathBuf,
@@ -33,6 +37,15 @@ fn folder_key(path: &str) -> String {
     path.replace('\\', "/")
         .trim_end_matches('/')
         .to_ascii_lowercase()
+}
+
+#[must_use]
+pub fn claude_project_folder(working_dir: &Path) -> String {
+    working_dir
+        .to_string_lossy()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect()
 }
 
 #[must_use]
@@ -61,10 +74,22 @@ impl AgentAdapter for ClaudeAdapter {
         AgentKind::Claude
     }
 
-    fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities {
-            continue_last_in_dir: true,
-        }
+    fn has_conversation_to_continue(
+        &self,
+        working_dir: &Path,
+        _launched_here_before: bool,
+    ) -> bool {
+        self.home.as_ref().is_some_and(|home| {
+            let conversations = home
+                .join(".claude")
+                .join("projects")
+                .join(claude_project_folder(working_dir));
+            fs::read_dir(conversations).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+            })
+        })
     }
 
     fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool {

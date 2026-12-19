@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mellos_core::data::identity::Sender;
+use mellos_core::data::node::NodeId;
 use mellos_pty::input_injection::{TerminalInputState, encode_pasted_message};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 /// How long the terminal must show no output and receive no keystrokes before a message that
 /// is not the BOSS's is typed. Agent CLIs redraw a spinner while they work, so a quiet terminal
@@ -28,12 +30,12 @@ pub(crate) struct QueuedTerminalMessage {
     pub origin: MessageOrigin,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MessageOrigin {
     Boss,
     Mellos,
     /// Another unit: waits while the emergency stop is on.
-    Unit,
+    Unit(NodeId),
 }
 
 impl From<&Sender> for MessageOrigin {
@@ -41,7 +43,7 @@ impl From<&Sender> for MessageOrigin {
         match sender {
             Sender::Boss { .. } => Self::Boss,
             Sender::Mellos => Self::Mellos,
-            Sender::Superior(_) | Sender::Subordinate(_) => Self::Unit,
+            Sender::Superior(unit) | Sender::Subordinate(unit) => Self::Unit(unit.clone()),
         }
     }
 }
@@ -97,6 +99,7 @@ pub(crate) struct TerminalMailboxes {
 impl TerminalMailboxes {
     /// Starts the delivery task of a freshly spawned terminal, with `first` as its opening messages.
     /// `on_status_change` fires whenever `awaiting_boss_key` or `queued_messages` transitions.
+    /// The returned task ends when the terminal does, with the messages it never typed.
     pub(crate) fn open(
         self: &Arc<Self>,
         session: Arc<PtySession>,
@@ -104,7 +107,7 @@ impl TerminalMailboxes {
         emergency_stop_on: bool,
         first: Vec<QueuedTerminalMessage>,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
-    ) {
+    ) -> JoinHandle<Vec<QueuedTerminalMessage>> {
         let (tx, rx) = mpsc::unbounded_channel();
         let initial_status = TerminalDeliveryStatus {
             awaiting_boss_key: awaits_boss_key,
@@ -133,7 +136,7 @@ impl TerminalMailboxes {
             status,
             Arc::new(on_status_change),
             rx,
-        ));
+        ))
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
@@ -220,13 +223,13 @@ fn pop_next_eligible(
         let typed_now = match message.origin {
             MessageOrigin::Boss => ready.takes_paste,
             MessageOrigin::Mellos => ready.quiet,
-            MessageOrigin::Unit => ready.quiet && !ready.unit_messages_held,
+            MessageOrigin::Unit(_) => ready.quiet && !ready.unit_messages_held,
         };
         if typed_now {
             idx = Some(at);
             break;
         }
-        if message.origin != MessageOrigin::Unit {
+        if !matches!(message.origin, MessageOrigin::Unit(_)) {
             break;
         }
     }
@@ -267,7 +270,7 @@ async fn deliver(
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
-) {
+) -> Vec<QueuedTerminalMessage> {
     let pty_id = session.id().clone();
     let mut subscription = session.subscribe();
     let mut exit = subscription.exit.clone();
@@ -345,12 +348,7 @@ async fn deliver(
             pending.push_back(msg);
         }
     }
-    if !pending.is_empty() {
-        eprintln!(
-            "mellosd: terminal {pty_id} ended with {} undelivered message(s)",
-            pending.len()
-        );
-    }
+    pending.into()
 }
 
 #[cfg(test)]
@@ -382,9 +380,15 @@ mod tests {
     #[test]
     fn unit_messages_wait_while_held_and_keep_their_order() {
         let mut queue = VecDeque::from([
-            message("from-superior", MessageOrigin::Unit),
+            message(
+                "from-superior",
+                MessageOrigin::Unit(NodeId::parse("sim").unwrap()),
+            ),
             message("stop-notice", MessageOrigin::Mellos),
-            message("from-subordinate", MessageOrigin::Unit),
+            message(
+                "from-subordinate",
+                MessageOrigin::Unit(NodeId::parse("sim").unwrap()),
+            ),
         ]);
         let held = Readiness {
             unit_messages_held: true,
@@ -403,7 +407,10 @@ mod tests {
     #[test]
     fn the_boss_is_typed_while_the_agent_works_but_not_ahead_of_the_brief() {
         let mut queue = VecDeque::from([
-            message("from-superior", MessageOrigin::Unit),
+            message(
+                "from-superior",
+                MessageOrigin::Unit(NodeId::parse("sim").unwrap()),
+            ),
             message("boss", MessageOrigin::Boss),
         ]);
         assert_eq!(pop(&mut queue, BUSY).as_deref(), Some("boss"));

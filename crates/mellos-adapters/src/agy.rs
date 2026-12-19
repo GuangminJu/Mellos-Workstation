@@ -6,7 +6,6 @@ use mellos_core::data::node::AgentKind;
 use crate::adapter::{
     AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
 };
-use crate::capabilities::AdapterCapabilities;
 
 /// Adapter for the `agy` CLI (flags checked against local `agy --help`, 1.6.0):
 /// `--dangerously-skip-permissions` never prompts, and
@@ -36,10 +35,12 @@ impl AgentAdapter for AgyAdapter {
         AgentKind::Agy
     }
 
-    fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities {
-            continue_last_in_dir: true,
-        }
+    fn has_conversation_to_continue(
+        &self,
+        _working_dir: &Path,
+        launched_here_before: bool,
+    ) -> bool {
+        launched_here_before
     }
 
     fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {

@@ -8,7 +8,6 @@ use thiserror::Error;
 use crate::adapter::{
     AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
 };
-use crate::capabilities::AdapterCapabilities;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AgentsConfigError {
@@ -170,10 +169,12 @@ impl AgentAdapter for GenericAdapter {
         AgentKind::Custom(self.spec.name.clone())
     }
 
-    fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities {
-            continue_last_in_dir: self.spec.continue_args.is_some(),
-        }
+    fn has_conversation_to_continue(
+        &self,
+        _working_dir: &Path,
+        launched_here_before: bool,
+    ) -> bool {
+        launched_here_before && self.spec.continue_args.is_some()
     }
 
     fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {

@@ -8,7 +8,6 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::agy::AgyAdapter;
-use crate::capabilities::AdapterCapabilities;
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
 use crate::generic::{CustomAgentRegistry, GenericAdapter};
@@ -165,7 +164,9 @@ impl LaunchSpec {
 /// Capability-driven contract implemented by every Agent CLI adapter.
 pub trait AgentAdapter: fmt::Debug + Send + Sync {
     fn kind(&self) -> AgentKind;
-    fn capabilities(&self) -> AdapterCapabilities;
+    /// Whether the agent has a conversation in `working_dir` that a launch can continue.
+    /// `launched_here_before` is what Mellos knows: it started this agent there earlier.
+    fn has_conversation_to_continue(&self, working_dir: &Path, launched_here_before: bool) -> bool;
     /// Whether a session with no conversation to continue opens in `working_dir` at the input
     /// prompt, with no choice screen (folder trust, first-run notice) in front of it.
     fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool;

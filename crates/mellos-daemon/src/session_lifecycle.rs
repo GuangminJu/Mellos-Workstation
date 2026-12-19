@@ -24,7 +24,7 @@ use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
 use crate::runtime_files::DAEMON_PRIVATE_ENV;
 use crate::security::AgentPrincipal;
-use crate::terminal_delivery::QueuedTerminalMessage;
+use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage};
 use crate::workspace_loader::node_abs_dir;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -142,6 +142,41 @@ impl Orchestrator {
             .then_some(pty_id)
     }
 
+    /// Tells the unit that sent `message` that `recipient`'s agent ended before reading it. What
+    /// the BOSS and Mellos said is only logged: the BOSS sees the ended terminal.
+    fn return_undelivered(
+        &self,
+        workspace_id: &WorkspaceId,
+        recipient: &NodeId,
+        message: &QueuedTerminalMessage,
+        now: TimestampMs,
+    ) {
+        let MessageOrigin::Unit(sender) = &message.origin else {
+            eprintln!("mellosd: a message to '{recipient}' was not delivered: its agent ended");
+            return;
+        };
+        let notice = Envelope {
+            sender: Sender::Mellos,
+            body: NonEmptyText::parse(&format!(
+                "Your message to unit `{recipient}` was NOT delivered: its agent ended before \
+                 reading it. Send it again when the unit can run. The message was:\n\n{}",
+                message.rendered
+            ))
+            .expect("the notice is not empty"),
+            image_attachments: Vec::new(),
+            created_at: now,
+        };
+        if self
+            .deliver_envelope_to_live_pty(workspace_id, sender, &notice)
+            .is_none()
+        {
+            eprintln!(
+                "mellosd: a message from '{sender}' to '{recipient}' was not delivered, and \
+                 '{sender}' is not running to be told"
+            );
+        }
+    }
+
     /// Ends the unit's agent process, if it has one, and leaves the unit dormant.
     fn stop_node_session(
         &self,
@@ -199,7 +234,7 @@ impl Orchestrator {
         let cb_orch = Arc::clone(self);
         let cb_ws = workspace_id.clone();
         let cb_node = node_id.clone();
-        self.terminal_mailboxes.open(
+        let undelivered = self.terminal_mailboxes.open(
             Arc::clone(&session),
             prep.awaits_boss_key,
             prep.emergency_brake_active,
@@ -230,6 +265,7 @@ impl Orchestrator {
             node_id.clone(),
             pty_id.clone(),
             session.watch_exit(),
+            undelivered,
         );
 
         Ok(WakeNodeResponse {
@@ -295,8 +331,8 @@ impl Orchestrator {
             })
             .transpose()?;
 
-        let (agent, working_dir, continues, emergency_brake_active, first_messages) = self
-            .with_workspace(workspace_id, |ws| {
+        let (agent, working_dir, launched_here_before, emergency_brake_active, first_messages) =
+            self.with_workspace(workspace_id, |ws| {
                 let node = ws
                     .config
                     .topology
@@ -308,15 +344,13 @@ impl Orchestrator {
                     .iter()
                     .map(|id| attachment_path(ws, id))
                     .collect::<Result<Vec<_>, _>>()?;
-                let continues = !req.force_fresh_session
-                    && ws.nodes_runtime.get(node_id).is_some_and(|live| {
-                        live.session_id.is_some()
-                            && live.session_agent.as_ref() == Some(node.agent())
-                    });
+                let launched_here_before = ws.nodes_runtime.get(node_id).is_some_and(|live| {
+                    live.session_id.is_some() && live.session_agent.as_ref() == Some(node.agent())
+                });
                 Ok((
                     node.agent().clone(),
                     node_abs_dir(&ws.repo_root, node.dir()),
-                    continues,
+                    launched_here_before,
                     ws.emergency_brake_active,
                     session_opening_messages(
                         brief,
@@ -337,8 +371,9 @@ impl Orchestrator {
         };
         let adapter =
             resolve_adapter(&agent, &self.custom_agents).map_err(|err| agent_unavailable(&err))?;
-        let caps = adapter.capabilities();
-        let start_mode = if continues && caps.continue_last_in_dir {
+        let start_mode = if !req.force_fresh_session
+            && adapter.has_conversation_to_continue(&working_dir, launched_here_before)
+        {
             SessionStartMode::ContinueLastInDir
         } else {
             SessionStartMode::Fresh
@@ -512,6 +547,7 @@ fn spawn_pty_exit_monitor(
     node_id: NodeId,
     pty_id: PtyId,
     mut exit_rx: tokio::sync::watch::Receiver<Option<PtyExitInfo>>,
+    undelivered: tokio::task::JoinHandle<Vec<QueuedTerminalMessage>>,
 ) {
     tokio::spawn(async move {
         while exit_rx.borrow().is_none() {
@@ -564,7 +600,10 @@ fn spawn_pty_exit_monitor(
                 .auth
                 .agent_tokens()
                 .revoke_node(&workspace_id, &node_id);
-            let _ = orchestrator.events.publish(workspace_id, event);
+            let _ = orchestrator.events.publish(workspace_id.clone(), event);
+        }
+        for message in undelivered.await.unwrap_or_default() {
+            orchestrator.return_undelivered(&workspace_id, &node_id, &message, now);
         }
     });
 }
