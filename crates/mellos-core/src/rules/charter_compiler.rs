@@ -263,6 +263,25 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
          understood you, and it keeps you from being too sure of your own first idea. A task \
          whose goal is already plain needs no such round."
     );
+    let asker = if place.is_root {
+        "the BOSS, in this terminal"
+    } else {
+        "your superior"
+    };
+    let _ = writeln!(
+        out,
+        "- Work you were asked to do is finished only when its result is with whoever asked: \
+         {asker}. Say what you did, what you found and what you would do next, without being \
+         asked for it."
+    );
+    if place.has_subordinates {
+        let _ = writeln!(
+            out,
+            "- Work you passed to your subordinates is still yours. When the last of them has \
+             reported, put what they found together and give that result; their reports \
+             arriving is not the end of it."
+        );
+    }
     let _ = writeln!(
         out,
         "- When you are asked something you can answer, answer it yourself. Pass up what you \
