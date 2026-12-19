@@ -1373,7 +1373,7 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
     // Verify sandbox violation separation & metrics strict ownership before Soft-Pause.
     verify_sandbox_gate_separation_and_metrics_ownership(&fx, &game_tok, &order_id).await;
 
-    // Red conflict thought -> agent cannot self-lift Soft-Pause without BOSS reply.
+    // Red conflict thought pauses its author.
     let tht_req = call_agent_tool(
         &fx, &game_tok, "share_thought",
         json!({ "level": "red", "category": "design_tradeoff", "summary": "Order conflicts with module contract.", "evidence": ["Source/GameCore/Combat/Hit.cpp"], "related_order_id": order_id }),
@@ -1412,15 +1412,33 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
         .expect("ptt json");
     assert_eq!(ptt["routed_node_ids"][0], "source/game-core");
 
-    // Agent self-resolving Red conflict thought cannot lift Soft-Pause.
-    let self_res = call_agent_tool(
-        &fx,
-        &game_tok,
-        "resolve_thought",
-        json!({ "thought_id": thought_id, "resolution": "Trying to self-unpause" }),
-    )
-    .await;
-    assert_eq!(self_res["result"]["soft_pause_lifted"], false);
+    // The thought paused its author, so the author cannot resolve it: someone above rules.
+    let self_res = fx
+        .client
+        .post(format!(
+            "{}/api/v1/agent/tool/resolve_thought",
+            fx.base_url()
+        ))
+        .header("Authorization", format!("Bearer {game_tok}"))
+        .json(&json!({ "thought_id": thought_id, "resolution": "Trying to self-unpause" }))
+        .send()
+        .await
+        .expect("call tool");
+    assert_eq!(self_res.status(), StatusCode::FORBIDDEN);
+
+    // While paused it cannot hand work to another unit either.
+    let paused_order = fx
+        .client
+        .post(format!(
+            "{}/api/v1/agent/tool/complete_work_order",
+            fx.base_url()
+        ))
+        .header("Authorization", format!("Bearer {game_tok}"))
+        .json(&json!({ "order_id": order_id, "summary": "done while paused" }))
+        .send()
+        .await
+        .expect("call tool");
+    assert_eq!(paused_order.status(), StatusCode::CONFLICT);
 
     verify_approved_delete_is_listed(&fx, &approval_id).await;
 

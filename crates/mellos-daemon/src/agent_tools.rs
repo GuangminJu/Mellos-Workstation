@@ -252,6 +252,14 @@ impl Orchestrator {
             "thought_id": tid,
             "pulse_color": pulse_color,
             "soft_paused": soft_paused,
+            "soft_pause_rule": soft_paused.then_some(match level {
+                ThoughtLevel::Yellow => {
+                    "the BOSS's participation depth is co_create, where a yellow thought pauses its author until someone above rules on it"
+                }
+                ThoughtLevel::Red | ThoughtLevel::Note => {
+                    "a red thought pauses its author until someone above rules on it"
+                }
+            }),
             "voice_queued": voice_queued,
         }))
     }
@@ -268,48 +276,44 @@ impl Orchestrator {
             .map_err(|_| ApiError::invalid_request("resolution cannot be empty"))?;
         let now = now_timestamp_ms();
 
-        let (thought, has_boss_reply) = {
+        let thought = {
             let conn = self
                 .store
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let repo = ThoughtRepository::new(conn.conn());
-            let thought = repo
-                .get_in_workspace(&principal.workspace_id, &tid)?
+            repo.get_in_workspace(&principal.workspace_id, &tid)?
                 .ok_or_else(|| {
                     ApiError::not_found(
                         ApiErrorCode::ThoughtNotFound,
                         format!("thought '{tid}' not found"),
                     )
-                })?;
-            let replies = repo.list_replies(&tid)?;
-            let boss_replied = replies.iter().any(|r| r.sender_role.as_str() == "boss");
-            (thought, boss_replied)
+                })?
         };
 
-        let authorized = self.with_workspace(&principal.workspace_id, |ws| {
-            let is_author = thought.node_id() == &principal.node_id;
-            let is_anc_manager = ws
-                .config
-                .topology
-                .is_ancestor_of(&principal.node_id, thought.node_id());
-            Ok(is_author || is_anc_manager)
-        })?;
-        if !authorized {
+        let is_author = thought.node_id() == &principal.node_id;
+        let (is_above_author, paused_its_author) =
+            self.with_workspace(&principal.workspace_id, |ws| {
+                let above = ws
+                    .config
+                    .topology
+                    .is_ancestor_of(&principal.node_id, thought.node_id());
+                let paused = ws.nodes_runtime.get(thought.node_id()).is_some_and(|live| {
+                    matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == &tid)
+                });
+                Ok((above, paused))
+            })?;
+        if is_author && paused_its_author {
             return Err(ApiError::forbidden_channel(
-                "only the thought author or an ancestor Manager may resolve this thought",
+                "this thought paused you until someone above you rules on it: a unit above you \
+                 or the BOSS resolves it, not you",
             ));
         }
-
-        let requires_boss_confirm = thought.level() == ThoughtLevel::Red
-            && (matches!(
-                thought.category(),
-                ThoughtCategory::GeneralityErosion
-                    | ThoughtCategory::HardcodeOrDemoRisk
-                    | ThoughtCategory::BoundaryLeak
-                    | ThoughtCategory::DependencyConflict
-            ) || thought.related_order_id().is_some())
-            && !has_boss_reply;
+        if !is_author && !is_above_author {
+            return Err(ApiError::forbidden_channel(
+                "a thought is resolved by its author or by a unit above its author",
+            ));
+        }
 
         let resolved_status = ThoughtStatus::Resolved {
             resolution,
@@ -325,8 +329,7 @@ impl Orchestrator {
 
         let soft_pause_lifted = self.with_workspace_mut(&principal.workspace_id, |ws| {
             let mut lifted = false;
-            if !requires_boss_confirm
-                && let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
+            if let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
                 && matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == &tid)
             {
                 live.gate_state = NodeGateState::Open;
@@ -386,7 +389,9 @@ impl Orchestrator {
                 .ok_or_else(|| {
                     ApiError::not_found(ApiErrorCode::NodeNotFound, "caller node not found")
                 })?;
-            live.runtime_state = next_runtime;
+            if live.gate_state.allows_code_write() {
+                live.runtime_state = next_runtime;
+            }
             live.last_active_at = now;
             let evt = self
                 .node_runtime_changed_event(ws, &principal.node_id, false, None)
@@ -810,8 +815,7 @@ impl Orchestrator {
             .map_err(|_| ApiError::invalid_request("rule cannot be empty"))?;
         let reason = NonEmptyText::parse(&input.reason)
             .map_err(|_| ApiError::invalid_request("reason cannot be empty"))?;
-        let expires_at = TimestampMs::parse_rfc3339(&input.expires_at)
-            .map_err(|err| ApiError::invalid_request(format!("invalid expires_at: {err}")))?;
+        let expires_at = crate::dto::parse_future_expiry(&input.expires_at)?;
         let scope_files: Vec<RelFilePath> = input
             .scope_files
             .iter()
@@ -1022,7 +1026,7 @@ impl Orchestrator {
                         .ok_or_else(|| {
                             ApiError::unprocessable(
                                 ApiErrorCode::InvalidRequest,
-                                "build.build_cmd is not configured in .mellos/project.toml",
+                                build_cmd_missing(ws, "build.build_cmd is not configured"),
                                 json!({}),
                             )
                         })?,
@@ -1036,19 +1040,25 @@ impl Orchestrator {
                         .ok_or_else(|| {
                             ApiError::unprocessable(
                                 ApiErrorCode::InvalidRequest,
-                                "build.test_cmd is not configured in .mellos/project.toml",
+                                build_cmd_missing(ws, "build.test_cmd is not configured"),
                                 json!({}),
                             )
                         })?,
                     BuildRunKind::BuildAndTest => {
-                        match (&ws.config.project.build.build_cmd, &ws.config.project.build.test_cmd) {
+                        match (
+                            &ws.config.project.build.build_cmd,
+                            &ws.config.project.build.test_cmd,
+                        ) {
                             (Some(b), Some(t)) => format!("{} && {}", b.as_str(), t.as_str()),
                             (Some(b), None) => b.as_str().to_owned(),
                             (None, Some(t)) => t.as_str().to_owned(),
                             (None, None) => {
                                 return Err(ApiError::unprocessable(
                                     ApiErrorCode::InvalidRequest,
-                                    "neither build.build_cmd nor build.test_cmd is configured in .mellos/project.toml",
+                                    build_cmd_missing(
+                                        ws,
+                                        "neither build.build_cmd nor build.test_cmd is configured",
+                                    ),
                                     json!({}),
                                 ));
                             }
@@ -1079,4 +1089,18 @@ fn parse_tool_input<T: for<'de> Deserialize<'de>>(
     serde_json::from_value(payload).map_err(|err| {
         ApiError::invalid_request(format!("invalid payload for tool '{tool}': {err}"))
     })
+}
+
+/// Governance files take effect only when the BOSS applies them, so a command the agent just
+/// wrote to `project.toml` is not configured yet. Says so instead of sending the agent back to
+/// a file that already has it.
+fn build_cmd_missing(ws: &crate::orchestrator::WorkspaceContext, what: &str) -> String {
+    if ws.disk_config_pending.is_some() {
+        format!(
+            "{what} in the configuration Mellos is running. .mellos has changes on disk that \
+             are not applied yet: ask the BOSS to click Apply in the main window, then run again"
+        )
+    } else {
+        format!("{what} in .mellos/project.toml")
+    }
 }

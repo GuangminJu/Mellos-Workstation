@@ -78,7 +78,7 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
         },
         ToolDescriptor {
             name: "resolve_thought",
-            description: "Resolve an open thought after the concern has been addressed or ruled on.",
+            description: "Resolve an open thought after the concern has been addressed or ruled on. A thought that paused its author is resolved by a unit above the author or by the BOSS, not by the author.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

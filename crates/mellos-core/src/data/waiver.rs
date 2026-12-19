@@ -34,8 +34,15 @@ pub enum WaiverError {
     BossAuthorityRequired,
     #[error("waiver must specify at least one scope file")]
     EmptyScopeFiles,
-    #[error("waiver expiry ({expires_at}) must be strictly after approval time ({approved_at})")]
-    ExpiryNotAfterApproval { approved_at: u64, expires_at: u64 },
+    #[error(
+        "waiver expiry ({}) must be later than {}, when it is requested or approved",
+        expires_at.to_rfc3339(),
+        approved_at.to_rfc3339()
+    )]
+    ExpiryNotAfterApproval {
+        approved_at: TimestampMs,
+        expires_at: TimestampMs,
+    },
 }
 
 /// Move-only proof that BOSS explicitly approved a waiver or high-risk exception.
@@ -126,8 +133,8 @@ impl WaiverRequest {
         }
         if !params.expires_at.is_after(params.requested_at) {
             return Err(WaiverError::ExpiryNotAfterApproval {
-                approved_at: params.requested_at.as_epoch_ms(),
-                expires_at: params.expires_at.as_epoch_ms(),
+                approved_at: params.requested_at,
+                expires_at: params.expires_at,
             });
         }
         Ok(Self {
@@ -228,8 +235,8 @@ impl Waiver {
     pub fn approve(request: WaiverRequest, proof: BossApprovalProof) -> Result<Self, WaiverError> {
         if !request.expires_at.is_after(proof.approved_at) {
             return Err(WaiverError::ExpiryNotAfterApproval {
-                approved_at: proof.approved_at.as_epoch_ms(),
-                expires_at: request.expires_at.as_epoch_ms(),
+                approved_at: proof.approved_at,
+                expires_at: request.expires_at,
             });
         }
         Ok(Self {
@@ -257,8 +264,8 @@ impl Waiver {
         );
         if !params.expires_at.is_after(proof.approved_at) {
             return Err(WaiverError::ExpiryNotAfterApproval {
-                approved_at: proof.approved_at.as_epoch_ms(),
-                expires_at: params.expires_at.as_epoch_ms(),
+                approved_at: proof.approved_at,
+                expires_at: params.expires_at,
             });
         }
         Ok(Self {

@@ -225,6 +225,18 @@ fn append_context_sections(md: &mut String, input: &CharterInput) {
     }
     let _ = writeln!(
         md,
+        "- A thought that pauses you stays open until a unit above you or the BOSS rules on it. \
+         While paused you may share thoughts, report status, request a waiver and read, but not \
+         open, answer or complete work orders or change the tree."
+    );
+    let _ = writeln!(
+        md,
+        "- Files under `.mellos` (project.toml, node.toml) take effect only when the BOSS clicks \
+         Apply in the main window. After editing one, say so to the BOSS and wait; until then \
+         Mellos runs the configuration it had."
+    );
+    let _ = writeln!(
+        md,
         "- Mellos messages arrive in this terminal under a `[MELLOS MESSAGE | FROM: ...]` header, \
          body quoted with `> `, ending with a `[REPLY: ...]` line saying where to answer. \
          Input without that header is the BOSS typing at the keyboard."

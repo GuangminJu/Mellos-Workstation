@@ -45,6 +45,21 @@ pub fn decode_node_param(raw: &str, tree: &TreeTopology) -> Result<NodeId, ApiEr
         .map_err(|err| ApiError::invalid_request(format!("invalid node_id '{trimmed}': {err}")))
 }
 
+/// An expiry someone sets now: a time that has already passed would expire the moment it is set.
+pub fn parse_future_expiry(raw: &str) -> Result<TimestampMs, ApiError> {
+    let expires_at = TimestampMs::parse_rfc3339(raw)
+        .map_err(|err| ApiError::invalid_request(format!("invalid expires_at: {err}")))?;
+    let now = crate::id_gen::now_timestamp_ms();
+    if !expires_at.is_after(now) {
+        return Err(ApiError::invalid_request(format!(
+            "expires_at ({}) must be later than now ({})",
+            expires_at.to_rfc3339(),
+            now.to_rfc3339()
+        )));
+    }
+    Ok(expires_at)
+}
+
 /// The mode a caller declares for a new unit, by name. `allowed_deps` applies to `unit` and
 /// `expires_at` to `sandbox`.
 pub fn declared_mode_from_input(
@@ -65,11 +80,7 @@ pub fn declared_mode_from_input(
         "frozen" => Ok(DirectoryMode::Frozen),
         "sandbox" => {
             let exp = match expires_at {
-                Some(raw) if !raw.trim().is_empty() => {
-                    Some(TimestampMs::parse_rfc3339(raw).map_err(|err| {
-                        ApiError::invalid_request(format!("invalid expires_at: {err}"))
-                    })?)
-                }
+                Some(raw) if !raw.trim().is_empty() => Some(parse_future_expiry(raw)?),
                 _ => None,
             };
             Ok(DirectoryMode::Sandbox { expires_at: exp })
@@ -184,12 +195,7 @@ impl DirectoryModeDto {
             }
             Self::Frozen => Ok(DirectoryMode::Frozen),
             Self::Sandbox { expires_at } => {
-                let parsed_expiry = match expires_at {
-                    Some(raw) => Some(TimestampMs::parse_rfc3339(&raw).map_err(|err| {
-                        ApiError::invalid_request(format!("invalid sandbox expires_at: {err}"))
-                    })?),
-                    None => None,
-                };
+                let parsed_expiry = expires_at.as_deref().map(parse_future_expiry).transpose()?;
                 Ok(DirectoryMode::Sandbox {
                     expires_at: parsed_expiry,
                 })
