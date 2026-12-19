@@ -207,6 +207,19 @@ export async function subscribePttBridge(
   return unlisten;
 }
 
+function decodeFocusTarget(payload: unknown): FocusTargetSignal | null {
+  const rec = asRecord(payload, 'tauri.focus');
+  if (!rec.ok) return null;
+  const workspace = readNullableString(rec.value, 'workspace', 'tauri.focus');
+  const node = readNullableString(rec.value, 'node', 'tauri.focus');
+  const clickedPath = readNullableString(rec.value, 'clickedPath', 'tauri.focus');
+  return {
+    workspace: workspace.ok ? workspace.value : null,
+    node: node.ok ? node.value : null,
+    clickedPath: clickedPath.ok ? clickedPath.value : null,
+  };
+}
+
 export async function subscribeFocusTargetBridge(
   onTarget: (target: FocusTargetSignal) => void,
 ): Promise<() => void> {
@@ -215,16 +228,18 @@ export async function subscribeFocusTargetBridge(
   }
   const { listen } = await import('@tauri-apps/api/event');
   const unlisten = await listen<unknown>('mellos://focus-target', (event) => {
-    const rec = asRecord(event.payload, 'tauri.focus');
-    if (!rec.ok) return;
-    const workspace = readNullableString(rec.value, 'workspace', 'tauri.focus');
-    const node = readNullableString(rec.value, 'node', 'tauri.focus');
-    const clickedPath = readNullableString(rec.value, 'clickedPath', 'tauri.focus');
-    onTarget({
-      workspace: workspace.ok ? workspace.value : null,
-      node: node.ok ? node.value : null,
-      clickedPath: clickedPath.ok ? clickedPath.value : null,
-    });
+    const target = decodeFocusTarget(event.payload);
+    if (target) onTarget(target);
   });
   return unlisten;
+}
+
+/** The workspace and node the app was started for, handed over once. */
+export async function takeInitialFocusTarget(): Promise<FocusTargetSignal | null> {
+  if (!detectTauriRuntime()) {
+    return null;
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  const payload = await invoke<unknown>('take_initial_focus_target');
+  return payload === null ? null : decodeFocusTarget(payload);
 }

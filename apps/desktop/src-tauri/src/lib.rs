@@ -15,6 +15,21 @@ use crate::window_launch::{
 
 const FOCUS_EVENT_NAME: &str = "mellos://focus-target";
 
+/// The target the app was started for. The focus event cannot carry it: at startup the main
+/// window has no listener yet, so the window asks for it once it is ready.
+struct InitialFocusTarget(std::sync::Mutex<Option<FocusTargetEvent>>);
+
+#[tauri::command]
+fn take_initial_focus_target(
+    initial: tauri::State<'_, InitialFocusTarget>,
+) -> Option<FocusTargetEvent> {
+    initial
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
 #[tauri::command]
 async fn ensure_daemon_running() -> Result<DaemonLaunchReport, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -152,18 +167,31 @@ pub fn run() {
         }))
         .setup(|app| {
             let handle = app.handle();
-            let initial_intent = parse_launch_args(std::env::args());
-            if let LaunchIntent::OpenPopup {
-                workspace,
-                node,
-                clicked_path,
-            } = initial_intent
-            {
-                let _ = ensure_popup_window(handle, &workspace, &node, clicked_path.as_ref());
-                if let Some(main) = handle.get_webview_window("main") {
-                    let _ = main.hide();
+            let mut initial_focus = None;
+            match parse_launch_args(std::env::args()) {
+                LaunchIntent::OpenPopup {
+                    workspace,
+                    node,
+                    clicked_path,
+                } => {
+                    let _ = ensure_popup_window(handle, &workspace, &node, clicked_path.as_ref());
+                    if let Some(main) = handle.get_webview_window("main") {
+                        let _ = main.hide();
+                    }
+                }
+                LaunchIntent::FocusMain {
+                    workspace,
+                    node,
+                    clicked_path,
+                } => {
+                    initial_focus = Some(FocusTargetEvent {
+                        workspace: workspace.map(|id| id.as_str().to_owned()),
+                        node: node.map(|id| id.as_str().to_owned()),
+                        clicked_path: clicked_path.map(|id| id.as_str().to_owned()),
+                    });
                 }
             }
+            app.manage(InitialFocusTarget(std::sync::Mutex::new(initial_focus)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -172,6 +200,7 @@ pub fn run() {
             open_popup_window,
             set_window_always_on_top,
             focus_main_window,
+            take_initial_focus_target,
             bind_ptt_shortcut
         ])
         .run(tauri::generate_context!())

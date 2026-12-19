@@ -271,6 +271,13 @@ pub async fn run_cli(cli: Cli) -> i32 {
             agent,
             from_explorer,
         } => {
+            if std::env::var_os("MELLOS_TOKEN").is_some() {
+                eprintln!(
+                    "mellos open: this opens a window on the BOSS's screen and is not for agents. \
+                     A work order wakes the node it is addressed to; use `mellos order` instead."
+                );
+                return 1;
+            }
             let options = OpenOptions {
                 path,
                 popup,

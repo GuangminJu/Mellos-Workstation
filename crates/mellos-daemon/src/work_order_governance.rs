@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use std::collections::BTreeMap;
 
 use mellos_core::data::identity::{Envelope, SenderIdentity};
@@ -183,11 +185,12 @@ impl Orchestrator {
 
     /// Creates a new work order (`POST /orders` or agent `open_work_order`).
     pub fn create_order(
-        &self,
+        self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         req: CreateOrderRequest,
     ) -> Result<(CreateOrderResponse, Vec<NodeId>), ApiError> {
         let parsed = parse_create_order_input(req)?;
+        self.ensure_node_awake(workspace_id, &parsed.to_node)?;
         let now = now_timestamp_ms();
         let (branch, max_rounds, order_kind, cc_nodes) =
             self.with_workspace(workspace_id, |ws| {

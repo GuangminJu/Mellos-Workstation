@@ -604,7 +604,7 @@ impl Orchestrator {
     }
 
     pub(crate) fn tool_open_work_order(
-        &self,
+        self: &Arc<Self>,
         principal: &AgentPrincipal,
         payload: Value,
     ) -> Result<Value, ApiError> {

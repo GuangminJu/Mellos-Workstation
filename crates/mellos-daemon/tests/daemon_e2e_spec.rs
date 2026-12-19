@@ -712,7 +712,6 @@ async fn verify_conflict_ruling_and_causal_timeline(
 #[tokio::test]
 async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
     let mut fx = boot_fixture().await;
-    let game_tok = fx.issue_agent_token("source/game-core");
     let source_tok = fx.issue_agent_token("source");
 
     let ticket = fx.fetch_ws_ticket().await;
@@ -740,6 +739,8 @@ async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
         .as_str()
         .expect("order id")
         .to_owned();
+    // The order woke its recipient, which replaced any token the node held before.
+    let game_tok = fx.issue_agent_token("source/game-core");
 
     let bad_reject = fx
         .client
@@ -1359,6 +1360,8 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
         .as_str()
         .expect("oid")
         .to_owned();
+    // The order woke its recipient, which replaced the token the node held before.
+    let game_tok = fx.issue_agent_token("source/game-core");
     let _ = call_agent_tool(
         &fx,
         &game_tok,
@@ -1700,7 +1703,6 @@ async fn complete_order_with_commit(
     node_id: &str,
     title: &str,
 ) -> Value {
-    let node_tok = fx.issue_agent_token(node_id);
     let ord = call_agent_tool(
         fx,
         source_tok,
@@ -1714,6 +1716,7 @@ async fn complete_order_with_commit(
     )
     .await;
     let oid = ord["result"]["order_id"].as_str().expect("oid").to_owned();
+    let node_tok = fx.issue_agent_token(node_id);
     let _ = call_agent_tool(
         fx,
         &node_tok,

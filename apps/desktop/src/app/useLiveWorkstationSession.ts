@@ -6,6 +6,7 @@ import {
   bindPttShortcut,
   resolveDaemonConnection,
   subscribeFocusTargetBridge,
+  takeInitialFocusTarget,
   subscribePttBridge,
 } from '../api/tauriBridge';
 import type { DirectoryDeleteApproval, Thought, Waiver } from '../domain/governance';
@@ -254,11 +255,21 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const workspaces = workspacesRes.value;
       setState((prev) => ({ ...prev, workspaces }));
 
+      const launch = route.kind === 'main' ? await takeInitialFocusTarget() : null;
+      if (cancelled) return;
+      const launchWorkspace = launch?.workspace ? parseWorkspaceId(launch.workspace) : null;
+      const launchNode = launch?.node ? parseNodeId(launch.node) : null;
       const targetWorkspaceId =
         route.kind === 'popup'
           ? route.workspaceId
-          : route.initialWorkspaceId ?? workspaces[0]?.id ?? null;
-      const targetNodeId = route.kind === 'popup' ? route.nodeId : route.initialNodeId;
+          : route.initialWorkspaceId ??
+            (launchWorkspace?.ok ? launchWorkspace.value : null) ??
+            workspaces[0]?.id ??
+            null;
+      const targetNodeId =
+        route.kind === 'popup'
+          ? route.nodeId
+          : route.initialNodeId ?? (launchNode?.ok ? launchNode.value : null);
 
       if (targetWorkspaceId) {
         await openWorkspace(client, targetWorkspaceId, targetNodeId);

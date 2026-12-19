@@ -573,6 +573,26 @@ impl Orchestrator {
         })
     }
 
+    /// Starts the node's agent when it is not running, so that a message about to be addressed
+    /// to it has someone to read it.
+    pub(crate) fn ensure_node_awake(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+    ) -> Result<(), ApiError> {
+        self.wake_node(
+            workspace_id,
+            node_id,
+            &WakeNodeRequest {
+                clicked_rel_path: None,
+                initial_prompt: None,
+                attachment_ids: Vec::new(),
+                force_fresh_session: false,
+            },
+        )
+        .map(|_| ())
+    }
+
     /// Queues `envelope` for typing into the node's live terminal; returns that terminal's id,
     /// or `None` when the node has no live terminal.
     pub(crate) fn deliver_envelope_to_live_pty(
@@ -1088,47 +1108,45 @@ impl Orchestrator {
         let probe_path = Path::new(abs_path);
         let is_file = probe_path.is_file();
 
-        // 1. Check already-open workspaces (longest repo_root match first).
-        let matched_open = {
-            let guard = self
-                .workspaces
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut best: Option<(WorkspaceId, RepoRoot, usize)> = None;
-            for ws in guard.values() {
-                if let Some(len) = prefix_match_len(&normalized_abs, ws.repo_root.as_str())
-                    && best.as_ref().is_none_or(|(_, _, best_len)| len > *best_len)
-                {
-                    best = Some((ws.id.clone(), ws.repo_root.clone(), len));
-                }
-            }
-            best
-        };
-
-        if let Some((ws_id, root, _)) = matched_open {
-            let (rel_dir, rel_display) =
-                relative_dir_from_abs(&normalized_abs, root.as_str(), is_file);
-            return Ok(Some((ws_id, rel_dir, rel_display)));
-        }
-
-        // 2. Walk up on disk looking for `.mellos/project.toml` to auto-open workspace.
+        // The nearest ancestor holding `.mellos/project.toml` is the workspace: a project
+        // initialized inside another one is its own workspace, not a node of the outer one.
         let mut cursor = if is_file {
             probe_path.parent().map(Path::to_path_buf)
         } else {
             Some(probe_path.to_path_buf())
         };
-        while let Some(dir) = cursor {
+        let workspace_dir = loop {
+            let Some(dir) = cursor else {
+                return Ok(None);
+            };
             if dir.join(".mellos").join("project.toml").exists() {
-                let opened = self.open_workspace(&dir.display().to_string(), false, None)?;
-                let root_str = opened.workspace.repo_root.clone();
-                let (rel_dir, rel_display) =
-                    relative_dir_from_abs(&normalized_abs, &root_str, is_file);
-                return Ok(Some((opened.workspace.id, rel_dir, rel_display)));
+                break dir;
             }
             cursor = dir.parent().map(Path::to_path_buf);
-        }
+        };
+        let workspace_dir_norm = normalize_windows_path(&workspace_dir.display().to_string());
 
-        Ok(None)
+        let already_open = {
+            let guard = self
+                .workspaces
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .values()
+                .find(|ws| {
+                    prefix_match_len(&workspace_dir_norm, ws.repo_root.as_str())
+                        == Some(workspace_dir_norm.trim_end_matches('/').len())
+                })
+                .map(|ws| (ws.id.clone(), ws.repo_root.as_str().to_owned()))
+        };
+        let (workspace_id, root) = if let Some(found) = already_open {
+            found
+        } else {
+            let opened = self.open_workspace(&workspace_dir_norm, false, None)?;
+            (opened.workspace.id, opened.workspace.repo_root)
+        };
+        let (rel_dir, rel_display) = relative_dir_from_abs(&normalized_abs, &root, is_file);
+        Ok(Some((workspace_id, rel_dir, rel_display)))
     }
 }
 
