@@ -4,7 +4,7 @@ import { decodePtyServerControlFrame, decodeServerEventEnvelope } from '../api/e
 import { DaemonEventsSocket } from '../api/eventsSocket';
 import { encodeNodeSegment } from '../api/nodePathEncoding';
 import { decodeAntiDemoFinding, decodeMetricsBundle } from '../api/telemetryDecoders';
-import { decodeTreeSnapshot } from '../api/workspaceDecoders';
+import { decodeNodeDiffGateSnapshot, decodeTreeSnapshot } from '../api/workspaceDecoders';
 import { createRejectionPayload } from '../domain/governance';
 import { DaemonKey, WsTicket, parsePtyId } from '../domain/identifiers';
 import { err } from '../domain/result';
@@ -327,6 +327,56 @@ describe('Boundary Parsing & Security Invariants', () => {
     } finally {
       globalThis.WebSocket = originalWebSocket;
       globalThis.window = originalWindow;
+    }
+  });
+
+  it('decodes worktree merge metadata and terminal readiness fields with safe defaults', () => {
+    const gate = decodeNodeDiffGateSnapshot(
+      {
+        node_id: 'source/game-core',
+        changed_files: ['Source/GameCore/Combat/Hit.cpp'],
+        scope_gate_passed: true,
+        violations: [],
+        sandbox_violations: [],
+        worktree_branch: 'mellos/main/source__game-core',
+        worktree_ahead_commits: 2,
+        anti_demo_findings: [],
+      },
+      'diff_gate',
+    );
+    expect(gate.ok).toBe(true);
+    if (gate.ok) {
+      expect(gate.value.worktree_branch).toBe('mellos/main/source__game-core');
+      expect(gate.value.worktree_ahead_commits).toBe(2);
+    }
+
+    const runtimeEvt = decodeServerEventEnvelope({
+      seq: 9,
+      timestamp: '2026-12-19T06:00:00Z',
+      workspace_id: 'ws_agame',
+      event: {
+        type: 'NodeRuntimeChanged',
+        node_id: 'source/game-core',
+        branch: 'main',
+        runtime_state: 'Working',
+        gate_state: { kind: 'open' },
+        agent: 'codex',
+        active_pty_id: 'pty_01',
+        awaiting_boss_key: true,
+        queued_terminal_messages: 2,
+        session_id: 'launch_01',
+        failover_recommended: false,
+        error_reason: null,
+      },
+    });
+    expect(runtimeEvt.ok).toBe(true);
+    if (
+      runtimeEvt.ok &&
+      'event' in runtimeEvt.value &&
+      runtimeEvt.value.event.type === 'NodeRuntimeChanged'
+    ) {
+      expect(runtimeEvt.value.event.awaiting_boss_key).toBe(true);
+      expect(runtimeEvt.value.event.queued_terminal_messages).toBe(2);
     }
   });
 });

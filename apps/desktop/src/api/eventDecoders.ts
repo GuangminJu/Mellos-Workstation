@@ -25,6 +25,8 @@ import {
   readNullableNumber,
   readNullableString,
   readNumber,
+  readOptionalBoolean,
+  readOptionalNumber,
   readString,
   type DecodeError,
 } from './decodePrimitives';
@@ -184,6 +186,15 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
       if (!agent.ok) return agent;
       const activePtyId = readNullableBrand(rec.value, 'active_pty_id', path, parsePtyId);
       if (!activePtyId.ok) return activePtyId;
+      const awaitingBossKey = readOptionalBoolean(rec.value, 'awaiting_boss_key', path, false);
+      if (!awaitingBossKey.ok) return awaitingBossKey;
+      const queuedTerminalMessages = readOptionalNumber(
+        rec.value,
+        'queued_terminal_messages',
+        path,
+        0,
+      );
+      if (!queuedTerminalMessages.ok) return queuedTerminalMessages;
       const sessionId = readNullableString(rec.value, 'session_id', path);
       if (!sessionId.ok) return sessionId;
       const failoverRecommended = readBoolean(rec.value, 'failover_recommended', path);
@@ -198,6 +209,8 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
         gate_state: gateState.value,
         agent: agent.value,
         active_pty_id: activePtyId.value,
+        awaiting_boss_key: awaitingBossKey.value,
+        queued_terminal_messages: queuedTerminalMessages.value,
         session_id: sessionId.value,
         failover_recommended: failoverRecommended.value,
         error_reason: errorReason.value,

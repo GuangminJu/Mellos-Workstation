@@ -62,6 +62,8 @@ export interface TreeNode {
   readonly bubbled_yellow_count: number;
   readonly unread_thoughts: number;
   readonly active_pty_id: PtyId | null;
+  readonly awaiting_boss_key: boolean;
+  readonly queued_terminal_messages: number;
   readonly session_id: string | null;
   readonly last_seen_commit: string | null;
   readonly has_handoff: boolean;
@@ -111,5 +113,7 @@ export interface NodeDiffGateSnapshot {
   readonly scope_gate_passed: boolean;
   readonly violations: readonly string[];
   readonly sandbox_violations: readonly string[];
+  readonly worktree_branch: string | null;
+  readonly worktree_ahead_commits: number;
   readonly anti_demo_findings: readonly AntiDemoFinding[];
 }

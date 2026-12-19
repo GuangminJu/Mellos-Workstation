@@ -19,6 +19,8 @@ export interface WorkstationSession {
   readonly toggleEmergencyBrake: () => Promise<void>;
   readonly applyDiskGovernance: () => Promise<void>;
   readonly wakeNode: (nodeId: NodeId) => Promise<void>;
+  readonly confirmTerminalReady: (nodeId: NodeId) => Promise<void>;
+  readonly mergeNodeWorktree: (nodeId: NodeId) => Promise<void>;
   readonly ruleConflictAndNotifyBoth: (
     thought: Thought,
     rulingText: string,

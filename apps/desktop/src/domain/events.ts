@@ -51,6 +51,8 @@ export type ServerEvent =
       readonly gate_state: NodeGateState;
       readonly agent: AgentKind | null;
       readonly active_pty_id: PtyId | null;
+      readonly awaiting_boss_key: boolean;
+      readonly queued_terminal_messages: number;
       readonly session_id: string | null;
       readonly failover_recommended: boolean;
       readonly error_reason: string | null;

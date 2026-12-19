@@ -30,6 +30,7 @@ export type RightTabKind = 'thoughts' | 'charter' | 'orders' | 'diff';
 export interface RightInspectorPanelProps {
   readonly collapsed: boolean;
   readonly activeTab: RightTabKind;
+  readonly mainBranch: string;
   readonly selectedNode: TreeNode | null;
   readonly thoughts: readonly Thought[];
   readonly orders: readonly WorkOrder[];
@@ -43,6 +44,7 @@ export interface RightInspectorPanelProps {
   readonly onSelectTab: (tab: RightTabKind) => void;
   readonly onJumpToNode: (nodeId: NodeId) => void;
   readonly onRunBuildTest: (nodeId: NodeId) => Promise<void>;
+  readonly onMergeWorktree: (nodeId: NodeId) => Promise<void>;
 }
 
 function levelMarker(level: ThoughtLevel): string {
@@ -65,6 +67,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
   const {
     collapsed,
     activeTab,
+    mainBranch,
     selectedNode,
     thoughts,
     orders,
@@ -78,10 +81,12 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
     onSelectTab,
     onJumpToNode,
     onRunBuildTest,
+    onMergeWorktree,
   } = props;
 
   const [thoughtFilter, setThoughtFilter] = useState<'all' | ThoughtLevel>('all');
   const [runningBuild, setRunningBuild] = useState(false);
+  const [mergingWorktree, setMergingWorktree] = useState(false);
 
   if (collapsed) {
     return (
@@ -149,6 +154,16 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
       await onRunBuildTest(selectedNode.id);
     } finally {
       setRunningBuild(false);
+    }
+  }
+
+  async function triggerMergeWorktree() {
+    if (!selectedNode) return;
+    setMergingWorktree(true);
+    try {
+      await onMergeWorktree(selectedNode.id);
+    } finally {
+      setMergingWorktree(false);
     }
   }
 
@@ -542,6 +557,47 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                     ))}
                   </div>
                 )}
+
+              {diffGate?.worktree_branch && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    marginTop: 8,
+                    padding: '6px 8px',
+                    borderRadius: 5,
+                    background: 'rgba(56, 189, 248, 0.08)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    fontSize: 11.5,
+                  }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                    <span className="mono" style={{ color: '#7dd3fc' }}>
+                      {diffGate.worktree_branch}
+                    </span>
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      {diffGate.worktree_ahead_commits > 0
+                        ? `${diffGate.worktree_ahead_commits} commit(s) ahead of ${mainBranch}`
+                        : `Up to date with ${mainBranch}`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={
+                      mergingWorktree ||
+                      diffGate.worktree_ahead_commits === 0 ||
+                      !diffGate.scope_gate_passed
+                    }
+                    onClick={() => void triggerMergeWorktree()}
+                  >
+                    <GitCommitHorizontal size={11} />
+                    {mergingWorktree ? 'Merging…' : `Merge to ${mainBranch}`}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="studio-card">

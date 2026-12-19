@@ -37,6 +37,7 @@ export interface FocusBenchProps {
   readonly splitActive: boolean;
   readonly previewTranscripts: ReadonlyMap<NodeId, readonly string[]> | null;
   readonly onWakeNode: (nodeId: NodeId) => Promise<void>;
+  readonly onConfirmTerminalReady: (nodeId: NodeId) => Promise<void>;
   readonly onOpenHandoff: (node: TreeNode) => void;
   readonly onOpenSwitchAgent: (node: TreeNode) => void;
   readonly onOpenPopup: (node: TreeNode) => void;
@@ -92,6 +93,7 @@ export function FocusBench(props: FocusBenchProps) {
     splitActive,
     previewTranscripts,
     onWakeNode,
+    onConfirmTerminalReady,
     onOpenHandoff,
     onOpenSwitchAgent,
     onOpenPopup,
@@ -230,6 +232,38 @@ export function FocusBench(props: FocusBenchProps) {
           </button>
         </div>
       </div>
+
+      {selectedNode.active_pty_id && selectedNode.awaiting_boss_key && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '6px 12px',
+            background: 'rgba(245, 158, 11, 0.12)',
+            borderBottom: '1px solid var(--pulse-yellow-border)',
+            fontSize: 12,
+            color: '#fde68a',
+          }}
+        >
+          <span>
+            Fresh session holding{' '}
+            {selectedNode.queued_terminal_messages > 0
+              ? `${selectedNode.queued_terminal_messages} queued message(s)`
+              : 'opening brief'}{' '}
+            until you confirm any CLI trust/startup screen in the terminal (press a key) or click Ready.
+          </span>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => void onConfirmTerminalReady(selectedNode.id)}
+          >
+            <Play size={11} />
+            Ready · Deliver
+          </button>
+        </div>
+      )}
 
       <div className={`terminal-stage ${splitActive && secondaryNode ? 'split' : ''}`}>
         <div className="terminal-slot">

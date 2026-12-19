@@ -42,6 +42,8 @@ import {
   readNullableBrand,
   readNullableString,
   readNumber,
+  readOptionalBoolean,
+  readOptionalNumber,
   readString,
   readStringArray,
   type DecodeError,
@@ -310,6 +312,15 @@ export function decodeTreeNode(raw: unknown, path: string): Result<TreeNode, Dec
   if (!unreadThoughts.ok) return unreadThoughts;
   const activePtyId = readNullableBrand(rec.value, 'active_pty_id', path, parsePtyId);
   if (!activePtyId.ok) return activePtyId;
+  const awaitingBossKey = readOptionalBoolean(rec.value, 'awaiting_boss_key', path, false);
+  if (!awaitingBossKey.ok) return awaitingBossKey;
+  const queuedTerminalMessages = readOptionalNumber(
+    rec.value,
+    'queued_terminal_messages',
+    path,
+    0,
+  );
+  if (!queuedTerminalMessages.ok) return queuedTerminalMessages;
   const sessionId = readNullableString(rec.value, 'session_id', path);
   if (!sessionId.ok) return sessionId;
   const lastSeenCommit = readNullableString(rec.value, 'last_seen_commit', path);
@@ -339,6 +350,8 @@ export function decodeTreeNode(raw: unknown, path: string): Result<TreeNode, Dec
     bubbled_yellow_count: bubbledYellowCount.value,
     unread_thoughts: unreadThoughts.value,
     active_pty_id: activePtyId.value,
+    awaiting_boss_key: awaitingBossKey.value,
+    queued_terminal_messages: queuedTerminalMessages.value,
     session_id: sessionId.value,
     last_seen_commit: lastSeenCommit.value,
     has_handoff: hasHandoff.value,
@@ -439,6 +452,10 @@ export function decodeNodeDiffGateSnapshot(
   if (!violations.ok) return violations;
   const sandboxViolations = readStringArray(rec.value, 'sandbox_violations', path);
   if (!sandboxViolations.ok) return sandboxViolations;
+  const worktreeBranch = readNullableString(rec.value, 'worktree_branch', path);
+  if (!worktreeBranch.ok) return worktreeBranch;
+  const worktreeAheadCommits = readOptionalNumber(rec.value, 'worktree_ahead_commits', path, 0);
+  if (!worktreeAheadCommits.ok) return worktreeAheadCommits;
   const findings = readArray(rec.value, 'anti_demo_findings', path, decodeAntiDemoFinding);
   if (!findings.ok) return findings;
 
@@ -448,6 +465,8 @@ export function decodeNodeDiffGateSnapshot(
     scope_gate_passed: scopeGatePassed.value,
     violations: violations.value,
     sandbox_violations: sandboxViolations.value,
+    worktree_branch: worktreeBranch.value,
+    worktree_ahead_commits: worktreeAheadCommits.value,
     anti_demo_findings: findings.value,
   });
 }

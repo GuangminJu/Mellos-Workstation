@@ -33,6 +33,7 @@ export interface QuickPopupViewProps {
   readonly activeAlert: Thought | null;
   readonly previewLines: readonly string[] | null;
   readonly onWakeNode: (nodeId: NodeId) => Promise<void>;
+  readonly onConfirmTerminalReady: (nodeId: NodeId) => Promise<void>;
   readonly onSendBossMessage: (
     node: TreeNode,
     message: string,
@@ -52,6 +53,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
     activeAlert,
     previewLines,
     onWakeNode,
+    onConfirmTerminalReady,
     onSendBossMessage,
     onError,
   } = props;
@@ -176,6 +178,34 @@ export function QuickPopupView(props: QuickPopupViewProps) {
           </div>
         )}
       </header>
+
+      {node?.active_pty_id && node.awaiting_boss_key && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '6px 12px',
+            background: 'rgba(245, 158, 11, 0.12)',
+            borderBottom: '1px solid var(--pulse-yellow-border)',
+            fontSize: 11.5,
+            color: '#fde68a',
+          }}
+        >
+          <span>
+            Holding {node.queued_terminal_messages > 0 ? `${node.queued_terminal_messages} queued message(s)` : 'opening brief'} until you confirm any CLI prompt in the terminal or click Ready.
+          </span>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => void onConfirmTerminalReady(node.id)}
+          >
+            <Play size={11} />
+            Ready · Deliver
+          </button>
+        </div>
+      )}
 
       <div className="terminal-stage">
         <div className="terminal-slot">

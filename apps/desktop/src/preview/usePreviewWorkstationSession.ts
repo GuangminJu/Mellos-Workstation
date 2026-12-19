@@ -115,6 +115,33 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       }));
     },
 
+    async confirmTerminalReady(nodeId) {
+      setState((prev) => ({
+        ...prev,
+        tree: prev.tree
+          ? {
+              ...prev.tree,
+              nodes: prev.tree.nodes.map((node) =>
+                node.id === nodeId
+                  ? { ...node, awaiting_boss_key: false, queued_terminal_messages: 0 }
+                  : node,
+              ),
+            }
+          : null,
+        lastNotice: { kind: 'info', text: `Confirmed terminal ready for ${nodeId}.` },
+      }));
+    },
+
+    async mergeNodeWorktree(nodeId) {
+      setState((prev) => ({
+        ...prev,
+        lastNotice: {
+          kind: 'info',
+          text: `Merged isolated worktree for ${nodeId} into main branch (preview).`,
+        },
+      }));
+    },
+
     async ruleConflictAndNotifyBoth(thought, rulingText) {
       setState((prev) => ({
         ...prev,

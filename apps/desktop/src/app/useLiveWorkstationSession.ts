@@ -904,6 +904,72 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     }
   }, []);
 
+  const confirmTerminalReady = useCallback(async (nodeId: NodeId) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.confirmTerminalReady(wsId, nodeId);
+    if (!res.ok) {
+      setState((prev) => ({
+        ...prev,
+        lastNotice: { kind: 'error', text: formatApiError(res.error) },
+      }));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tree: prev.tree
+        ? {
+            ...prev.tree,
+            nodes: prev.tree.nodes.map((node) =>
+              node.id === nodeId
+                ? {
+                    ...node,
+                    awaiting_boss_key: res.value.awaiting_boss_key,
+                    queued_terminal_messages: res.value.queued_terminal_messages,
+                  }
+                : node,
+            ),
+          }
+        : null,
+      lastNotice: {
+        kind: 'info',
+        text: `Terminal confirmed ready for ${nodeId}; queued brief/messages will deliver now.`,
+      },
+    }));
+  }, []);
+
+  const mergeNodeWorktree = useCallback(
+    async (nodeId: NodeId) => {
+      const wsId = activeWorkspaceIdRef.current;
+      const client = clientRef.current;
+      if (!wsId || !client) return;
+      const res = await client.mergeNodeWorktree(wsId, nodeId);
+      if (!res.ok) {
+        setState((prev) => ({
+          ...prev,
+          lastNotice: { kind: 'error', text: formatApiError(res.error) },
+        }));
+        return;
+      }
+      const outcome = res.value;
+      const isProblem =
+        outcome.status === 'main_dirty_blocked' || outcome.status === 'conflict';
+      const detail =
+        outcome.status === 'main_dirty_blocked' && outcome.blocking_paths.length > 0
+          ? `${outcome.message} (${outcome.blocking_paths.join(', ')})`
+          : outcome.status === 'conflict' && outcome.conflict_paths.length > 0
+            ? `${outcome.message} (${outcome.conflict_paths.join(', ')})`
+            : outcome.message;
+      setState((prev) => ({
+        ...prev,
+        lastNotice: { kind: isProblem ? 'error' : 'info', text: detail },
+      }));
+      await refreshNodeTelemetry(client, wsId, nodeId);
+    },
+    [refreshNodeTelemetry],
+  );
+
   const sendPttTranscript = useCallback(
     async (transcript: string) => {
       const wsId = activeWorkspaceIdRef.current;
@@ -940,6 +1006,8 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     toggleEmergencyBrake,
     applyDiskGovernance,
     wakeNode,
+    confirmTerminalReady,
+    mergeNodeWorktree,
     ruleConflictAndNotifyBoth,
     approveWaiverFromConflict,
     trackInWatchlist,

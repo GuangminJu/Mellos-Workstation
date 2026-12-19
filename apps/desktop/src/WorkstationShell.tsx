@@ -131,6 +131,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           activeAlert={popupAlert}
           previewLines={session.previewTranscripts?.get(route.nodeId) ?? null}
           onWakeNode={session.wakeNode}
+          onConfirmTerminalReady={session.confirmTerminalReady}
           onSendBossMessage={(node, msg, shots) =>
             session.sendBossMessage(node, msg, shots, route.clickedPath)
           }
@@ -340,6 +341,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
               splitActive={splitEnabled}
               previewTranscripts={session.previewTranscripts}
               onWakeNode={session.wakeNode}
+              onConfirmTerminalReady={session.confirmTerminalReady}
               onOpenHandoff={(node) => setModal({ kind: 'handoff', node })}
               onOpenSwitchAgent={(node) => setModal({ kind: 'switch_agent', node })}
               onOpenPopup={(node) => {
@@ -361,6 +363,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             <RightInspectorPanel
               collapsed={rightCollapsed}
               activeTab={rightTab}
+              mainBranch={state.tree?.workspace.branch ?? 'main'}
               selectedNode={selectedNode}
               thoughts={state.thoughts}
               orders={state.orders}
@@ -377,6 +380,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
                 setActiveView('studio');
               }}
               onRunBuildTest={session.runBuildTest}
+              onMergeWorktree={session.mergeNodeWorktree}
             />
           </div>
         )}

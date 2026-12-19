@@ -68,6 +68,38 @@ export function readBoolean(record: JsonRecord, key: string, path: string): Resu
   return ok(value);
 }
 
+export function readOptionalBoolean(
+  record: JsonRecord,
+  key: string,
+  path: string,
+  fallback = false,
+): Result<boolean, DecodeError> {
+  const value = record[key];
+  if (value === undefined) {
+    return ok(fallback);
+  }
+  if (typeof value !== 'boolean') {
+    return err({ path: `${path}.${key}`, expected: 'boolean | undefined' });
+  }
+  return ok(value);
+}
+
+export function readOptionalNumber(
+  record: JsonRecord,
+  key: string,
+  path: string,
+  fallback = 0,
+): Result<number, DecodeError> {
+  const value = record[key];
+  if (value === undefined) {
+    return ok(fallback);
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return err({ path: `${path}.${key}`, expected: 'finite number | undefined' });
+  }
+  return ok(value);
+}
+
 export function readEnum<T extends string>(
   record: JsonRecord,
   key: string,

@@ -166,7 +166,7 @@ pub fn read_daemon_connection() -> DaemonConnectionPayload {
     }
 }
 
-fn resolve_port(mellos_dir: Option<&Path>) -> DaemonPort {
+pub(crate) fn resolve_port(mellos_dir: Option<&Path>) -> DaemonPort {
     if let Ok(env_port) = std::env::var("MELLOS_PORT") {
         if let Ok(parsed) = DaemonPort::parse(&env_port) {
             return parsed;
@@ -182,7 +182,7 @@ fn resolve_port(mellos_dir: Option<&Path>) -> DaemonPort {
     DaemonPort(DEFAULT_DAEMON_PORT)
 }
 
-fn resolve_key(mellos_dir: Option<&Path>) -> Result<DaemonKey, ConfigError> {
+pub(crate) fn resolve_key(mellos_dir: Option<&Path>) -> Result<DaemonKey, ConfigError> {
     if let Ok(env_key) = std::env::var("MELLOS_DAEMON_KEY") {
         return DaemonKey::parse(&env_key);
     }

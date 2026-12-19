@@ -197,6 +197,8 @@ export function projectServerEvent(
           gate_state: event.gate_state,
           agent: event.agent,
           active_pty_id: event.active_pty_id,
+          awaiting_boss_key: event.awaiting_boss_key,
+          queued_terminal_messages: event.queued_terminal_messages,
           session_id: event.session_id,
         };
       });

@@ -68,6 +68,28 @@ export interface ScreenshotUploadResponse {
   readonly size_bytes: number;
 }
 
+export interface ConfirmTerminalReadyResponse {
+  readonly node_id: NodeId;
+  readonly confirmed: boolean;
+  readonly awaiting_boss_key: boolean;
+  readonly queued_terminal_messages: number;
+}
+
+export type WorktreeMergeStatus = 'up_to_date' | 'merged' | 'main_dirty_blocked' | 'conflict';
+
+export interface WorktreeMergeResponse {
+  readonly node_id: NodeId;
+  readonly main_branch: string;
+  readonly worktree_branch: string;
+  readonly status: WorktreeMergeStatus;
+  readonly strategy: 'fast_forward' | 'cherry_pick' | null;
+  readonly new_main_head: string | null;
+  readonly merged_commits: readonly string[];
+  readonly blocking_paths: readonly string[];
+  readonly conflict_paths: readonly string[];
+  readonly message: string;
+}
+
 export interface SessionEndpoints {
   wakeNode(
     workspaceId: WorkspaceId,
@@ -117,6 +139,14 @@ export interface SessionEndpoints {
       readonly filename_hint: string;
     },
   ): Promise<Result<ScreenshotUploadResponse, ApiError>>;
+  confirmTerminalReady(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+  ): Promise<Result<ConfirmTerminalReadyResponse, ApiError>>;
+  mergeNodeWorktree(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+  ): Promise<Result<WorktreeMergeResponse, ApiError>>;
 }
 
 function decodeNodeIdItem(raw: unknown, path: string): Result<NodeId, DecodeError> {
@@ -293,6 +323,89 @@ export function createSessionEndpoints(transport: HttpTransport): SessionEndpoin
             file_path: filePath.value,
             mime_type: mimeType.value,
             size_bytes: sizeBytes.value,
+          });
+        },
+      );
+    },
+
+    confirmTerminalReady(workspaceId, nodeId) {
+      return transport.requestJson(
+        'POST',
+        `/api/v1/workspaces/${encodeWorkspaceSegment(workspaceId)}/nodes/${encodeNodeSegment(nodeId)}/confirm-terminal-ready`,
+        {},
+        (raw) => {
+          const rec = asRecord(raw, 'confirm_terminal_ready');
+          if (!rec.ok) return rec;
+          const id = readBrand(rec.value, 'node_id', 'confirm_terminal_ready', parseNodeId);
+          if (!id.ok) return id;
+          const confirmed = readBoolean(rec.value, 'confirmed', 'confirm_terminal_ready');
+          if (!confirmed.ok) return confirmed;
+          const awaiting = readBoolean(rec.value, 'awaiting_boss_key', 'confirm_terminal_ready');
+          if (!awaiting.ok) return awaiting;
+          const queued = readNumber(
+            rec.value,
+            'queued_terminal_messages',
+            'confirm_terminal_ready',
+          );
+          if (!queued.ok) return queued;
+          return ok({
+            node_id: id.value,
+            confirmed: confirmed.value,
+            awaiting_boss_key: awaiting.value,
+            queued_terminal_messages: queued.value,
+          });
+        },
+      );
+    },
+
+    mergeNodeWorktree(workspaceId, nodeId) {
+      return transport.requestJson(
+        'POST',
+        `/api/v1/workspaces/${encodeWorkspaceSegment(workspaceId)}/nodes/${encodeNodeSegment(nodeId)}/merge-worktree`,
+        {},
+        (raw) => {
+          const rec = asRecord(raw, 'merge_worktree');
+          if (!rec.ok) return rec;
+          const id = readBrand(rec.value, 'node_id', 'merge_worktree', parseNodeId);
+          if (!id.ok) return id;
+          const mainBranch = readString(rec.value, 'main_branch', 'merge_worktree');
+          if (!mainBranch.ok) return mainBranch;
+          const wtBranch = readString(rec.value, 'worktree_branch', 'merge_worktree');
+          if (!wtBranch.ok) return wtBranch;
+          const status = readEnum(
+            rec.value,
+            'status',
+            ['up_to_date', 'merged', 'main_dirty_blocked', 'conflict'] as const,
+            'merge_worktree',
+          );
+          if (!status.ok) return status;
+          const rawStrat = readNullableString(rec.value, 'strategy', 'merge_worktree');
+          if (!rawStrat.ok) return rawStrat;
+          const strategy =
+            rawStrat.value === 'fast_forward' || rawStrat.value === 'cherry_pick'
+              ? rawStrat.value
+              : null;
+          const newMainHead = readNullableString(rec.value, 'new_main_head', 'merge_worktree');
+          if (!newMainHead.ok) return newMainHead;
+          const mergedCommits = readStringArray(rec.value, 'merged_commits', 'merge_worktree');
+          if (!mergedCommits.ok) return mergedCommits;
+          const blockingPaths = readStringArray(rec.value, 'blocking_paths', 'merge_worktree');
+          if (!blockingPaths.ok) return blockingPaths;
+          const conflictPaths = readStringArray(rec.value, 'conflict_paths', 'merge_worktree');
+          if (!conflictPaths.ok) return conflictPaths;
+          const message = readString(rec.value, 'message', 'merge_worktree');
+          if (!message.ok) return message;
+          return ok({
+            node_id: id.value,
+            main_branch: mainBranch.value,
+            worktree_branch: wtBranch.value,
+            status: status.value,
+            strategy,
+            new_main_head: newMainHead.value,
+            merged_commits: mergedCommits.value,
+            blocking_paths: blockingPaths.value,
+            conflict_paths: conflictPaths.value,
+            message: message.value,
           });
         },
       );

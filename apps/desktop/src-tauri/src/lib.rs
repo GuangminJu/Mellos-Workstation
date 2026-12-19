@@ -1,10 +1,12 @@
 mod daemon_config;
+mod daemon_launcher;
 mod ptt_bridge;
 mod window_launch;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::daemon_config::DaemonConnectionPayload;
+use crate::daemon_launcher::{DaemonLaunchReport, DEFAULT_DAEMON_LAUNCH_TIMEOUT};
 use crate::ptt_bridge::{register_ptt_shortcut, ShortcutBindOutcome};
 use crate::window_launch::{
     build_popup_label, build_popup_relative_url, parse_launch_args, FocusTargetEvent, LaunchIntent,
@@ -14,8 +16,22 @@ use crate::window_launch::{
 const FOCUS_EVENT_NAME: &str = "mellos://focus-target";
 
 #[tauri::command]
-fn read_daemon_connection() -> DaemonConnectionPayload {
-    daemon_config::read_daemon_connection()
+async fn ensure_daemon_running() -> Result<DaemonLaunchReport, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        daemon_launcher::ensure_daemon_running(DEFAULT_DAEMON_LAUNCH_TIMEOUT)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+async fn read_daemon_connection() -> Result<DaemonConnectionPayload, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let _ = daemon_launcher::ensure_daemon_running(DEFAULT_DAEMON_LAUNCH_TIMEOUT);
+        daemon_config::read_daemon_connection()
+    })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -151,6 +167,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ensure_daemon_running,
             read_daemon_connection,
             open_popup_window,
             set_window_always_on_top,
