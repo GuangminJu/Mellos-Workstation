@@ -177,8 +177,8 @@ impl AgentAdapter for GenericAdapter {
         launched_here_before && self.spec.continue_args.is_some()
     }
 
-    fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {
-        false
+    fn starts_at_prompt(&self, _working_dir: &Path, start_mode: SessionStartMode) -> bool {
+        start_mode == SessionStartMode::ContinueLastInDir
     }
 
     fn reads_brief_file(&self) -> bool {

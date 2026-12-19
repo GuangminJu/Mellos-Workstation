@@ -77,7 +77,9 @@ impl AgentAdapter for CodexAdapter {
         launched_here_before
     }
 
-    fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {
+    /// Codex reviews changed hooks and offers updates when it starts, also when it continues
+    /// a conversation.
+    fn starts_at_prompt(&self, _working_dir: &Path, _start_mode: SessionStartMode) -> bool {
         false
     }
 

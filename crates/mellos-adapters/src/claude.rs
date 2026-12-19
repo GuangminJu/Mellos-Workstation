@@ -93,7 +93,10 @@ impl AgentAdapter for ClaudeAdapter {
         })
     }
 
-    fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool {
+    fn starts_at_prompt(&self, working_dir: &Path, start_mode: SessionStartMode) -> bool {
+        if start_mode == SessionStartMode::ContinueLastInDir {
+            return true;
+        }
         let Some(home) = &self.home else {
             return false;
         };

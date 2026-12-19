@@ -43,7 +43,7 @@ impl AgentAdapter for AgyAdapter {
         launched_here_before
     }
 
-    fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {
+    fn starts_at_prompt(&self, _working_dir: &Path, _start_mode: SessionStartMode) -> bool {
         true
     }
 

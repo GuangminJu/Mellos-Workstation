@@ -169,9 +169,9 @@ pub trait AgentAdapter: fmt::Debug + Send + Sync {
     /// Whether the agent has a conversation in `working_dir` that a launch can continue.
     /// `launched_here_before` is what Mellos knows: it started this agent there earlier.
     fn has_conversation_to_continue(&self, working_dir: &Path, launched_here_before: bool) -> bool;
-    /// Whether a session with no conversation to continue opens in `working_dir` at the input
-    /// prompt, with no choice screen (folder trust, first-run notice) in front of it.
-    fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool;
+    /// Whether a session started this way opens in `working_dir` at the input prompt, with no
+    /// choice screen (folder trust, hook review, update offer) in front of it.
+    fn starts_at_prompt(&self, working_dir: &Path, start_mode: SessionStartMode) -> bool;
     /// Whether the launch makes the agent read `LaunchRequest::brief_file` as standing
     /// instructions by itself. When it does not, the brief has to be typed to it as a message.
     fn reads_brief_file(&self) -> bool;

@@ -405,10 +405,8 @@ impl Orchestrator {
         } else {
             SessionStartMode::Fresh
         };
-        // An injected Enter would pick the default of a choice screen in front of the prompt;
-        // a continued session in the same directory has none.
-        let awaits_boss_key = start_mode == SessionStartMode::Fresh
-            && !adapter.fresh_session_starts_at_prompt(&working_dir);
+        // A message typed into a choice screen in front of the prompt answers that screen.
+        let awaits_boss_key = !adapter.starts_at_prompt(&working_dir, start_mode);
 
         let launch_id = generate_non_empty_id("launch");
         let daemon_url =
