@@ -21,8 +21,16 @@ use tokio::task::JoinHandle;
 /// is not the BOSS's is typed. Agent CLIs redraw a spinner while they work, so a quiet terminal
 /// is waiting for input.
 const QUIET: Duration = Duration::from_millis(1500);
-/// Also the pause between a pasted message and the Enter that submits it.
 const POLL: Duration = Duration::from_millis(200);
+/// Enter is written once the program has drawn the paste and then drawn nothing for this
+/// long. On Windows Codex receives a paste as single key presses and reads an Enter that
+/// follows them within 120 ms, by its own clock, as a line break of the paste. Measured on a
+/// 5000-character message: it draws the first few characters after 0.1 s, draws nothing for
+/// the next 0.5 s while it takes the rest in, then draws the paste.
+const PASTE_LANDED: Duration = Duration::from_millis(1500);
+/// A program that is working redraws without pause, so its drawing never stops; it is given
+/// this long to take the paste in.
+const PASTE_LANDED_LATEST: Duration = Duration::from_secs(3);
 
 /// One message queued for delivery into a hosted terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +290,7 @@ async fn deliver(
     let mut pending: VecDeque<QueuedTerminalMessage> = VecDeque::new();
     let mut unit_messages_held = false;
     // A message has been pasted and its Enter is still to be written.
-    let mut awaits_submit = false;
+    let mut awaits_submit: Option<Instant> = None;
     let mut tick = tokio::time::interval(POLL);
 
     loop {
@@ -325,10 +333,16 @@ async fn deliver(
                 if awaits_boss_key {
                     continue;
                 }
-                if awaits_submit {
+                if let Some(pasted_at) = awaits_submit {
+                    let landed = state.drew_after(pasted_at)
+                        && (state.accepts_message(now, PASTE_LANDED)
+                            || now.duration_since(pasted_at) >= PASTE_LANDED_LATEST);
+                    if !landed {
+                        continue;
+                    }
                     match session.write_input(SUBMIT.to_vec()) {
                         Ok(()) => {
-                            awaits_submit = false;
+                            awaits_submit = None;
                             state.observe_input(now);
                         }
                         Err(PtySessionError::WriteQueueFull) => {}
@@ -346,7 +360,7 @@ async fn deliver(
                 };
                 match session.write_input(encode_pasted_message(&message.rendered)) {
                     Ok(()) => {
-                        awaits_submit = true;
+                        awaits_submit = Some(now);
                         state.observe_input(now);
                         sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
                     }

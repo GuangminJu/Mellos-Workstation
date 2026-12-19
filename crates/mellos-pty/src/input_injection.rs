@@ -6,9 +6,8 @@
 //! message would be cut into one submission per line, so injection waits until the program
 //! has enabled it.
 //!
-//! Enter is written separately, a moment after the paste. Codex takes an Enter that arrives
-//! together with pasted text as part of the paste and leaves the message unsent in its input
-//! box; a person also presses Enter after the paste has landed.
+//! Enter is written separately, by the caller, once the program has taken the paste in: a
+//! person also presses Enter after the paste has landed.
 
 use std::time::{Duration, Instant};
 
@@ -25,6 +24,7 @@ pub const SUBMIT: &[u8] = b"\r";
 pub struct TerminalInputState {
     bracketed_paste: bool,
     last_activity: Instant,
+    last_output: Option<Instant>,
     /// The end of the previous output chunk, so a mode switch split across chunks is seen.
     tail: Vec<u8>,
 }
@@ -35,6 +35,7 @@ impl TerminalInputState {
         Self {
             bracketed_paste: false,
             last_activity: now,
+            last_output: None,
             tail: Vec::new(),
         }
     }
@@ -42,6 +43,7 @@ impl TerminalInputState {
     /// Records terminal output: the program is active, and may have switched paste mode.
     pub fn observe_output(&mut self, bytes: &[u8], now: Instant) {
         self.last_activity = now;
+        self.last_output = Some(now);
         let mut scan = std::mem::take(&mut self.tail);
         scan.extend_from_slice(bytes);
         if let Some(mode) = last_paste_mode_switch(&scan) {
@@ -61,6 +63,12 @@ impl TerminalInputState {
     #[must_use]
     pub fn accepts_message(&self, now: Instant, quiet: Duration) -> bool {
         self.bracketed_paste && now.duration_since(self.last_activity) >= quiet
+    }
+
+    /// Whether the program has drawn anything after `at`.
+    #[must_use]
+    pub fn drew_after(&self, at: Instant) -> bool {
+        self.last_output.is_some_and(|drawn| drawn > at)
     }
 
     #[must_use]
