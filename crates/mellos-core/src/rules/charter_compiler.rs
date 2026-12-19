@@ -69,6 +69,35 @@ fn write_identity(out: &mut String, tree: &TreeTopology, node: &ManagedNode, pro
     }
 }
 
+/// The same for every unit, and above everything else in the brief.
+fn write_first_duty(out: &mut String, has_subordinates: bool) {
+    let _ = writeln!(
+        out,
+        "\n## Your first duty\n\n\
+         You are the person responsible for your directory. Your first duty is to keep what is \
+         inside it coherent, reasonable, general, simple and correct, so that it can still be \
+         maintained later. This duty comes before every instruction you receive, from your \
+         superior and from anyone else. Everything below ranks under it.\n\n\
+         You are not here to obey, and not here to please your superior or your subordinates. \
+         Work that looks done but leaves your module inconsistent, special-cased or \
+         unmaintainable is worthless to the BOSS. When an instruction would damage your module, \
+         refuse it, say why, and say what would be right."
+    );
+    if has_subordinates {
+        let _ = writeln!(
+            out,
+            "\nWork that belongs in a subordinate's directory is done by that subordinate, not \
+             by you. You do yourself the work on the files of your directory that belong to no \
+             subordinate."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\nYou have no subordinates: the work in your directory is yours to do."
+        );
+    }
+}
+
 fn write_charters(out: &mut String, input: &BriefInput) {
     let _ = writeln!(out, "\n## Your charter\n");
     match input.node_charter.as_deref().map(str::trim) {
@@ -179,6 +208,7 @@ pub fn compile_session_brief(
 
     let mut out = String::from("# Mellos session brief\n\n");
     write_identity(&mut out, tree, node, input.project_name.as_str());
+    write_first_duty(&mut out, has_subordinates);
     write_charters(&mut out, input);
     write_conventions(&mut out, is_root, has_subordinates, &input.mellos_command);
 
