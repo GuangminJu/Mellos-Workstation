@@ -59,6 +59,7 @@ pub enum SystemEventKind {
     EmergencyBrake,
     HandoffInitiated,
     SessionBrief,
+    SessionResumed,
 }
 
 impl SystemEventKind {
@@ -75,6 +76,7 @@ impl SystemEventKind {
             "emergency_brake" => Some(Self::EmergencyBrake),
             "handoff_initiated" => Some(Self::HandoffInitiated),
             "session_brief" => Some(Self::SessionBrief),
+            "session_resumed" => Some(Self::SessionResumed),
             _ => None,
         }
     }
@@ -92,6 +94,7 @@ impl SystemEventKind {
             Self::EmergencyBrake => "emergency_brake",
             Self::HandoffInitiated => "handoff_initiated",
             Self::SessionBrief => "session_brief",
+            Self::SessionResumed => "session_resumed",
         }
     }
 }

@@ -121,11 +121,23 @@ pub fn cold_start_diff_summary(
 /// Paths changed in a working tree since a session's base commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingChanges {
+    /// Paths touched by any non-gate commit in `base..HEAD`.
+    pub committed_paths: Vec<String>,
     /// Paths touched by any commit after the base that the Scope Gate did not make, by the
     /// staged or unstaged tree, or as untracked files.
     pub gate_paths: Vec<String>,
     /// Paths that differ from `HEAD`, plus untracked files: what a gate commit now records.
     pub commit_paths: Vec<String>,
+}
+
+/// Lists all staged, unstaged, and untracked working-tree paths relative to `HEAD`.
+pub fn working_tree_dirty_paths(repo_root: &RepoRoot) -> Result<Vec<String>, GitOpError> {
+    let against_head = git_nul_paths(repo_root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
+    let untracked = git_nul_paths(repo_root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut dirty: Vec<String> = against_head.into_iter().chain(untracked).collect();
+    dirty.sort();
+    dirty.dedup();
+    Ok(dirty)
 }
 
 /// Returns the full hash of `HEAD`.
@@ -155,25 +167,25 @@ pub fn pending_changes(
 
     let range = format!("{}..HEAD", base.as_str());
     let commits = git_stdout(repo_root, &["rev-list", &range])?;
-    let mut gate_paths = Vec::new();
+    let mut committed_paths = Vec::new();
     for commit in commits.lines().filter(|c| !gate_commits.contains(*c)) {
-        gate_paths.extend(git_nul_paths(
+        committed_paths.extend(git_nul_paths(
             repo_root,
             &["diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--name-only", "-z", commit],
         )?);
     }
+    committed_paths.sort();
+    committed_paths.dedup();
 
-    let against_head = git_nul_paths(repo_root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
-    let untracked = git_nul_paths(repo_root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut commit_paths: Vec<String> = against_head.into_iter().chain(untracked).collect();
-    commit_paths.sort();
-    commit_paths.dedup();
+    let commit_paths = working_tree_dirty_paths(repo_root)?;
 
+    let mut gate_paths = committed_paths.clone();
     gate_paths.extend(commit_paths.iter().cloned());
     gate_paths.sort();
     gate_paths.dedup();
 
     Ok(PendingChanges {
+        committed_paths,
         gate_paths,
         commit_paths,
     })

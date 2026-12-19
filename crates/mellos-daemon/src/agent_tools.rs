@@ -336,6 +336,7 @@ impl Orchestrator {
             {
                 live.gate_state = NodeGateState::Open;
                 lifted = true;
+                self.sync_terminal_pause_state(ws, thought.node_id());
                 self.persist_node_session(ws, thought.node_id(), now)?;
             }
             let active = {
@@ -800,12 +801,18 @@ impl Orchestrator {
                     .get("sandbox_violations")
                     .cloned()
                     .unwrap_or_else(|| json!([]));
+                let concurrent_siblings = err
+                    .details
+                    .get("concurrent_sibling_paths")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
                 Ok(json!({
                     "order_id": input.order_id,
                     "state": "gate_blocked",
                     "scope_gate_passed": false,
                     "violations": viols,
                     "sandbox_violations": sandbox_viols,
+                    "concurrent_sibling_paths": concurrent_siblings,
                     "commit_hash": null,
                 }))
             }

@@ -1,30 +1,36 @@
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mellos_adapters::adapter::{
-    LaunchRequest, LaunchSpec, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
+    AgentAdapter, LaunchRequest, LaunchSpec, LoopbackDaemonUrl, McpBridgeConfig, SecretEnvVar,
+    SessionStartMode, resolve_adapter,
 };
 use mellos_adapters::handoff::{
     FailoverTrigger, HandoffContext, HandoffDocument, plan_failover_hotswap,
 };
-use mellos_adapters::session_launcher::write_handoff_file;
+use mellos_adapters::session_launcher::{materialize_runtime_files, write_handoff_file};
 use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemEventKind};
 use mellos_core::data::node::{AgentKind, GitMode, NodeId};
 use mellos_core::data::paths::{RelDirPath, RepoRoot};
 use mellos_core::data::project::WakePolicy;
 use mellos_core::data::text::NonEmptyText;
-use mellos_core::data::thought::NodeRuntimeState;
+use mellos_core::data::thought::{NodeGateState, NodeRuntimeState};
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::tree::TreeTopology;
 use mellos_core::rules::charter_compiler::{CharterInput, compile_charter_brief};
 use mellos_core::rules::path_ownership::resolve_dir_owner;
+use mellos_pty::input_injection::InputDeliveryMode;
 use mellos_pty::protocol::PtyId;
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
+use mellos_store::sessions::SessionRepository;
 use mellos_store::thoughts::ThoughtRepository;
 use mellos_store::work_orders::WorkOrderRepository;
 use mellos_store::workspaces::WorkspaceId;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::dto::effective_git_mode;
@@ -32,7 +38,9 @@ use crate::events::ServerEvent;
 use crate::git_ops::{cold_start_diff_summary, ensure_node_worktree, head_commit_full, resolve_node_git_root};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext};
+use crate::scope_gate_run::snapshot_baseline_external_digests;
 use crate::security::AgentPrincipal;
+use crate::terminal_delivery::{PLAIN_LINE_STARTUP_GRACE, QueuedTerminalMessage};
 use crate::workspace_loader::{node_abs_dir, recent_decision_lines};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -101,7 +109,7 @@ pub struct WakeNodeResponse {
     pub node_id: NodeId,
     pub branch: String,
     pub pty_id: String,
-    /// The agent's own conversation id, once one of its hooks has reported it.
+    /// Mellos launch/session identifier for this PTY run.
     pub session_id: Option<String>,
     pub agent: AgentKind,
     pub runtime_state: NodeRuntimeState,
@@ -550,8 +558,12 @@ impl Orchestrator {
             })
             .ok()
             .flatten()?;
+        let is_boss = matches!(
+            envelope.sender,
+            SenderIdentity::Boss { .. } | SenderIdentity::System { .. }
+        );
         self.terminal_mailboxes
-            .post(&pty_id, envelope.format_rendered())
+            .post(&pty_id, envelope.format_rendered(), is_boss)
             .then(|| pty_id.as_str().to_owned())
     }
 
@@ -619,21 +631,9 @@ impl Orchestrator {
         evicted_node_id: Option<NodeId>,
     ) -> Result<WakeNodeResponse, ApiError> {
         let now = now_timestamp_ms();
-        let mut prep = self.prepare_launch(workspace_id, node_id, req)?;
-
-        let mut spawn_spec = SpawnSpec::new(&prep.launch_spec.program.display().to_string())
-            .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
-            .with_args(prep.launch_spec.args.clone())
-            .with_cwd(prep.launch_spec.working_dir.clone());
-
-        for (k, v) in &prep.launch_spec.env {
-            spawn_spec = spawn_spec.with_env(k.clone(), v.clone());
-        }
-        for secret in &prep.launch_spec.secret_env {
-            let entry = SecretEnvEntry::parse(secret.key(), secret.expose_for_process_spawn())
-                .map_err(|err| ApiError::internal(format!("secret env error: {err}")))?;
-            spawn_spec = spawn_spec.with_secret_env(entry);
-        }
+        let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
+        self.materialize_launch_files(workspace_id, node_id, &prep)?;
+        let spawn_spec = self.build_spawn_spec(&prep)?;
 
         let session = self.pty_registry.spawn_session(&spawn_spec).map_err(|err| {
             self.auth
@@ -647,46 +647,13 @@ impl Orchestrator {
         })?;
 
         let pty_id = session.id().clone();
-        self.terminal_mailboxes
-            .open(Arc::clone(&session), std::mem::take(&mut prep.first_messages));
-        let runtime_event = self.with_workspace_mut(workspace_id, |ws| {
-            let branch_str = ws.branch.as_str().to_owned();
-            let evt = {
-                let live = ws
-                    .nodes_runtime
-                    .entry(node_id.clone())
-                    .or_insert_with(|| {
-                        let node = ws.config.topology.get(node_id).expect("node exists");
-                        crate::orchestrator::NodeLiveState::dormant_for(node, now)
-                    });
-                live.active_agent = Some(prep.agent.clone());
-                live.active_pty_id = Some(pty_id.clone());
-                live.session_id = Some(prep.launch_id.clone());
-                live.base_commit = Some(prep.base_commit.clone());
-                live.runtime_state = NodeRuntimeState::Working;
-                live.last_seen_commit.clone_from(&prep.head_commit);
-                live.last_active_at = now;
-                live.crash_recovery_pending = false;
-                ServerEvent::NodeRuntimeChanged {
-                    node_id: node_id.clone(),
-                    branch: branch_str,
-                    runtime_state: live.runtime_state,
-                    gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                    agent: live.active_agent.clone(),
-                    active_pty_id: Some(pty_id.as_str().to_owned()),
-                    session_id: Some(prep.launch_id.as_str().to_owned()),
-                    failover_recommended: false,
-                    error_reason: None,
-                }
-            };
-            self.persist_node_session(ws, node_id, now)?;
-            Ok(evt)
-        })?;
-
+        self.terminal_mailboxes.open(
+            Arc::clone(&session),
+            prep.delivery_mode,
+            prep.initially_paused,
+            std::mem::take(&mut prep.first_messages),
+        );
+        let runtime_event = self.record_spawned_node_state(workspace_id, node_id, &mut prep, &pty_id, now)?;
         let _ = self.events.publish(workspace_id.clone(), runtime_event);
         spawn_pty_exit_monitor(
             Arc::clone(self),
@@ -709,57 +676,151 @@ impl Orchestrator {
         })
     }
 
-    fn prepare_launch(
+    fn materialize_launch_files(
         &self,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
-        req: &WakeNodeRequest,
-    ) -> Result<PreparedNodeLaunch, ApiError> {
-        let snap = self.snapshot_launch_context(workspace_id, node_id, req)?;
-        let working_dir = resolve_working_dir(
+        prep: &PreparedNodeLaunch,
+    ) -> Result<(), ApiError> {
+        if prep.launch_spec.ephemeral_files.is_empty() {
+            return Ok(());
+        }
+        materialize_runtime_files(&prep.session_runtime_dir, &prep.launch_spec).map_err(|err| {
+            self.auth
+                .agent_tokens()
+                .revoke_node(workspace_id, &prep.branch, node_id);
+            ApiError::internal(format!(
+                "failed materializing ephemeral runtime files for '{}': {err}",
+                prep.agent.as_str()
+            ))
+        })?;
+        Ok(())
+    }
+
+    fn build_spawn_spec(&self, prep: &PreparedNodeLaunch) -> Result<SpawnSpec, ApiError> {
+        let mut spawn_spec = SpawnSpec::new(&prep.launch_spec.program.display().to_string())
+            .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
+            .with_args(prep.launch_spec.args.clone())
+            .with_cwd(prep.launch_spec.working_dir.clone())
+            .with_env(
+                "MELLOS_RUNTIME_DIR".to_owned(),
+                self.paths.data_dir.display().to_string(),
+            );
+        for (k, v) in &prep.launch_spec.env {
+            spawn_spec = spawn_spec.with_env(k.clone(), v.clone());
+        }
+        for secret in &prep.launch_spec.secret_env {
+            let entry = SecretEnvEntry::parse(secret.key(), secret.expose_for_process_spawn())
+                .map_err(|err| ApiError::internal(format!("secret env error: {err}")))?;
+            spawn_spec = spawn_spec.with_secret_env(entry);
+        }
+        Ok(spawn_spec)
+    }
+
+    fn record_spawned_node_state(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        prep: &mut PreparedNodeLaunch,
+        pty_id: &PtyId,
+        now: TimestampMs,
+    ) -> Result<ServerEvent, ApiError> {
+        self.with_workspace_mut(workspace_id, |ws| {
+            let branch_str = ws.branch.as_str().to_owned();
+            ws.last_launched_branch_by_node
+                .insert(node_id.clone(), prep.branch.clone());
+            let evt = {
+                let live = ws
+                    .nodes_runtime
+                    .entry(node_id.clone())
+                    .or_insert_with(|| {
+                        let node = ws.config.topology.get(node_id).expect("node exists");
+                        crate::orchestrator::NodeLiveState::dormant_for(node, now)
+                    });
+                live.active_agent = Some(prep.agent.clone());
+                live.active_pty_id = Some(pty_id.clone());
+                live.session_id = Some(prep.launch_id.clone());
+                live.base_commit = Some(prep.base_commit.clone());
+                if let Some(digests) = prep.baseline_external_digests.take() {
+                    live.baseline_external_digests = digests;
+                }
+                live.last_brief_digest = Some(prep.brief_digest);
+                live.runtime_state = NodeRuntimeState::Working;
+                live.last_seen_commit.clone_from(&prep.head_commit);
+                live.last_active_at = now;
+                live.crash_recovery_pending = false;
+                ServerEvent::NodeRuntimeChanged {
+                    node_id: node_id.clone(),
+                    branch: branch_str,
+                    runtime_state: live.runtime_state,
+                    gate_state: crate::orchestrator::effective_gate_state(
+                        ws.emergency_brake_active,
+                        ws.emergency_brake_reason.as_ref(),
+                        &live.gate_state,
+                    ),
+                    agent: live.active_agent.clone(),
+                    active_pty_id: Some(pty_id.as_str().to_owned()),
+                    session_id: Some(prep.launch_id.as_str().to_owned()),
+                    failover_recommended: false,
+                    error_reason: None,
+                }
+            };
+            self.persist_node_session(ws, node_id, now)?;
+            Ok(evt)
+        })
+    }
+
+    fn resolve_launch_baseline(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        snap: &LaunchContextSnapshot,
+        now: TimestampMs,
+    ) -> Result<ResolvedLaunchBaseline, ApiError> {
+        if let Some(base) = &snap.base_commit {
+            return Ok(ResolvedLaunchBaseline {
+                base_commit: base.clone(),
+                baseline_external_digests: None,
+            });
+        }
+        let git_root = resolve_node_git_root(
             &snap.repo_root,
             &self.paths.worktrees_dir,
             workspace_id,
             &snap.branch,
             node_id,
-            &snap.node_dir,
             snap.eff_git,
-        )?;
-        let adapter = resolve_adapter(&snap.agent, &self.custom_agents).map_err(|err| {
-            ApiError::unprocessable(
-                ApiErrorCode::AgentUnavailable,
-                err.to_string(),
-                json!({ "agent": snap.agent.as_str() }),
-            )
+        )
+        .map_err(|err| ApiError::internal(format!("cannot locate node git root: {err}")))?;
+        let head = head_commit_full(&git_root).map_err(|err| {
+            ApiError::internal(format!(
+                "cannot record the Scope Gate base commit (the repository needs at least one commit): {err}"
+            ))
         })?;
+        let digests = snapshot_baseline_external_digests(
+            &git_root,
+            &snap.tree,
+            node_id,
+            snap.eff_git,
+            now,
+        )?;
+        Ok(ResolvedLaunchBaseline {
+            base_commit: head,
+            baseline_external_digests: Some(digests),
+        })
+    }
 
-        let base_commit = if let Some(base) = snap.base_commit {
-            base
-        } else {
-            let git_root = resolve_node_git_root(
-                &snap.repo_root,
-                &self.paths.worktrees_dir,
-                workspace_id,
-                &snap.branch,
-                node_id,
-                snap.eff_git,
-            )
-            .map_err(|err| ApiError::internal(format!("cannot locate node git root: {err}")))?;
-            head_commit_full(&git_root).map_err(|err| {
-                ApiError::internal(format!(
-                    "cannot record the Scope Gate base commit (the repository needs at least one commit): {err}"
-                ))
-            })?
-        };
-        let continues = snap.has_prior_launch
-            && !req.force_fresh_session
-            && adapter.capabilities().continue_last_in_dir;
-        let start_mode = if continues {
-            SessionStartMode::ContinueLastInDir
-        } else {
-            SessionStartMode::Fresh
-        };
+    fn issue_launch_spec(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        snap: &LaunchContextSnapshot,
+        adapter: &dyn AgentAdapter,
+        working_dir: PathBuf,
+        start_mode: SessionStartMode,
+    ) -> Result<IssuedLaunchSpec, ApiError> {
         let launch_id = generate_non_empty_id("launch");
+        let session_runtime_dir = self.paths.data_dir.join("runtime").join(launch_id.as_str());
         let daemon_url = LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", self.daemon_port))
             .map_err(|err| ApiError::internal(format!("invalid loopback daemon url: {err}")))?;
         let raw_token = self
@@ -784,6 +845,10 @@ impl Orchestrator {
             additional_dirs: Vec::new(),
             model_override: None,
             sandbox: snap.sandbox,
+            mcp_bridge: Some(McpBridgeConfig {
+                mellos_bin: self.mellos_bin.clone(),
+                runtime_dir: session_runtime_dir.clone(),
+            }),
         };
         let launch_spec = adapter
             .build_interactive_launch(&launch_req, secret_token)
@@ -794,25 +859,100 @@ impl Orchestrator {
                     json!({ "agent": snap.agent.as_str() }),
                 )
             })?;
+        Ok(IssuedLaunchSpec {
+            launch_id,
+            session_runtime_dir,
+            launch_spec,
+        })
+    }
 
+    fn prepare_launch(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        req: &WakeNodeRequest,
+        now: TimestampMs,
+    ) -> Result<PreparedNodeLaunch, ApiError> {
+        let snap = self.snapshot_launch_context(workspace_id, node_id, req)?;
+        let working_dir = resolve_working_dir(
+            &snap.repo_root,
+            &self.paths.worktrees_dir,
+            workspace_id,
+            &snap.branch,
+            node_id,
+            &snap.node_dir,
+            snap.eff_git,
+        )?;
+        let adapter = resolve_adapter(&snap.agent, &self.custom_agents).map_err(|err| {
+            ApiError::unprocessable(
+                ApiErrorCode::AgentUnavailable,
+                err.to_string(),
+                json!({ "agent": snap.agent.as_str() }),
+            )
+        })?;
+
+        let baseline = self.resolve_launch_baseline(workspace_id, node_id, &snap, now)?;
+        let caps = adapter.capabilities();
+        let same_branch = snap.eff_git == GitMode::PerNodeWorktree
+            || snap.last_launched_branch.as_ref().is_some_and(|b| b == &snap.branch);
+        let start_mode = if snap.has_prior_launch
+            && !req.force_fresh_session
+            && caps.continue_last_in_dir
+            && same_branch
+        {
+            SessionStartMode::ContinueLastInDir
+        } else {
+            SessionStartMode::Fresh
+        };
+        let delivery_mode = if caps.supports_bracketed_paste {
+            InputDeliveryMode::BracketedPaste
+        } else {
+            InputDeliveryMode::PlainLine {
+                startup_grace: PLAIN_LINE_STARTUP_GRACE,
+            }
+        };
+
+        let issued = self.issue_launch_spec(
+            workspace_id,
+            node_id,
+            &snap,
+            adapter.as_ref(),
+            working_dir,
+            start_mode,
+        )?;
+
+        let brief_digest = text_sha256(snap.compiled_brief.as_str());
+        let governance_changed = snap
+            .last_brief_digest
+            .is_some_and(|prev| prev != brief_digest);
+        let cold_start_diff_injected = snap.diff_summary.is_some();
         let first_messages = session_opening_messages(
             node_id,
+            start_mode,
             snap.compiled_brief,
+            snap.diff_summary.as_deref(),
+            snap.handoff_summary.as_deref(),
+            governance_changed,
             req.initial_prompt.as_deref(),
             snap.focus_path,
             snap.image_paths,
-            now_timestamp_ms(),
+            now,
         );
 
         Ok(PreparedNodeLaunch {
             branch: snap.branch,
             agent: snap.agent,
-            launch_id,
-            base_commit,
+            launch_id: issued.launch_id,
+            session_runtime_dir: issued.session_runtime_dir,
+            base_commit: baseline.base_commit,
+            baseline_external_digests: baseline.baseline_external_digests,
+            brief_digest,
             head_commit: Self::current_head_commit(&snap.repo_root),
-            launch_spec,
+            launch_spec: issued.launch_spec,
+            delivery_mode,
+            initially_paused: snap.initially_paused,
             first_messages,
-            cold_start_diff_injected: snap.cold_start_diff_injected,
+            cold_start_diff_injected,
         })
     }
 
@@ -822,6 +962,14 @@ impl Orchestrator {
         node_id: &NodeId,
         req: &WakeNodeRequest,
     ) -> Result<LaunchContextSnapshot, ApiError> {
+        let persisted_last_branch = {
+            let conn = self
+                .store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            SessionRepository::new(conn.conn())
+                .latest_launched_branch_for_node(workspace_id, node_id)?
+        };
         self.with_workspace(workspace_id, |ws| {
             let node = ws.config.topology.get(node_id).ok_or_else(|| {
                 ApiError::not_found(
@@ -844,9 +992,16 @@ impl Orchestrator {
             let diff_summary = live
                 .and_then(|l| l.last_seen_commit.as_ref())
                 .and_then(|c| cold_start_diff_summary(&ws.repo_root, c.as_str(), node.dir()));
-            let cold_start_diff_injected = diff_summary.is_some();
+            let handoff_summary = ws
+                .config
+                .node_docs
+                .get(node_id)
+                .and_then(|d| d.handoff_md.clone())
+                .or_else(|| {
+                    live.and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
+                });
             let compiled_brief =
-                compile_node_session_brief(ws, node_id, diff_summary, &self.mellos_bin)?;
+                compile_node_session_brief(ws, node_id, diff_summary.clone(), &self.mellos_bin)?;
             let image_paths = req
                 .attachment_ids
                 .iter()
@@ -866,19 +1021,31 @@ impl Orchestrator {
                     })
                 })
                 .transpose()?;
+            let last_launched_branch = ws
+                .last_launched_branch_by_node
+                .get(node_id)
+                .cloned()
+                .or(persisted_last_branch);
+            let initially_paused = ws.emergency_brake_active
+                || live.is_some_and(|l| !matches!(l.gate_state, NodeGateState::Open));
 
             Ok(LaunchContextSnapshot {
                 repo_root: ws.repo_root.clone(),
+                tree: ws.config.topology.clone(),
                 branch: ws.branch.clone(),
+                last_launched_branch,
                 agent,
                 eff_git: effective_git_mode(node, &ws.config.project),
                 node_dir: node.dir().clone(),
                 has_prior_launch: live.is_some_and(|l| l.session_id.is_some()),
                 sandbox: node.agent_sandbox(),
                 base_commit: live.and_then(|l| l.base_commit.clone()),
+                last_brief_digest: live.and_then(|l| l.last_brief_digest),
+                diff_summary,
+                handoff_summary,
                 compiled_brief,
                 focus_path,
-                cold_start_diff_injected,
+                initially_paused,
                 image_paths,
             })
         })
@@ -937,29 +1104,58 @@ impl Orchestrator {
 
 struct LaunchContextSnapshot {
     repo_root: RepoRoot,
+    tree: TreeTopology,
     branch: NonEmptyText,
+    last_launched_branch: Option<NonEmptyText>,
     agent: AgentKind,
     eff_git: GitMode,
     node_dir: RelDirPath,
     has_prior_launch: bool,
     sandbox: bool,
     base_commit: Option<NonEmptyText>,
+    last_brief_digest: Option<[u8; 32]>,
+    diff_summary: Option<String>,
+    handoff_summary: Option<String>,
     compiled_brief: NonEmptyText,
     focus_path: Option<RelDirPath>,
-    cold_start_diff_injected: bool,
+    initially_paused: bool,
     image_paths: Vec<NonEmptyText>,
+}
+
+type FileDigestMap = BTreeMap<String, Option<[u8; 32]>>;
+
+struct ResolvedLaunchBaseline {
+    base_commit: NonEmptyText,
+    baseline_external_digests: Option<FileDigestMap>,
+}
+
+struct IssuedLaunchSpec {
+    launch_id: NonEmptyText,
+    session_runtime_dir: PathBuf,
+    launch_spec: LaunchSpec,
 }
 
 struct PreparedNodeLaunch {
     branch: NonEmptyText,
     agent: AgentKind,
     launch_id: NonEmptyText,
+    session_runtime_dir: PathBuf,
     base_commit: NonEmptyText,
+    baseline_external_digests: Option<FileDigestMap>,
+    brief_digest: [u8; 32],
     head_commit: Option<NonEmptyText>,
     launch_spec: LaunchSpec,
-    /// Rendered envelopes typed into the terminal once it is ready: the brief first.
-    first_messages: Vec<String>,
+    delivery_mode: InputDeliveryMode,
+    initially_paused: bool,
+    /// Rendered envelopes typed into the terminal once it is ready.
+    first_messages: Vec<QueuedTerminalMessage>,
     cold_start_diff_injected: bool,
+}
+
+fn text_sha256(text: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hasher.finalize().into()
 }
 
 fn build_failover_plan(
@@ -1025,26 +1221,60 @@ fn resolve_working_dir(
     }
 }
 
-/// The envelopes a new session opens with: the brief, then what the BOSS opened it with.
+/// Computes the opening terminal envelopes for a launch:
+/// - `Fresh`: full `SessionBrief`, followed by optional BOSS prompt/focus.
+/// - `ContinueLastInDir`: skips re-pasting the full brief and sends a concise delta-only
+///   `SessionResumed` notice only when external diff, handoff, or governance digest changed,
+///   followed by optional BOSS prompt/focus.
+#[allow(clippy::too_many_arguments)]
 fn session_opening_messages(
     node_id: &NodeId,
+    start_mode: SessionStartMode,
     brief: NonEmptyText,
+    diff_summary: Option<&str>,
+    handoff_summary: Option<&str>,
+    governance_changed: bool,
     initial_prompt: Option<&str>,
     focus_path: Option<RelDirPath>,
     image_paths: Vec<NonEmptyText>,
     now: TimestampMs,
-) -> Vec<String> {
-    let mut messages = vec![
-        Envelope {
-            sender: SenderIdentity::system(SystemEventKind::SessionBrief),
-            recipient: node_id.clone(),
-            body: brief,
-            active_order_id: None,
-            image_attachments: Vec::new(),
-            created_at: now,
+) -> Vec<QueuedTerminalMessage> {
+    let mut messages = Vec::new();
+    match start_mode {
+        SessionStartMode::Fresh => {
+            messages.push(QueuedTerminalMessage {
+                rendered: Envelope {
+                    sender: SenderIdentity::system(SystemEventKind::SessionBrief),
+                    recipient: node_id.clone(),
+                    body: brief,
+                    active_order_id: None,
+                    image_attachments: Vec::new(),
+                    created_at: now,
+                }
+                .format_rendered(),
+                is_boss: true,
+            });
         }
-        .format_rendered(),
-    ];
+        SessionStartMode::ContinueLastInDir => {
+            if let Some(delta_body) =
+                build_resumed_delta_notice(diff_summary, handoff_summary, governance_changed)
+            {
+                messages.push(QueuedTerminalMessage {
+                    rendered: Envelope {
+                        sender: SenderIdentity::system(SystemEventKind::SessionResumed),
+                        recipient: node_id.clone(),
+                        body: delta_body,
+                        active_order_id: None,
+                        image_attachments: Vec::new(),
+                        created_at: now,
+                    }
+                    .format_rendered(),
+                    is_boss: true,
+                });
+            }
+        }
+    }
+
     let boss_body = initial_prompt
         .and_then(|p| NonEmptyText::parse(p).ok())
         .or_else(|| {
@@ -1059,8 +1289,8 @@ fn session_opening_messages(
         } else {
             BossTrigger::DirectTerminal
         };
-        messages.push(
-            Envelope {
+        messages.push(QueuedTerminalMessage {
+            rendered: Envelope {
                 sender: SenderIdentity::boss(trigger, focus_path),
                 recipient: node_id.clone(),
                 body,
@@ -1069,9 +1299,38 @@ fn session_opening_messages(
                 created_at: now,
             }
             .format_rendered(),
-        );
+            is_boss: true,
+        });
     }
     messages
+}
+
+fn build_resumed_delta_notice(
+    diff_summary: Option<&str>,
+    handoff_summary: Option<&str>,
+    governance_changed: bool,
+) -> Option<NonEmptyText> {
+    let mut sections = Vec::new();
+    if governance_changed {
+        sections.push(
+            "Governance or charter files changed since your last turn; review `.mellos/CHARTER.md` before editing."
+                .to_owned(),
+        );
+    }
+    if let Some(handoff) = handoff_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("Updated HANDOFF.md:\n{handoff}"));
+    }
+    if let Some(diff) = diff_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("External git diff since your last turn:\n{diff}"));
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    NonEmptyText::parse(&format!(
+        "Resumed conversation in this directory. Updates since last turn:\n\n{}",
+        sections.join("\n\n")
+    ))
+    .ok()
 }
 
 fn spawn_pty_exit_monitor(
@@ -1313,4 +1572,70 @@ pub(crate) fn load_branch_thoughts_and_orders(
     let thoughts = ThoughtRepository::new(conn.conn()).list_for_branch(workspace_id, branch)?;
     let orders = WorkOrderRepository::new(conn.conn()).list_for_branch(workspace_id, branch)?;
     Ok((thoughts, orders))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_messages_send_full_brief_on_fresh_and_delta_only_on_resume() {
+        let node = NodeId::parse("source/game-core").expect("node");
+        let brief = NonEmptyText::parse("# Full Mellos Session Brief\nLong charter...").expect("brief");
+        let now = TimestampMs::from_epoch_ms(1_700_000_000_000);
+
+        // Fresh launch sends full SessionBrief.
+        let fresh = session_opening_messages(
+            &node,
+            SessionStartMode::Fresh,
+            brief.clone(),
+            None,
+            None,
+            false,
+            None,
+            None,
+            Vec::new(),
+            now,
+        );
+        assert_eq!(fresh.len(), 1);
+        assert!(fresh[0].is_boss);
+        assert!(fresh[0].rendered.contains("SYSTEM:session_brief"));
+        assert!(fresh[0].rendered.contains("Full Mellos Session Brief"));
+
+        // Resume with no delta and no BOSS prompt sends zero messages (no re-pasted brief).
+        let resume_quiet = session_opening_messages(
+            &node,
+            SessionStartMode::ContinueLastInDir,
+            brief.clone(),
+            None,
+            None,
+            false,
+            None,
+            None,
+            Vec::new(),
+            now,
+        );
+        assert_eq!(resume_quiet.len(), 0);
+
+        // Resume with external diff + governance change sends concise SessionResumed delta only.
+        let resume_delta = session_opening_messages(
+            &node,
+            SessionStartMode::ContinueLastInDir,
+            brief,
+            Some(" Source/GameCore/Combat/Hit.cpp | 2 +-"),
+            None,
+            true,
+            Some("Continue combat refactor"),
+            None,
+            Vec::new(),
+            now,
+        );
+        assert_eq!(resume_delta.len(), 2);
+        assert!(resume_delta[0].rendered.contains("SYSTEM:session_resumed"));
+        assert!(!resume_delta[0].rendered.contains("Full Mellos Session Brief"));
+        assert!(resume_delta[0].rendered.contains("Governance or charter files changed"));
+        assert!(resume_delta[0].rendered.contains("Hit.cpp"));
+        assert!(resume_delta[1].rendered.contains("BOSS"));
+        assert!(resume_delta[1].rendered.contains("Continue combat refactor"));
+    }
 }

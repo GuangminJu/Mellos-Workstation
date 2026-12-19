@@ -353,6 +353,7 @@ impl Orchestrator {
                     failover_recommended: false,
                     error_reason: None,
                 });
+                self.sync_terminal_pause_state(ws, thought.node_id());
                 self.persist_node_session(ws, thought.node_id(), now)?;
             }
 
@@ -504,6 +505,7 @@ impl Orchestrator {
                     failover_recommended: false,
                     error_reason: None,
                 });
+                self.sync_terminal_pause_state(ws, updated_thought.node_id());
                 self.persist_node_session(ws, updated_thought.node_id(), now)?;
             }
 
@@ -825,6 +827,7 @@ impl Orchestrator {
                     failover_recommended: false,
                     error_reason: None,
                 });
+                self.sync_terminal_pause_state(ws, ruled_node);
                 self.persist_node_session(ws, ruled_node, now)?;
             }
 
@@ -992,24 +995,24 @@ impl Orchestrator {
             );
             if let SoftPauseDecision::TriggerSoftPause { thought_id, reason } = decision {
                 soft_paused = true;
-                if let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
-                {
+                if let Some(live) = ws.nodes_runtime.get_mut(thought.node_id()) {
                     live.gate_state = NodeGateState::SoftPaused { thought_id, reason };
                     runtime_evt = Some(ServerEvent::NodeRuntimeChanged {
                         node_id: thought.node_id().clone(),
                         branch: branch.as_str().to_owned(),
                         runtime_state: live.runtime_state,
                         gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
+                            ws.emergency_brake_active,
+                            ws.emergency_brake_reason.as_ref(),
+                            &live.gate_state,
+                        ),
                         agent: live.active_agent.clone(),
                         active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
                         session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
                         failover_recommended: false,
                         error_reason: None,
                     });
+                    self.sync_terminal_pause_state(ws, thought.node_id());
                     self.persist_node_session(ws, thought.node_id(), now)?;
                 }
             }

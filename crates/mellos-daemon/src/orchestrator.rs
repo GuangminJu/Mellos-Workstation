@@ -76,6 +76,12 @@ pub struct NodeLiveState {
     /// Full hash of the commit the current session started from in the node's git root,
     /// advanced only by Scope Gate commits; the gate judges every change since it.
     pub base_commit: Option<mellos_core::data::text::NonEmptyText>,
+    /// Pre-existing dirty/untracked out-of-scope file SHA-256 digests snapshotted at session start
+    /// (and gate-commit advancement) in `single_worktree` mode so untouched BOSS edits do not block.
+    pub baseline_external_digests: BTreeMap<String, Option<[u8; 32]>>,
+    /// SHA-256 digest of the last compiled `SessionBrief` delivered to this node, used to detect
+    /// governance changes on `ContinueLastInDir` session resume.
+    pub last_brief_digest: Option<[u8; 32]>,
     pub handoff_summary: Option<mellos_core::data::text::NonEmptyText>,
     pub last_active_at: TimestampMs,
     pub crash_recovery_pending: bool,
@@ -93,6 +99,8 @@ impl NodeLiveState {
             session_id: None,
             last_seen_commit: None,
             base_commit: None,
+            baseline_external_digests: BTreeMap::new(),
+            last_brief_digest: None,
             handoff_summary: None,
             last_active_at: now,
             crash_recovery_pending: false,
@@ -115,6 +123,9 @@ pub struct WorkspaceContext {
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<mellos_core::data::text::NonEmptyText>,
     pub nodes_runtime: BTreeMap<NodeId, NodeLiveState>,
+    /// Tracks the branch on which each node most recently spawned an agent CLI process in-memory,
+    /// guarding `single_worktree` `ContinueLastInDir` against cross-branch session reuse.
+    pub last_launched_branch_by_node: BTreeMap<NodeId, mellos_core::data::text::NonEmptyText>,
     pub attachments: BTreeMap<String, StoredScreenshot>,
     pub announce_queue: AnnounceQueue,
     pub voice_slot: VoiceProviderSlot,
@@ -340,8 +351,10 @@ impl Orchestrator {
                 .workspaces
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last_launched_branch_by_node = BTreeMap::new();
             if let Some(existing_ctx) = guard.get(&workspace_id) {
                 preserve_live_sessions(&mut nodes_runtime, &existing_ctx.nodes_runtime);
+                last_launched_branch_by_node.clone_from(&existing_ctx.last_launched_branch_by_node);
             }
 
             let ctx = WorkspaceContext {
@@ -355,6 +368,7 @@ impl Orchestrator {
                 emergency_brake_active: persisted_ws.emergency_brake_active,
                 emergency_brake_reason: persisted_ws.emergency_brake_reason,
                 nodes_runtime,
+                last_launched_branch_by_node,
                 attachments: BTreeMap::new(),
                 announce_queue: AnnounceQueue::new_default(),
                 voice_slot: VoiceProviderSlot::new(voice_profile),
@@ -873,6 +887,16 @@ impl Orchestrator {
         })
     }
 
+    /// Syncs a node's terminal mailbox non-BOSS pause gate with its effective gate state.
+    pub(crate) fn sync_terminal_pause_state(&self, ws: &WorkspaceContext, node_id: &NodeId) {
+        if let Some(live) = ws.nodes_runtime.get(node_id)
+            && let Some(pty_id) = &live.active_pty_id
+        {
+            let paused = ws.emergency_brake_active || !matches!(live.gate_state, NodeGateState::Open);
+            self.terminal_mailboxes.pause_non_boss(pty_id, paused);
+        }
+    }
+
     pub(crate) fn with_workspace<T>(
         &self,
         workspace_id: &WorkspaceId,
@@ -955,6 +979,9 @@ fn preserve_live_sessions(
             if prev.active_pty_id.is_some() {
                 live.runtime_state = prev.runtime_state;
             }
+            live.baseline_external_digests
+                .clone_from(&prev.baseline_external_digests);
+            live.last_brief_digest = prev.last_brief_digest;
             live.boss_inbox.clone_from(&prev.boss_inbox);
         }
     }

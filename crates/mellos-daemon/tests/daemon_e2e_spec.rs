@@ -58,6 +58,7 @@ fn build_test_custom_agents() -> CustomAgentRegistry {
             sandbox_args: None,
             headless_args: None,
             extra_env: BTreeMap::new(),
+            supports_bracketed_paste: false,
         });
     }
     registry
@@ -1262,6 +1263,189 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
         .send().await.expect("list approved").json().await.expect("approved json");
     assert_eq!(approved_list["approvals"].as_array().expect("arr").len(), 1);
     assert_eq!(approved_list["approvals"][0]["status"], "approved");
+
+    fx.shutdown_daemon().await;
+}
+
+async fn verify_preexisting_baseline_and_tamper(fx: &TestFixture) {
+    let pre_existing_cmake = "project(AGame)\n# BOSS pre-existing edit\n";
+    fs::write(fx.repo_dir.join("CMakeLists.txt"), pre_existing_cmake).expect("boss dirty edit");
+
+    let wake_gc = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/nodes/source%2Fgame-core/wake",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("wake gc");
+    assert_eq!(wake_gc.status(), StatusCode::OK);
+
+    fs::write(
+        fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"),
+        "int compute_hit(int base) { return base * 3; }\n",
+    )
+    .expect("gc edit");
+    let gate_ok = fetch_diff_gate(fx, "source%2Fgame-core").await;
+    assert_eq!(gate_ok["scope_gate_passed"], true);
+    assert_eq!(gate_ok["violations"].as_array().expect("v").len(), 0);
+
+    // If GameCore tampers with the pre-existing external file, its digest changes -> BLOCKED.
+    fs::write(
+        fx.repo_dir.join("CMakeLists.txt"),
+        "project(AGame)\n# Agent tampered\n",
+    )
+    .expect("tamper cmake");
+    let gate_tampered = fetch_diff_gate(fx, "source%2Fgame-core").await;
+    assert_eq!(gate_tampered["scope_gate_passed"], false);
+    assert!(
+        gate_tampered["violations"]
+            .as_array()
+            .expect("v")
+            .iter()
+            .any(|v| v == "CMakeLists.txt")
+    );
+    fs::write(fx.repo_dir.join("CMakeLists.txt"), pre_existing_cmake).expect("restore cmake");
+}
+
+async fn verify_concurrent_sibling_and_selective_commit(fx: &TestFixture) {
+    let wake_ren = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/nodes/source%2Frendering/wake",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("wake rendering");
+    assert_eq!(wake_ren.status(), StatusCode::OK);
+
+    fs::write(
+        fx.repo_dir.join("Source/Rendering/Shader.cpp"),
+        "int compile_shader() { return 42; }\n",
+    )
+    .expect("rendering edit");
+
+    let gate_sibling = fetch_diff_gate(fx, "source%2Fgame-core").await;
+    assert_eq!(gate_sibling["scope_gate_passed"], true);
+    assert!(
+        gate_sibling["concurrent_sibling_paths"]
+            .as_array()
+            .expect("siblings")
+            .iter()
+            .any(|p| p == "Source/Rendering/Shader.cpp")
+    );
+
+    let source_tok = fx.issue_agent_token("source");
+    let game_tok = fx.issue_agent_token("source/game-core");
+    let ord = call_agent_tool(
+        fx,
+        &source_tok,
+        "open_work_order",
+        json!({
+            "to_node": "source/game-core",
+            "title": "Update hit multiplier",
+            "intent": "Bump multiplier to 3x",
+            "acceptance_criteria": ["Hit.cpp updated cleanly"]
+        }),
+    )
+    .await;
+    let oid = ord["result"]["order_id"].as_str().expect("oid").to_owned();
+    let _ = call_agent_tool(
+        fx,
+        &game_tok,
+        "respond_work_order",
+        json!({ "order_id": oid, "action": "accept", "reason": "Accepted" }),
+    )
+    .await;
+    let comp_resp = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/orders/{oid}/complete",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({
+            "summary": "Updated Hit.cpp",
+            "verification_notes": "Checked",
+            "create_commit": true,
+            "commit_message": "game-core: update hit multiplier"
+        }))
+        .send()
+        .await
+        .expect("complete order");
+    assert_eq!(comp_resp.status(), StatusCode::OK);
+    let comp: Value = comp_resp.json().await.expect("complete json");
+    assert_eq!(comp["scope_gate_passed"], true);
+    let commit_hash = comp["commit_hash"].as_str().expect("commit hash");
+    let committed_files = String::from_utf8_lossy(
+        &Command::new("git")
+            .current_dir(&fx.repo_dir)
+            .args(["show", "--name-only", "--pretty=format:", commit_hash])
+            .output()
+            .expect("git show")
+            .stdout,
+    )
+    .into_owned();
+    assert!(committed_files.contains("Source/GameCore/Combat/Hit.cpp"));
+    assert!(!committed_files.contains("Source/Rendering/Shader.cpp"));
+    assert!(!committed_files.contains("CMakeLists.txt"));
+}
+
+async fn fetch_diff_gate(fx: &TestFixture, encoded_node: &str) -> Value {
+    fx.client
+        .get(format!(
+            "{}/api/v1/workspaces/{}/nodes/{encoded_node}/diff-gate",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .send()
+        .await
+        .expect("diff-gate")
+        .json()
+        .await
+        .expect("diff-gate json")
+}
+
+#[tokio::test]
+async fn route_a_single_worktree_baseline_concurrent_siblings_and_boss_wake_flow() {
+    let mut fx = boot_fixture().await;
+
+    verify_preexisting_baseline_and_tamper(&fx).await;
+    verify_concurrent_sibling_and_selective_commit(&fx).await;
+
+    // Sending a BOSS message to a dormant node (`prototypes`) with `clicked_path` wakes it
+    // cleanly without injecting a duplicate opening message.
+    let boss_msg = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/nodes/prototypes/boss-message",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({
+            "message": "Try quick shader experiment",
+            "trigger": "right_click_open",
+            "clicked_path": "Prototypes",
+            "cc_parent": false
+        }))
+        .send()
+        .await
+        .expect("boss msg");
+    assert_eq!(boss_msg.status(), StatusCode::OK);
+    let boss_json: Value = boss_msg.json().await.expect("boss json");
+    assert_eq!(boss_json["delivered"], true);
+    assert!(boss_json["pty_id"].as_str().is_some());
 
     fx.shutdown_daemon().await;
 }

@@ -121,6 +121,27 @@ impl<'conn> SessionRepository<'conn> {
         Ok(out)
     }
 
+    /// Returns the branch of the most recently launched session (`session_id IS NOT NULL`)
+    /// for `(workspace_id, node_id)` across all branches, used to guard `ContinueLastInDir`
+    /// against resuming a conversation from another branch in `single_worktree` mode.
+    pub fn latest_launched_branch_for_node(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+    ) -> Result<Option<NonEmptyText>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT branch
+             FROM sessions
+             WHERE workspace_id = ?1 AND node_id = ?2 AND session_id IS NOT NULL
+             ORDER BY updated_at_ms DESC, branch ASC
+             LIMIT 1",
+        )?;
+        let raw: Option<String> = stmt
+            .query_row(params![workspace_id.as_str(), node_id.as_str()], |row| row.get(0))
+            .optional()?;
+        parse_optional_text(raw, "branch")
+    }
+
     /// Updates handoff summary & commit watermark when compacting or failing over an agent session.
     pub fn record_handoff(
         &self,

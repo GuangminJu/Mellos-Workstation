@@ -226,8 +226,9 @@ fn append_context_sections(md: &mut String, input: &CharterInput) {
     );
     let _ = writeln!(
         md,
-        "- Report to Mellos (thoughts, status, work orders, directories, waivers) by running \
-         `{bin} tool <name> --json '<payload>'`; `{bin} tools` prints every tool with its payload schema."
+        "- Report to Mellos (thoughts, status, work orders, directories, waivers, build/test): \
+         when `mellos` MCP tools are exposed in this session, call them directly via MCP; \
+         otherwise run `{bin} tool <name> --json '<payload>'` (`{bin} tools` prints every tool with its payload schema)."
     );
 }
 

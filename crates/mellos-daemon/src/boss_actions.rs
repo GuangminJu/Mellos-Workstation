@@ -7,6 +7,7 @@ use mellos_core::data::node::{
 use mellos_core::data::paths::{DirSegment, RelDirPath, RelGlob};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{ParticipationMode, ThoughtLevel};
+use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::rules::directory_lifecycle::{
     CreateDirPlan, CreateDirSpec, PromoteChildSpec, PromoteLeafPlan, plan_create_dir,
@@ -155,6 +156,7 @@ pub struct NodeDiffGateResponse {
     pub scope_gate_passed: bool,
     pub violations: Vec<String>,
     pub sandbox_violations: Vec<String>,
+    pub concurrent_sibling_paths: Vec<String>,
     pub anti_demo_findings: Vec<AntiDemoFindingDto>,
 }
 
@@ -509,9 +511,9 @@ impl Orchestrator {
                 workspace_id,
                 node_id,
                 &WakeNodeRequest {
-                    clicked_rel_path: req.clicked_path.clone(),
+                    clicked_rel_path: None,
                     initial_prompt: None,
-                    attachment_ids: req.attachment_ids.clone(),
+                    attachment_ids: Vec::new(),
                     force_fresh_session: false,
                 },
             )?;
@@ -788,6 +790,7 @@ impl Orchestrator {
             changed_files: report.changed_paths,
             violations: report.violating_paths,
             sandbox_violations: report.sandbox_violations,
+            concurrent_sibling_paths: report.concurrent_sibling_paths,
             anti_demo_findings: findings.iter().map(AntiDemoFindingDto::from).collect(),
         })
     }
@@ -842,87 +845,19 @@ impl Orchestrator {
             .as_deref()
             .and_then(|r| NonEmptyText::parse(r).ok());
         let now = now_timestamp_ms();
-
-        let target_ids: Vec<WorkspaceId> = {
-            let guard = self
-                .workspaces
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if scope_global {
-                guard.keys().cloned().collect()
-            } else if guard.contains_key(workspace_id) {
-                vec![workspace_id.clone()]
-            } else {
-                return Err(ApiError::not_found(
-                    ApiErrorCode::WorkspaceNotFound,
-                    format!("workspace '{}' not found", workspace_id.as_str()),
-                ));
-            }
-        };
+        let target_ids = self.resolve_emergency_brake_targets(workspace_id, scope_global)?;
 
         let mut paused_node_count = 0usize;
         let scope_label = if scope_global { "global" } else { "workspace" };
 
         for ws_id in &target_ids {
-            let runtime_events = self.with_workspace_mut(ws_id, |ws| {
-                ws.emergency_brake_active = req.active;
-                ws.emergency_brake_reason = if req.active { reason.clone() } else { None };
-                {
-                    let conn = self
-                        .store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    WorkspaceRepository::new(conn.conn()).update_controls(
-                        &ws.id,
-                        ws.participation_mode,
-                        ws.emergency_brake_active,
-                        ws.emergency_brake_reason.as_ref(),
-                        now,
-                    )?;
-                }
-
-                let mut events = Vec::new();
-                let node_ids: Vec<NodeId> = ws.nodes_runtime.keys().cloned().collect();
-                for nid in node_ids {
-                    if let Some(live) = ws.nodes_runtime.get_mut(&nid) {
-                        if req.active {
-                            paused_node_count += 1;
-                        }
-                        events.push(ServerEvent::NodeRuntimeChanged {
-                            node_id: nid.clone(),
-                            branch: ws.branch.as_str().to_owned(),
-                            runtime_state: live.runtime_state,
-                            gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                            agent: live.active_agent.clone(),
-                            active_pty_id: live
-                                .active_pty_id
-                                .as_ref()
-                                .map(|p| p.as_str().to_owned()),
-                            session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                            failover_recommended: false,
-                            error_reason: None,
-                        });
-                    }
-                    self.persist_node_session(ws, &nid, now)?;
-                }
-                Ok(events)
-            })?;
-
-            let _ = self.events.publish(
-                ws_id.clone(),
-                ServerEvent::EmergencyBrakeChanged {
-                    active: req.active,
-                    reason: reason.as_ref().map(|r| r.as_str().to_owned()),
-                    scope: scope_label,
-                },
-            );
-            for evt in runtime_events {
-                let _ = self.events.publish(ws_id.clone(), evt);
-            }
+            paused_node_count += self.apply_emergency_brake_to_workspace(
+                ws_id,
+                req.active,
+                reason.as_ref(),
+                scope_label,
+                now,
+            )?;
         }
 
         Ok(EmergencyBrakeResponse {
@@ -931,6 +866,135 @@ impl Orchestrator {
             affected_workspaces: target_ids,
             paused_node_count,
         })
+    }
+
+    fn resolve_emergency_brake_targets(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope_global: bool,
+    ) -> Result<Vec<WorkspaceId>, ApiError> {
+        let guard = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scope_global {
+            Ok(guard.keys().cloned().collect())
+        } else if guard.contains_key(workspace_id) {
+            Ok(vec![workspace_id.clone()])
+        } else {
+            Err(ApiError::not_found(
+                ApiErrorCode::WorkspaceNotFound,
+                format!("workspace '{}' not found", workspace_id.as_str()),
+            ))
+        }
+    }
+
+    fn apply_emergency_brake_to_workspace(
+        &self,
+        ws_id: &WorkspaceId,
+        active: bool,
+        reason: Option<&NonEmptyText>,
+        scope_label: &'static str,
+        now: TimestampMs,
+    ) -> Result<usize, ApiError> {
+        let (runtime_events, live_nodes, paused_count) = self.with_workspace_mut(ws_id, |ws| {
+            ws.emergency_brake_active = active;
+            ws.emergency_brake_reason = if active { reason.cloned() } else { None };
+            {
+                let conn = self
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                WorkspaceRepository::new(conn.conn()).update_controls(
+                    &ws.id,
+                    ws.participation_mode,
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    now,
+                )?;
+            }
+
+            let mut events = Vec::new();
+            let mut live_nodes = Vec::new();
+            let mut paused = 0usize;
+            let node_ids: Vec<NodeId> = ws.nodes_runtime.keys().cloned().collect();
+            for nid in node_ids {
+                self.sync_terminal_pause_state(ws, &nid);
+                if let Some(live) = ws.nodes_runtime.get_mut(&nid) {
+                    if active {
+                        paused += 1;
+                    }
+                    if live.active_pty_id.is_some() {
+                        live_nodes.push(nid.clone());
+                    }
+                    events.push(ServerEvent::NodeRuntimeChanged {
+                        node_id: nid.clone(),
+                        branch: ws.branch.as_str().to_owned(),
+                        runtime_state: live.runtime_state,
+                        gate_state: crate::orchestrator::effective_gate_state(
+                            ws.emergency_brake_active,
+                            ws.emergency_brake_reason.as_ref(),
+                            &live.gate_state,
+                        ),
+                        agent: live.active_agent.clone(),
+                        active_pty_id: live
+                            .active_pty_id
+                            .as_ref()
+                            .map(|p| p.as_str().to_owned()),
+                        session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
+                        failover_recommended: false,
+                        error_reason: None,
+                    });
+                }
+                self.persist_node_session(ws, &nid, now)?;
+            }
+            Ok((events, live_nodes, paused))
+        })?;
+
+        if active {
+            self.deliver_emergency_brake_halts(ws_id, &live_nodes, reason, now);
+        }
+
+        let _ = self.events.publish(
+            ws_id.clone(),
+            ServerEvent::EmergencyBrakeChanged {
+                active,
+                reason: reason.map(|r| r.as_str().to_owned()),
+                scope: scope_label,
+            },
+        );
+        for evt in runtime_events {
+            let _ = self.events.publish(ws_id.clone(), evt);
+        }
+        Ok(paused_count)
+    }
+
+    fn deliver_emergency_brake_halts(
+        &self,
+        ws_id: &WorkspaceId,
+        live_nodes: &[NodeId],
+        reason: Option<&NonEmptyText>,
+        now: mellos_core::data::timestamp::TimestampMs,
+    ) {
+        let halt_body = NonEmptyText::parse(&match reason {
+            Some(r) => format!(
+                "EMERGENCY BRAKE ENGAGED BY BOSS: {}. Stop all file edits and wait for BOSS instruction.",
+                r.as_str()
+            ),
+            None => "EMERGENCY BRAKE ENGAGED BY BOSS. Stop all file edits and wait for BOSS instruction.".to_owned(),
+        })
+        .expect("non-empty literal");
+        for nid in live_nodes {
+            let halt_env = Envelope {
+                sender: SenderIdentity::system(SystemEventKind::EmergencyBrake),
+                recipient: nid.clone(),
+                body: halt_body.clone(),
+                active_order_id: None,
+                image_attachments: Vec::new(),
+                created_at: now,
+            };
+            let _ = self.deliver_envelope_to_live_pty(ws_id, nid, &halt_env);
+        }
     }
 
     /// Transactionally validates and hot-swaps voice configuration (`Verify -> Prepare -> Commit`).

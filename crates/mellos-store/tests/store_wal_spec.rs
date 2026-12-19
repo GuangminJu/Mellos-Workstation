@@ -737,3 +737,88 @@ fn typed_metric_snapshots_and_build_run_diagnostics_round_trip() {
         DiagnosticAttribution::ContractBreakage { .. }
     ));
 }
+
+#[test]
+fn latest_launched_branch_tracks_most_recent_launched_session_across_branches() {
+    let store = StoreConnection::open_in_memory().expect("in-memory store");
+    let ws_id = WorkspaceId::parse("ws_agame").unwrap();
+    let main_branch = NonEmptyText::parse("main").unwrap();
+    let feat_branch = NonEmptyText::parse("feat/combat").unwrap();
+    let game_core = NodeId::parse("source/game-core").unwrap();
+    let t1 = TimestampMs::from_epoch_ms(10_000);
+    let t2 = TimestampMs::from_epoch_ms(20_000);
+
+    seed_workspace(&store, &ws_id, &main_branch, t1);
+    let session_repo = SessionRepository::new(store.conn());
+
+    // Dormant row with no session_id is ignored.
+    session_repo
+        .upsert(&SessionRecord {
+            key: SessionKey {
+                workspace_id: ws_id.clone(),
+                branch: main_branch.clone(),
+                node_id: game_core.clone(),
+            },
+            agent: AgentKind::Agy,
+            session_id: None,
+            last_seen_commit: None,
+            base_commit: None,
+            handoff_summary: None,
+            runtime_state: NodeRuntimeState::Dormant,
+            gate_state: NodeGateState::Open,
+            crash_recovery_pending: false,
+            updated_at: t1,
+        })
+        .unwrap();
+    assert_eq!(
+        session_repo
+            .latest_launched_branch_for_node(&ws_id, &game_core)
+            .unwrap(),
+        None
+    );
+
+    // Launch on main at t1, then launch on feat/combat at t2 -> returns feat/combat.
+    session_repo
+        .upsert(&SessionRecord {
+            key: SessionKey {
+                workspace_id: ws_id.clone(),
+                branch: main_branch,
+                node_id: game_core.clone(),
+            },
+            agent: AgentKind::Agy,
+            session_id: Some(NonEmptyText::parse("launch_main").unwrap()),
+            last_seen_commit: None,
+            base_commit: None,
+            handoff_summary: None,
+            runtime_state: NodeRuntimeState::Dormant,
+            gate_state: NodeGateState::Open,
+            crash_recovery_pending: false,
+            updated_at: t1,
+        })
+        .unwrap();
+    session_repo
+        .upsert(&SessionRecord {
+            key: SessionKey {
+                workspace_id: ws_id.clone(),
+                branch: feat_branch.clone(),
+                node_id: game_core.clone(),
+            },
+            agent: AgentKind::Agy,
+            session_id: Some(NonEmptyText::parse("launch_feat").unwrap()),
+            last_seen_commit: None,
+            base_commit: None,
+            handoff_summary: None,
+            runtime_state: NodeRuntimeState::Dormant,
+            gate_state: NodeGateState::Open,
+            crash_recovery_pending: false,
+            updated_at: t2,
+        })
+        .unwrap();
+
+    assert_eq!(
+        session_repo
+            .latest_launched_branch_for_node(&ws_id, &game_core)
+            .unwrap(),
+        Some(feat_branch)
+    );
+}

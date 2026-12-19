@@ -281,6 +281,11 @@ impl DirectoryMode {
     }
 
     #[must_use]
+    pub const fn is_leaf(&self) -> bool {
+        matches!(self, Self::Leaf { .. })
+    }
+
+    #[must_use]
     pub const fn is_sandbox(&self) -> bool {
         matches!(self, Self::Sandbox { .. })
     }
