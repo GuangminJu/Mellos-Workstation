@@ -120,15 +120,30 @@ describe('workstation state', () => {
 });
 
 describe('unit tree rows', () => {
-  it('lists each unit, then its subordinates, then its unmanaged directories, and hides what is collapsed', () => {
+  it('lays directories out as they lie on disk, with plain folders closed until opened', () => {
+    const tree = {
+      ...TREE,
+      unmanaged_dirs: [
+        { rel_dir: 'docs', owner_node_id: ROOT },
+        { rel_dir: 'docs/img', owner_node_id: ROOT },
+        { rel_dir: 'source/tools', owner_node_id: SOURCE },
+        { rel_dir: 'source/tools/scripts', owner_node_id: SOURCE },
+      ],
+    };
     const describeRow = (row: ReturnType<typeof flattenUnitTree>[number]) =>
       row.kind === 'unit' ? `${row.depth}:${row.node.id}` : `${row.depth}:[${row.name}]`;
-    expect(flattenUnitTree(TREE, new Set()).map(describeRow)).toEqual([
+    expect(flattenUnitTree(tree, new Set()).map(describeRow)).toEqual([
       '0:.',
+      '1:[docs]',
       '1:source',
       '2:source/core',
       '2:[tools]',
     ]);
-    expect(flattenUnitTree(TREE, new Set([SOURCE])).map(describeRow)).toEqual(['0:.', '1:source']);
+    expect(flattenUnitTree(tree, new Set(['source/tools', 'source'])).map(describeRow)).toEqual([
+      '0:.',
+      '1:[docs]',
+      '1:source',
+    ]);
+    expect(flattenUnitTree(tree, new Set(['docs'])).map(describeRow)).toContain('2:[img]');
   });
 });

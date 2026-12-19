@@ -8,7 +8,6 @@ import { TreeContextMenu, type UnitMenuCommand } from './components/TreeContextM
 import { UnitInspector } from './components/UnitInspector';
 import { UnitTerminalPane } from './components/UnitTerminalPane';
 import { UnitTree } from './components/UnitTree';
-import type { NodeId } from './domain/identifiers';
 import { findUnit, type UnitNode } from './domain/tree';
 import { saveLanguage } from './i18n/languageSetting';
 import { t } from './i18n/translate';
@@ -42,7 +41,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const { state } = session;
   const { tree } = state;
 
-  const [collapsedNodes, setCollapsedNodes] = useState<ReadonlySet<NodeId>>(() => new Set());
+  const [toggledDirs, setToggledDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [unitMenu, setUnitMenu] = useState<{
     readonly x: number;
     readonly y: number;
@@ -76,10 +75,10 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const workspace = tree?.workspace ?? null;
   const selectedNode = tree ? findUnit(tree, state.selectedNodeId) : null;
 
-  function toggleCollapse(nodeId: NodeId) {
-    setCollapsedNodes((prev) => {
+  function toggleDir(relDir: string) {
+    setToggledDirs((prev) => {
       const next = new Set(prev);
-      if (!next.delete(nodeId)) next.add(nodeId);
+      if (!next.delete(relDir)) next.add(relDir);
       return next;
     });
   }
@@ -182,9 +181,9 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             <UnitTree
               tree={tree}
               selectedNodeId={state.selectedNodeId}
-              collapsedIds={collapsedNodes}
+              toggledDirs={toggledDirs}
               onSelectNode={session.selectNode}
-              onToggleCollapse={toggleCollapse}
+              onToggleDir={toggleDir}
               onOpenUnitMenu={(event: MouseEvent, node) => {
                 event.preventDefault();
                 setUnitMenu({ x: event.clientX, y: event.clientY, node });

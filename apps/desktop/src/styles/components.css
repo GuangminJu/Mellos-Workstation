@@ -183,17 +183,17 @@
   box-shadow: inset 2px 0 0 var(--accent-cyan);
 }
 
-.tree-row.unmanaged {
+.tree-row.folder {
   height: 30px;
   color: var(--text-muted);
 }
 
-.tree-row.unmanaged .btn {
+.tree-row.folder .btn {
   visibility: hidden;
 }
 
-.tree-row.unmanaged:hover .btn,
-.tree-row.unmanaged .btn:focus-visible {
+.tree-row.folder:hover .btn,
+.tree-row.folder .btn:focus-visible {
   visibility: visible;
 }
 

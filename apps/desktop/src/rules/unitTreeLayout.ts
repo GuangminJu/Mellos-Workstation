@@ -1,57 +1,79 @@
-import type { NodeId } from '../domain/identifiers';
-import { rootUnit, type UnitNode, type UnitTree, type UnmanagedDir } from '../domain/tree';
+import { type UnitNode, type UnitTree, type UnmanagedDir } from '../domain/tree';
 
 export type UnitTreeRow =
   | {
       readonly kind: 'unit';
+      readonly relDir: string;
       readonly node: UnitNode;
       readonly depth: number;
       readonly hasChildren: boolean;
-      readonly isCollapsed: boolean;
+      readonly isOpen: boolean;
     }
   | {
-      readonly kind: 'unmanaged';
+      readonly kind: 'folder';
+      readonly relDir: string;
       readonly dir: UnmanagedDir;
       readonly name: string;
       readonly depth: number;
+      readonly hasChildren: boolean;
+      readonly isOpen: boolean;
     };
 
 export function directoryName(relDir: string): string {
   return relDir.split('/').filter(Boolean).pop() ?? relDir;
 }
 
-/** The rows of the tree from the root down: each unit, then its subordinate units, then its unmanaged directories. */
+function parentDirectory(relDir: string): string {
+  const cut = relDir.lastIndexOf('/');
+  return cut < 0 ? '' : relDir.slice(0, cut);
+}
+
+type Directory =
+  | { readonly kind: 'unit'; readonly relDir: string; readonly node: UnitNode }
+  | { readonly kind: 'folder'; readonly relDir: string; readonly dir: UnmanagedDir };
+
+/**
+ * The rows of the tree as the directories lie on disk: each directory under its parent directory,
+ * whether it is a unit or a plain folder. A unit, and a folder with a unit somewhere inside it,
+ * is open unless toggled; any other folder is closed unless toggled.
+ */
 export function flattenUnitTree(
   tree: UnitTree,
-  collapsedIds: ReadonlySet<NodeId>,
+  toggledDirs: ReadonlySet<string>,
 ): readonly UnitTreeRow[] {
-  const byId = new Map(tree.nodes.map((node) => [node.id, node]));
-  const rows: UnitTreeRow[] = [];
-  const visited = new Set<NodeId>();
-
-  function walk(node: UnitNode, depth: number): void {
-    if (visited.has(node.id)) return;
-    visited.add(node.id);
-    const subordinates = node.children.flatMap((id) => byId.get(id) ?? []);
-    const unmanaged = tree.unmanaged_dirs.filter((dir) => dir.owner_node_id === node.id);
-    const isCollapsed = collapsedIds.has(node.id);
-    rows.push({
-      kind: 'unit',
-      node,
-      depth,
-      hasChildren: subordinates.length + unmanaged.length > 0,
-      isCollapsed,
-    });
-    if (isCollapsed) return;
-    for (const subordinate of subordinates) {
-      walk(subordinate, depth + 1);
-    }
-    for (const dir of unmanaged) {
-      rows.push({ kind: 'unmanaged', dir, name: directoryName(dir.rel_dir), depth: depth + 1 });
+  const directories: Directory[] = [
+    ...tree.nodes.map((node) => ({ kind: 'unit' as const, relDir: node.rel_dir, node })),
+    ...tree.unmanaged_dirs.map((dir) => ({ kind: 'folder' as const, relDir: dir.rel_dir, dir })),
+  ];
+  const childrenOf = new Map<string, Directory[]>();
+  const holdsUnit = new Set<string>();
+  for (const directory of directories) {
+    if (directory.relDir === '') continue;
+    const parent = parentDirectory(directory.relDir);
+    childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), directory]);
+    if (directory.kind === 'unit') {
+      for (let above = parent; above !== ''; above = parentDirectory(above)) holdsUnit.add(above);
     }
   }
 
-  const root = rootUnit(tree);
+  const rows: UnitTreeRow[] = [];
+  function walk(directory: Directory, depth: number): void {
+    const children = [...(childrenOf.get(directory.relDir) ?? [])].sort((a, b) =>
+      a.relDir.localeCompare(b.relDir),
+    );
+    const openByDefault = directory.kind === 'unit' || holdsUnit.has(directory.relDir);
+    const isOpen = openByDefault !== toggledDirs.has(directory.relDir);
+    const shared = { relDir: directory.relDir, depth, hasChildren: children.length > 0, isOpen };
+    rows.push(
+      directory.kind === 'unit'
+        ? { kind: 'unit', node: directory.node, ...shared }
+        : { kind: 'folder', dir: directory.dir, name: directoryName(directory.relDir), ...shared },
+    );
+    if (!isOpen) return;
+    for (const child of children) walk(child, depth + 1);
+  }
+
+  const root = directories.find((directory) => directory.relDir === '');
   if (root) walk(root, 0);
   return rows;
 }

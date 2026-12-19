@@ -9,9 +9,9 @@ import { RuntimeDot, runtimeLabel } from './RuntimeBadge';
 export interface UnitTreeProps {
   readonly tree: UnitTreeData | null;
   readonly selectedNodeId: NodeId | null;
-  readonly collapsedIds: ReadonlySet<NodeId>;
+  readonly toggledDirs: ReadonlySet<string>;
   readonly onSelectNode: (nodeId: NodeId) => void;
-  readonly onToggleCollapse: (nodeId: NodeId) => void;
+  readonly onToggleDir: (relDir: string) => void;
   readonly onOpenUnitMenu: (event: MouseEvent, node: UnitNode) => void;
   readonly onMakeUnit: (dir: UnmanagedDir) => void;
 }
@@ -20,7 +20,7 @@ const INDENT_STEP_PX = 16;
 const ROW_INSET_PX = 8;
 
 export function UnitTree(props: UnitTreeProps) {
-  const { tree, selectedNodeId, collapsedIds, onSelectNode, onToggleCollapse, onOpenUnitMenu, onMakeUnit } =
+  const { tree, selectedNodeId, toggledDirs, onSelectNode, onToggleDir, onOpenUnitMenu, onMakeUnit } =
     props;
 
   if (!tree) {
@@ -33,18 +33,33 @@ export function UnitTree(props: UnitTreeProps) {
 
   return (
     <div className="unit-tree" role="tree" aria-label={t('Units')}>
-      {flattenUnitTree(tree, collapsedIds).map((row) => {
+      {flattenUnitTree(tree, toggledDirs).map((row) => {
         const paddingLeft = ROW_INSET_PX + row.depth * INDENT_STEP_PX;
 
-        if (row.kind === 'unmanaged') {
+        const chevron = (
+          <button
+            type="button"
+            className="tree-chevron"
+            disabled={!row.hasChildren}
+            aria-label={row.isOpen ? t('Collapse') : t('Expand')}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleDir(row.relDir);
+            }}
+          >
+            {row.hasChildren && (row.isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
+          </button>
+        );
+
+        if (row.kind === 'folder') {
           return (
             <div
-              key={`unmanaged:${row.dir.rel_dir}`}
-              className="tree-row unmanaged"
+              key={`folder:${row.dir.rel_dir}`}
+              className="tree-row folder"
               style={{ paddingLeft }}
               title={t('{path} belongs to no unit of its own', { path: row.dir.rel_dir })}
             >
-              <span className="tree-chevron" />
+              {chevron}
               <Folder size={13} />
               <span className="tree-name">{row.name}</span>
               <button type="button" className="btn sm" onClick={() => onMakeUnit(row.dir)}>
@@ -68,19 +83,7 @@ export function UnitTree(props: UnitTreeProps) {
             onClick={() => onSelectNode(node.id)}
             onContextMenu={(event) => onOpenUnitMenu(event, node)}
           >
-            <button
-              type="button"
-              className="tree-chevron"
-              disabled={!row.hasChildren}
-              aria-label={row.isCollapsed ? t('Expand') : t('Collapse')}
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleCollapse(node.id);
-              }}
-            >
-              {row.hasChildren &&
-                (row.isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />)}
-            </button>
+            {chevron}
             <RuntimeDot state={node.runtime_state} />
             <div className="tree-unit-text">
               <div className="tree-unit-heading">
