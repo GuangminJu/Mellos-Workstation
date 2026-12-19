@@ -1,6 +1,6 @@
 # Mellos Workstation 完整系统设计总纲（v1.0 终稿）
 
-> **文档定位**：本设计为 **Mellos Workstation** 的唯一权威工程蓝图（取代早期草稿 [2026-12-19-agy-full-plan.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/2026-12-19-agy-full-plan.md)），并与线上协议单一真相源 [wire-protocol.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/wire-protocol.md) 配套使用。覆盖领域模型、磁盘契约、五态目录边界引擎、多 Agent 本机实测适配、右键秒进活对话、红黄脉搏心声与冲突对照卡、轻量语音接口、串行构建归因、安全基线、C++/多语言双轨质量门禁及 Rust + Tauri v2 + React/`xterm.js` 代码边界，目标为**零抛弃代码、克制高 ROI、按图直接施工**。
+> **文档定位**：本设计为 **Mellos Workstation** 的唯一权威工程蓝图（取代早期草稿 [2026-12-19-agy-full-plan.md](2026-12-19-agy-full-plan.md)），并与线上协议单一真相源 [wire-protocol.md](wire-protocol.md) 配套使用。覆盖领域模型、磁盘契约、五态目录边界引擎、多 Agent 本机实测适配、右键秒进活对话、红黄脉搏心声与冲突对照卡、轻量语音接口、串行构建归因、安全基线、C++/多语言双轨质量门禁及 Rust + Tauri v2 + React/`xterm.js` 代码边界，目标为**零抛弃代码、克制高 ROI、按图直接施工**。
 
 ---
 
@@ -115,7 +115,7 @@ flowchart TB
 ```
 
 ### 六条不可妥协的架构铁律
-1. **结构化治理控制面 + 受控终端信封投递**：绝不靠正则刮 `xterm.js` 屏幕猜状态；所有心声播报、建删目录、工单流转、豁免申请与构建归因一律走 [wire-protocol.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/wire-protocol.md) 的 `mellos tool` 结构化协议（所有 Agent 唯一的上报通道）。向活跃 Agent 终端送入开场简报、BOSS 发言与系统通知时，走**终端信封投递队列**：终端开启括号粘贴（`ESC[?2004h`）且静默 1.5 秒才以一次括号粘贴 + 回车送入；未开启括号粘贴的 CLI 收不到投递，消息留在队列。新会话（`Fresh`）的第一条消息等 BOSS 在该终端敲过一次键再投递——三家 CLI 新会话都可能先出选择画面（信任文件夹等），注入的回车会选中默认项（Claude 的默认是 "No, exit"）。按 PTY 维护 `pause_non_boss` 门控。
+1. **结构化治理控制面 + 受控终端信封投递**：绝不靠正则刮 `xterm.js` 屏幕猜状态；所有心声播报、建删目录、工单流转、豁免申请与构建归因一律走 [wire-protocol.md](wire-protocol.md) 的 `mellos tool` 结构化协议（所有 Agent 唯一的上报通道）。向活跃 Agent 终端送入开场简报、BOSS 发言与系统通知时，走**终端信封投递队列**：终端开启括号粘贴（`ESC[?2004h`）且静默 1.5 秒才以一次括号粘贴 + 回车送入；未开启括号粘贴的 CLI 收不到投递，消息留在队列。新会话（`Fresh`）的第一条消息等 BOSS 在该终端敲过一次键再投递——三家 CLI 新会话都可能先出选择画面（信任文件夹等），注入的回车会选中默认项（Claude 的默认是 "No, exit"）。按 PTY 维护 `pause_non_boss` 门控。
 2. **守护进程与 GUI 生命解耦 + 战场持久化**：`mellosd` 独立常驻；前端刷新、热更新或关闭窗口时，活跃 Agent 会话零中断并重放 512 KB 屏幕环形缓冲；机器崩溃或重启后，SQLite WAL 完整恢复脉搏树、未决警报、审批队列、急停状态与各分支会话记录。
 3. **PTY 字节流直连本地 WebSocket**：前端 `xterm.js` 直接连接 `ws://127.0.0.1:<port>/ws/pty/:pty_id` 二进制帧，**严禁经 Tauri IPC 转发**，降低延迟且随时可在浏览器调试或替换桌面壳。
 4. **纯函数领域核 + 显式反应链**：所有规则判定都在无 I/O 的 `mellos-core` 中完成；跨子系统联动由 `mellos-daemon` 编排器按显式调用树顺序驱动（**无全局事件总线回调地狱**）。
@@ -347,9 +347,9 @@ public_api_globs = ["Public/**/*.h"]
 
 | Adapter | 本机实测路径与版本 | 已验证启动 / 恢复 / 治理通道（Route A 最终实现） | 截图附件、沙盒与回退策略 |
 | :--- | :--- | :--- | :--- |
-| **`agy`** | `C:\Users\14293\AppData\Local\agy\bin\agy.exe`<br>**`1.6.0`** | • 免确认启动：`--dangerously-skip-permissions`；按目录续聊：`--continue`<br>• 原生沙盒：节点设 `agent_sandbox = true` 时追加 `--sandbox`<br>• 治理报告通道：经 `MELLOS_TOKEN` 调用同构 CLI `mellos tool <name>`（实测 `agy 1.6.0` 的 `--settings` 以 "unknown setting" 拒绝 `hooks` 与 `mcpServers`） | • **截图**：落盘至受管临时目录并在 BOSS 信封附 `[IMAGE: <abs_path>]`<br>• **无头审查**：仅由 `codex` / `claude` 承担只读反 Demo 审查 |
-| **`codex`** | `C:\Users\14293\AppData\Roaming\npm\codex.ps1`（自动解析 `.cmd`）<br>**`codex-cli 0.159.2`** | • 启动与目录：`codex --no-daemon -C <dir> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`（`agent_sandbox = true` 时改 `-a never -s workspace-write`）<br>• 按目录续聊：`codex resume --last --no-daemon -C <dir>`（同分支守卫）<br>• `--no-daemon` 保证每节点由 ConPTY Job Object 独立托管，彻底避免 Windows 管理员提权进程无法连接非提权 Codex 共享后台服务<br>• 关闭启动更新检查：否则启动可能停在默认 "Update now"（执行 `npm install -g`）的菜单<br>• 无头只读审查：`codex exec -C <dir> -s read-only --json --output-schema <FILE> --ephemeral` | • **Windows shim 解析**：`mellos-adapters` 自动把 `.ps1` 解析为同目录 `.cmd` 或经 PowerShell 启动，避免 ConPTY 执行策略阻断<br>• **截图**：统一经受管临时文件 + `[IMAGE: <abs_path>]` 信封投递 |
-| **`claude`** | `C:\Users\14293\.local\bin\claude.exe`<br>**`2.1.312 (Claude Code)`** | • 免确认启动：`--permission-mode bypassPermissions`；按目录续聊：`--continue`<br>• 无头只读审查：`claude -p --output-format json --json-schema <schema> --no-session-persistence --tools Read,Grep,Glob` | • **沙盒诚实声明**：Claude Code CLI 无内置目录沙盒开关，节点配置 `agent_sandbox = true` 时适配器显式报错拒绝（建议搭配 `per_node_worktree` 实现隔离）<br>• **截图**：落盘本地 PNG/JPEG 后在 BOSS 信封附 `[IMAGE: <abs_path>]`（Claude 原生 `Read` 可直接查看本地图片） |
+| **`agy`** | `%USERPROFILE%\AppData\Local\agy\bin\agy.exe`<br>**`1.6.0`** | • 免确认启动：`--dangerously-skip-permissions`；按目录续聊：`--continue`<br>• 原生沙盒：节点设 `agent_sandbox = true` 时追加 `--sandbox`<br>• 治理报告通道：经 `MELLOS_TOKEN` 调用同构 CLI `mellos tool <name>`（实测 `agy 1.6.0` 的 `--settings` 以 "unknown setting" 拒绝 `hooks` 与 `mcpServers`） | • **截图**：落盘至受管临时目录并在 BOSS 信封附 `[IMAGE: <abs_path>]`<br>• **无头审查**：仅由 `codex` / `claude` 承担只读反 Demo 审查 |
+| **`codex`** | `%USERPROFILE%\AppData\Roaming\npm\codex.ps1`（自动解析 `.cmd`）<br>**`codex-cli 0.159.2`** | • 启动与目录：`codex --no-daemon -C <dir> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`（`agent_sandbox = true` 时改 `-a never -s workspace-write`）<br>• 按目录续聊：`codex resume --last --no-daemon -C <dir>`（同分支守卫）<br>• `--no-daemon` 保证每节点由 ConPTY Job Object 独立托管，彻底避免 Windows 管理员提权进程无法连接非提权 Codex 共享后台服务<br>• 关闭启动更新检查：否则启动可能停在默认 "Update now"（执行 `npm install -g`）的菜单<br>• 无头只读审查：`codex exec -C <dir> -s read-only --json --output-schema <FILE> --ephemeral` | • **Windows shim 解析**：`mellos-adapters` 自动把 `.ps1` 解析为同目录 `.cmd` 或经 PowerShell 启动，避免 ConPTY 执行策略阻断<br>• **截图**：统一经受管临时文件 + `[IMAGE: <abs_path>]` 信封投递 |
+| **`claude`** | `%USERPROFILE%\.local\bin\claude.exe`<br>**`2.1.312 (Claude Code)`** | • 免确认启动：`--permission-mode bypassPermissions`；按目录续聊：`--continue`<br>• 无头只读审查：`claude -p --output-format json --json-schema <schema> --no-session-persistence --tools Read,Grep,Glob` | • **沙盒诚实声明**：Claude Code CLI 无内置目录沙盒开关，节点配置 `agent_sandbox = true` 时适配器显式报错拒绝（建议搭配 `per_node_worktree` 实现隔离）<br>• **截图**：落盘本地 PNG/JPEG 后在 BOSS 信封附 `[IMAGE: <abs_path>]`（Claude 原生 `Read` 可直接查看本地图片） |
 | **`generic`** | 任意命令行 CLI | 按用户声明配置 `start_args` / 可选 `continue_args` / 可选 `sandbox_args` | • **终端信封投递**：仅当该 CLI 自己开启括号粘贴时投递<br>• **治理通道**：通过同构 `mellos tool <name>` CLI 接入全部 13 个工具；边界由 L2 FS Watcher + L3 Scope Gate 兜底（配 `per_node_worktree` 升至 `Strict`） |
 
 > **单主防坑铁律**：所有受管会话统一由 `mellosd` 托管启动，杜绝外部裸跑进程与 `resume` 并发抢写同一 transcript/锁。若检测到目录已有外部会话，UI 明确提示“接管”或“优雅交接重开”。
@@ -407,7 +407,7 @@ C++（UE / CMake）与 Rust（Cargo）重型工程最忌多个 Agent 并发执�
 
 ## 八、统一控制面协议（12 个核心治理工具 + `run_build_test`）
 
-所有 13 个工具以 **`mellos tool <name> --json '<payload>'` CLI 子命令**暴露（`mellos tools` 打印每个工具及其 JSON Schema），底层统一携带 `Bearer MELLOS_TOKEN` 调用 `POST /api/v1/agent/tool/:name`（精确 JSON Schema 见 [wire-protocol.md §5](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/wire-protocol.md)）：
+所有 13 个工具以 **`mellos tool <name> --json '<payload>'` CLI 子命令**暴露（`mellos tools` 打印每个工具及其 JSON Schema），底层统一携带 `Bearer MELLOS_TOKEN` 调用 `POST /api/v1/agent/tool/:name`（精确 JSON Schema 见 [wire-protocol.md §5](wire-protocol.md)）：
 
 | 分类 | 工具名 | 核心参数与硬约束 |
 | :--- | :--- | :--- |
@@ -515,7 +515,7 @@ Mellos Workstation/
 
 ### 阶段 0：架构定稿与协议冻结（已完成）
 - 本机核验 `agy 1.6.0`、`codex 0.159.2`、`claude 2.1.312` 精确参数并固化适配矩阵；
-- 冻结 [wire-protocol.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/wire-protocol.md) 作为前后端与 CLI 单一契约。
+- 冻结 [wire-protocol.md](wire-protocol.md) 作为前后端与 CLI 单一契约。
 
 ### 里程碑 1：纯函数领域核心与 SQLite WAL 战场持久化（`mellos-core` + `mellos-store`）
 - 落地五态目录树拓扑与 `Sandbox` 硬隔离、路径溯源与报错归属、权限与 Scope Gate、四级身份信封、脉搏冒泡、工单与 `group_id` 迁移、宪章/交接单编译器、语音策略及完整单元测试；
@@ -527,7 +527,7 @@ Mellos Workstation/
 
 ### 里程碑 3：指挥室前端（`apps/desktop`）
 - 落地 React 19/TS + `xterm.js`（WebGL 上下文池上限 4 + `onContextLoss` 降级 + 中文 IME 调优）+ Tauri v2 极薄壳：五态活脉搏目录树（右键标记模式）、3 秒简报卡与**冲突对照卡**（含 `Ctrl+V` 截图粘贴与一键双分屏）、实时心声流、决策因果时间线、关联工单分组、全局拓扑热力图、War Room 裁决收件箱、顶栏急停开关与 Quick Popup 浮窗。
-- **验证标准**：严格对齐 [wire-protocol.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/wire-protocol.md)，开始用 Mellos 自身 `.mellos/` 自举治理，跑通“黄灯插话 → 红灯冲突对照卡一句话拍板双端抄送 → 因果时间线关联 Commit”全链路。
+- **验证标准**：严格对齐 [wire-protocol.md](wire-protocol.md)，开始用 Mellos 自身 `.mellos/` 自举治理，跑通“黄灯插话 → 红灯冲突对照卡一句话拍板双端抄送 → 因果时间线关联 Commit”全链路。
 
 ### 里程碑 4：极薄双向语音接口（`mellos-voice`）
 - 落地 Windows 原生 WinRT `SpeechSynthesizer` 默认 TTS + 串行去重播报队列 + 热插拔外部 HTTP TTS/ASR Provider + `Win+H`/PTT 转写路由。

@@ -1,6 +1,6 @@
 先说明一下：按你的要求，本次全程只读，没有修改或创建任何文件（包括没有生成 `/plan` 的 plan artifact），也没有运行任何 shell 命令。
 
-已读完 [2026-12-19-idea-brief.md](file:///C:/Users/14293/Desktop/Mellos%20Workstation/docs/2026-12-19-idea-brief.md) 与 [2026-12-19-agy-view.md](file:///C:/Users/14293/Desktop/Mellos%20Workstation/docs/reviews/2026-12-19-agy-view.md)。下面给出 **Mellos Workstation** 的完整设计方案。你让我按自己的判断定，因此所有关键技术取舍我都直接给出了**明确拍板**（并写明理由、代价与回退口）；凡涉及外部 CLI 版本差异或未在本机实测的细节，均已标明 **【待本机核实】**。
+已读完 [2026-12-19-idea-brief.md](../2026-12-19-idea-brief.md) 与 [2026-12-19-agy-view.md](../reviews/2026-12-19-agy-view.md)。下面给出 **Mellos Workstation** 的完整设计方案。你让我按自己的判断定，因此所有关键技术取舍我都直接给出了**明确拍板**（并写明理由、代价与回退口）；凡涉及外部 CLI 版本差异或未在本机实测的细节，均已标明 **【待本机核实】**。
 
 ---
 
@@ -378,7 +378,7 @@ Mellos Workstation/
 - [2] `xterm.js` 官方文档：[xtermjs.org](https://xtermjs.org/)
 - [3] Agent Client Protocol（ACP）开放规范：[agentclientprotocol.com](https://agentclientprotocol.com/)
 - [4] Antigravity 官方文档 — `hooks.json`（含 `PreToolUse` fail-open 与 Windows `cmd.exe` 执行说明）、MCP 与权限/沙箱（来自联网检索 `antigravity.google`：[antigravity.google](https://antigravity.google/)，具体 `agy` 1.6.0 行为待本机核实）
-- [5] 上次评审记录中的 Antigravity CLI 1.6.0 与 `xterm.js` v6 / WebGL 上下文限制整理：[2026-12-19-agy-view.md](file:///C:/Users/14293/Desktop/Mellos%20Workstation/docs/reviews/2026-12-19-agy-view.md)
+- [5] 上次评审记录中的 Antigravity CLI 1.6.0 与 `xterm.js` v6 / WebGL 上下文限制整理：[2026-12-19-agy-view.md](../reviews/2026-12-19-agy-view.md)
 - [6] Claude Code CLI 生命周期 hooks（`SessionStart`/`PreToolUse`/`Stop`）、`--mcp-config`、`--resume`、`--append-system-prompt`（来自联网检索 `claude.com` 官方文档与社区资料，具体版本参数待本机核实）
 - [7] OpenAI Codex CLI `config.toml`、`sandbox_mode`、`codex exec --json`、`codex resume` 与 hooks 机制（来自联网检索 `openai.com` 及公开资料，具体版本参数待本机核实）
 - [8] OpenAI Codex CLI Windows 沙箱、`[mcp_servers]` 配置、`CODEX_HOME` 与项目级 `hooks.json` trust 机制（来自联网检索 `openai.com` 及技术资料，具体语法与行为待本机核实）

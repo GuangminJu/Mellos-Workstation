@@ -2,7 +2,7 @@
 
 > **Status**: Frozen v1.0 Single Source of Truth (Synchronized with Route A Implementation)  
 > **Scope**: Authoritative wire contract shared by `mellos-daemon` (`mellosd`), `mellos-cli` (`mellos`), `mellos-core`, `mellos-store`, `apps/desktop` (React/TS + Tauri v2 thin shell), and all agent adapters.  
-> **Companion Spec**: [2026-12-19-mellos-workstation-architecture.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/2026-12-19-mellos-workstation-architecture.md)
+> **Companion Spec**: [2026-12-19-mellos-workstation-architecture.md](2026-12-19-mellos-workstation-architecture.md)
 
 ---
 
