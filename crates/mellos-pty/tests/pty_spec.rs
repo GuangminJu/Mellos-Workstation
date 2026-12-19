@@ -371,3 +371,24 @@ async fn real_conpty_propagates_utf8_env_defaults() {
         "expected UTF-8 env defaults in ConPTY child, got: {text:?}"
     );
 }
+
+#[test]
+fn a_bare_program_name_resolves_to_the_file_with_a_program_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("codex"), "#!/bin/sh\n").unwrap();
+    std::fs::write(dir.path().join("codex.cmd"), "@echo off\r\n").unwrap();
+    let search_path = std::env::join_paths([dir.path()]).unwrap();
+
+    assert_eq!(
+        mellos_pty::program_path::find_program("codex", &search_path, ".EXE;.CMD"),
+        Some(dir.path().join("codex.CMD"))
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("absent", &search_path, ".EXE;.CMD"),
+        None
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("C:/tools/agent.exe", &search_path, ".EXE"),
+        Some(std::path::PathBuf::from("C:/tools/agent.exe"))
+    );
+}

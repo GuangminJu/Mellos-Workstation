@@ -10,6 +10,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
 use thiserror::Error;
 
 use crate::job_object::{JobObject, JobObjectError};
+use crate::program_path::{DEFAULT_PROGRAM_EXTENSIONS, find_program};
 use crate::protocol::PtyDimensions;
 use crate::ring_buffer::DEFAULT_RING_CAPACITY_BYTES;
 
@@ -30,6 +31,10 @@ pub const UTF8_ENV_DEFAULTS: &[(&str, &str)] = &[
 pub enum SpawnError {
     #[error("invalid command program name: {0}")]
     InvalidProgram(#[from] TextError),
+    #[error(
+        "program '{program}' was not found on PATH; install it or check that its folder is on PATH"
+    )]
+    ProgramNotFound { program: String },
     #[error("working directory '{path}' does not exist or is not a directory")]
     InvalidWorkingDirectory { path: PathBuf },
     #[error("failed to create Win32 job object: {0}")]
@@ -280,6 +285,15 @@ pub fn spawn_conpty(spec: &SpawnSpec) -> Result<SpawnedConPty, SpawnError> {
         return Err(SpawnError::InvalidWorkingDirectory { path: cwd.clone() });
     }
 
+    let program = find_program(
+        spec.program.as_str(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+        &std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PROGRAM_EXTENSIONS.to_owned()),
+    )
+    .ok_or_else(|| SpawnError::ProgramNotFound {
+        program: spec.program.as_str().to_owned(),
+    })?;
+
     let job_object = JobObject::create_kill_on_close()?;
 
     let pty_system = native_pty_system();
@@ -289,7 +303,7 @@ pub fn spawn_conpty(spec: &SpawnSpec) -> Result<SpawnedConPty, SpawnError> {
             reason: err.to_string(),
         })?;
 
-    let mut cmd = CommandBuilder::new(spec.program.as_str());
+    let mut cmd = CommandBuilder::new(program);
     for arg in &spec.args {
         cmd.arg(arg);
     }
