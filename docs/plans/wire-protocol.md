@@ -1,7 +1,7 @@
 # Mellos Workstation Wire Protocol & Control Plane Specification (v1.0)
 
-> **Status**: Frozen v1.0 Single Source of Truth  
-> **Scope**: Authoritative wire contract shared by `mellos-daemon` (`mellosd`), `mellos-cli` (`mellos`), `mellos-core`, `mellos-store`, `apps/desktop` (React/TS + Tauri v2 thin shell), and all MCP/Hook adapters.  
+> **Status**: Frozen v1.0 Single Source of Truth (Synchronized with Route A Implementation)  
+> **Scope**: Authoritative wire contract shared by `mellos-daemon` (`mellosd`), `mellos-cli` (`mellos`), `mellos-core`, `mellos-store`, `apps/desktop` (React/TS + Tauri v2 thin shell), and all MCP/CLI adapters.  
 > **Companion Spec**: [2026-12-19-mellos-workstation-architecture.md](file:///c:/Users/14293/Desktop/Mellos%20Workstation/docs/plans/2026-12-19-mellos-workstation-architecture.md)
 
 ---
@@ -27,12 +27,12 @@
   - PTY Binary WebSocket: `ws://127.0.0.1:<port>/ws/pty/:pty_id` (connected **directly** from `xterm.js`; NEVER proxied through Tauri IPC).
 
 ### 1.2 Authentication & Channel Isolation
-Two strictly separated credentials prevent agents from spoofing BOSS/UI actions:
+Two strictly separated credentials isolate browser/UI management routes from managed agent tool calls (and prevent browser CSRF or accidental cross-channel misuse; note that local processes running under the same OS user without OS-level container/sandbox isolation share user file permissions, so write isolation relies on per-node worktrees / agent native sandboxes + the non-bypassable Scope Gate):
 
 | Channel | Credential | Delivery | Allowed Routes |
 | :--- | :--- | :--- | :--- |
 | **BOSS / Desktop UI / Management CLI** | Per-user 256-bit random `daemon.key` stored at `%LOCALAPPDATA%\mellos\daemon.key` (current-user-only Windows ACL; never logged) | HTTP header `X-Mellos-Key: <key>` (native WS clients may also send `X-Mellos-Key`; WebView/browser WS clients exchange `X-Mellos-Key` for a single-use 30-second ticket via `POST /api/v1/auth/ws-ticket` and pass `?ticket=<ticket>`) | All `/api/v1/*` management routes (excluding `/api/v1/agent/*`), `/ws/events`, `/ws/pty/:pty_id` |
-| **Managed Agent Process** | Per-process 256-bit random `MELLOS_TOKEN` (`SessionToken`) injected in ConPTY env and bound in memory to `(workspace_id, branch, node_id)` | HTTP header `Authorization: Bearer <MELLOS_TOKEN>` | **ONLY** `/api/v1/agent/hook` and `/api/v1/agent/tool/:name` |
+| **Managed Agent Process** | Per-process 256-bit random `MELLOS_TOKEN` (`SessionToken`) injected in ConPTY env and bound in memory to `(workspace_id, branch, node_id, launch_id)` | HTTP header `Authorization: Bearer <MELLOS_TOKEN>` | **ONLY** `/api/v1/agent/tool/:name` |
 | **Unauthenticated Liveness** | None | None | **ONLY** `GET /api/v1/health` (returns version & liveness only, zero sensitive state) |
 
 - Agent `MELLOS_TOKEN` MUST return `403 Forbidden` on any BOSS/UI route.
@@ -145,7 +145,9 @@ export type SystemEventKind =
   | "boss_override_cc"
   | "branch_switched"
   | "emergency_brake"
-  | "handoff_initiated";
+  | "handoff_initiated"
+  | "session_brief"
+  | "session_resumed";
 
 export type SenderIdentity =
   | { role: "boss"; trigger: BossTrigger; clicked_path: string | null }
@@ -430,7 +432,7 @@ Registers and opens a repository root (initializing minimal `.mellos/project.tom
   ```
 
 #### `GET /api/v1/workspaces/:id/tree`
-Returns the validated `TreeTopology` snapshot, live pulse states, bubbled counts, unmanaged folder entries (for right-click designation), and dependency edges (for Global Topology Map).
+Returns the validated `TreeTopology` snapshot, live pulse states, bubbled counts, unmanaged folder entries (for right-click designation), dependency edges (for Global Topology Map), and `disk_config_pending` (non-null when on-disk `.mellos/` files changed and await explicit BOSS Apply via `POST /reload`).
 - **Response `200`**:
   ```json
   {
@@ -439,7 +441,8 @@ Returns the validated `TreeTopology` snapshot, live pulse states, bubbled counts
     "nodes": [ /* TreeNodeDto[] */ ],
     "unmanaged_dirs": [ /* UnmanagedDirDto[] */ ],
     "dependency_edges": [ /* DependencyEdgeDto[] */ ],
-    "topology_error": null
+    "topology_error": null,
+    "disk_config_pending": null
   }
   ```
 
@@ -497,7 +500,7 @@ Toggles per-node `watch_voice` (whether Yellow alerts also announce via TTS).
 - **Response `200`**: `{ "node_id": "source/game-core", "watch_voice": true }`
 
 #### `POST /api/v1/workspaces/:id/reload`
-Forces transactional `Verify -> Prepare -> Commit` reload of `.mellos/project.toml`, all `node.toml`, `STANDARDS.md`, `CHARTER.md`, and `waivers.toml`. On verification failure, retains previous valid topology and returns `422` (`TOPOLOGY_VALIDATION_FAILED`) with exact file/key diagnostics.
+Forces explicit BOSS transactional `Verify -> Prepare -> Commit` reload of `.mellos/project.toml`, all `node.toml`, `STANDARDS.md`, and `CHARTER.md`, clearing `disk_config_pending`. Approved waivers remain strictly authoritative in SQLite WAL (never loaded from disk `waivers.toml`). On verification failure, retains previous valid topology and returns `422` (`TOPOLOGY_VALIDATION_FAILED`) with exact file/key diagnostics.
 - **Request**: `{}`
 - **Response `200`**: `{ "reloaded": true, "node_count": 7, "reloaded_at": "2026-12-19T03:10:00Z" }`
 
@@ -531,7 +534,7 @@ Deterministic 4-state router invoked by `mellos open <path>` (Windows Explorer c
   *(When `outcome == "unmanaged_directory"`, `workspace_id`, `branch`, `node_id`, `clicked_rel_path`, `agent`, `pty_id`, `session_id`, and `popup_url` are `null`, and UI displays the lightweight "Initialize as Mellos Workspace / Start Temp Session" prompt.)*
 
 #### `POST /api/v1/workspaces/:id/nodes/:node/wake`
-Wakes a `Dormant` or `Crashed` node (respecting `max_active_agents` + `wake_policy` and injecting cold-start external `git diff` summary since `last_seen_commit` + `HANDOFF.md` if present). Returns existing `pty_id` idempotently if already live. Calling `/wake` on a `frozen` or agentless (`agent == null`) node returns `422 INVALID_NODE_MODE`.
+Wakes a `Dormant` or `Crashed` node (respecting `max_active_agents` + `wake_policy`). On same-branch per-directory resume (`ContinueLastInDir` in `per_node_worktree`, or in `single_worktree` only when the node's most recent launch was on the current branch), injects a concise delta-only `SYSTEM:session_resumed` envelope ONLY if external `git diff`, `HANDOFF.md`, or compiled governance brief digest changed; on `Fresh` launch, delivers the full `SYSTEM:session_brief` envelope and records `base_commit` + `single_worktree` SHA-256 external baseline digests. Returns existing `pty_id` idempotently if already live. Calling `/wake` on a `frozen` or agentless (`agent == null`) node returns `422 INVALID_NODE_MODE`.
 - **Request**:
   ```json
   {
@@ -637,10 +640,10 @@ Accepts a `Ctrl+V` pasted screenshot (either `multipart/form-data` with field `f
     "attachment_id": "att_01...",
     "file_path": "C:/Users/.../AppData/Local/mellos/tmp/ws_agame/screenshots/att_01.png",
     "mime_type": "image/png",
-    "size_bytes": 84210,
-    "multimodal_delivery": "cli_image_flag" | "envelope_path_reference"
+    "size_bytes": 84210
   }
   ```
+  *(Saved screenshots are attached universally via `[IMAGE_ATTACHMENT: <abs_path>]` lines inside structured BOSS envelopes.)*
 
 #### `GET /api/v1/workspaces/:id/nodes/:node/charter`
 Returns compiled effective standards, inherited charter chain, recent `DECISIONS.md` entries, and current `HANDOFF.md` for the Desktop Right Pane `Charter & Decisions` tab.
@@ -660,15 +663,16 @@ Returns compiled effective standards, inherited charter chain, recent `DECISIONS
   ```
 
 #### `GET /api/v1/workspaces/:id/nodes/:node/diff-gate`
-Returns working tree changes attributed to the node, live Scope Gate preview (pass/fail + violating files + sandbox violations), and recent anti-demo findings for the Desktop Right Pane `Diff & Gate` tab.
+Returns baseline-relative Scope Gate preview since the node's `base_commit` (including non-gate commits in `base_commit..HEAD`, `--no-renames -z` working-tree changes, `.mellos/` protected path blocks, `sandbox_violations`, and `single_worktree` `concurrent_sibling_paths` attributed to other currently live `Leaf` siblings while ignoring untouched pre-existing BOSS baseline digests), plus recent anti-demo findings for the Desktop Right Pane `Diff & Gate` tab. Fails closed on Git errors.
 - **Response `200`**:
   ```json
   {
     "node_id": "source/game-core",
-    "changed_files": [ /* string[] (normalized rel paths) */ ],
+    "changed_files": [ /* string[] (normalized rel paths attributed to this node or violating paths) */ ],
     "scope_gate_passed": true,
-    "violations": [ /* string[] (out-of-scope rel paths without active waiver) */ ],
+    "violations": [ /* string[] (out-of-scope or protected `.mellos/` rel paths without active waiver) */ ],
     "sandbox_violations": [ /* string[] (formal files referencing/touching sandbox paths) */ ],
+    "concurrent_sibling_paths": [ /* string[] (single_worktree edits in live sibling Leaf subtrees, excluded from this node's commit_files) */ ],
     "anti_demo_findings": [ /* AntiDemoFindingDto[] */ ]
   }
   ```
@@ -798,7 +802,7 @@ Records `accept`, `counter`, or structured `reject`. `rejection` is typed `Rejec
 - **Response `200`**: `{ "order": { /* WorkOrderDto */ }, "escalated_thought": null }`
 
 #### `POST /api/v1/workspaces/:id/orders/:oid/complete`
-Completes a work order after running Scope Gate + Sandbox isolation check (and optional quality gate).
+Completes a work order after running the baseline-relative Scope Gate + Sandbox isolation check. On failure returns `422 SCOPE_GATE_FAILED` with `details: { violating_paths, sandbox_violations, concurrent_sibling_paths }`. When `create_commit: true`, stages and commits **only** the actor node's verified `commit_files` (never staging concurrent sibling paths or untouched pre-existing baseline files) and advances the node's `base_commit`.
 - **Request**:
   ```json
   {
@@ -823,7 +827,7 @@ Query: `status?` (`pending_boss|approved|rejected|expired`), `node_id?`.
 - **Response `200`**: `{ "waivers": [ /* WaiverDto[] */ ] }`
 
 #### `POST /api/v1/workspaces/:id/waivers/:wid/approve` *(BOSS-only)*
-Approves a pending waiver (constructs `BossApprovalProof`), writes to `.mellos/waivers.toml` + SQLite, and records a timeline entry.
+Approves a pending waiver (constructs `BossApprovalProof`), persists it to SQLite WAL (sole authoritative waiver store), writes a read-only export snapshot to `.mellos/waivers.toml`, and records a timeline entry.
 - **Request**: `{ "expires_at": "2026-12-26T00:00:00Z", "note": "Temporary migration bridge." }`
 - **Response `200`**: `{ "waiver": { /* WaiverDto */ }, "timeline_entry_id": "tl_05..." }`
 
@@ -946,7 +950,7 @@ Query: `node_id?`, `group_id?`, `limit?` (default 50), `cursor?`.
 - **Response `200`**: `{ "workspace_id": "ws_agame", "participation_mode": "lead" }`
 
 #### `POST /api/v1/workspaces/:id/emergency-brake`
-Engages or disengages the top-bar **Emergency Brake (Pause All)**. Persisted in SQLite WAL across restarts.
+Engages or disengages the top-bar **Emergency Brake (Pause All)**. Persisted in SQLite WAL across restarts; engaging enables per-PTY `pause_non_boss` gating (holding `MANAGER`/`PEER` terminal deliveries while still delivering `BOSS` messages) and immediately dispatches a `SYSTEM:emergency_brake` halt notice to every live PTY in affected workspaces.
 - **Request**:
   ```json
   {
@@ -994,35 +998,8 @@ Delivers a spoken BOSS transcript (from external HTTP ASR via PTT hotkey, or Win
 
 ### 3.9 Agent Internal Bridge *(Header: `Authorization: Bearer <MELLOS_TOKEN>`)*
 
-#### `POST /api/v1/agent/hook`
-Invoked by `mellos.exe hook --agent <agy|codex|claude|generic>` during native CLI hook lifecycle events.
-- **Request**:
-  ```json
-  {
-    "agent": "agy" | "codex" | "claude" | "generic",
-    "event": "pre_tool_use" | "post_tool_use" | "user_prompt_submit" | "stop",
-    "tool_name": "WriteFile",
-    "target_paths": ["C:/Projects/AGame/Source/Rendering/Shader.cpp"],
-    "command_line": null,
-    "raw_payload": {}
-  }
-  ```
-- **Response `200`**:
-  ```json
-  {
-    "decision": "allow" | "deny",
-    "reason": "Path 'Source/Rendering/Shader.cpp' belongs to node 'source/rendering', not 'source/game-core'. Use open_work_order(to_node='source/rendering', ...) instead.",
-    "suggested_action": {
-      "tool": "open_work_order",
-      "to_node": "source/rendering"
-    },
-    "prompt_prefix": null
-  }
-  ```
-  *(Note: For `agy`, `mellos.exe hook --agent agy` translates `deny` to `exit 0` + stdout `{"decision":"deny","reason":"..."}` because `agy` hooks are fail-open. When `MELLOS_TOKEN` is absent on bare terminal runs, `mellos hook` exits allow in <2 ms without contacting `mellosd`.)*
-
 #### `POST /api/v1/agent/tool/:name`
-Invoked by `mellos mcp` (stdio MCP server) and `mellos tool <name>` (isomorphic CLI). Identity (`node_id`, `workspace_id`, `branch`) is derived strictly from `MELLOS_TOKEN`, never trusted from request body.
+Invoked by `mellos mcp` (stdio JSON-RPC 2.0 MCP server, auto-wired ephemerally into `claude` via `--mcp-config` and `codex` via `-c mcp_servers.mellos.*` without mutating user settings or `CODEX_HOME`) and `mellos tool <name>` (isomorphic CLI used by `agy`, `generic`, or fallback invocations). Identity (`node_id`, `workspace_id`, `branch`, `launch_id`) is derived strictly from `MELLOS_TOKEN`, never trusted from request body.
 - **Request**: JSON object matching the input schema of `:name` in Section 5.
 - **Response `200`**:
   ```json
@@ -1066,6 +1043,7 @@ export type ServerEvent =
       unmanaged_dirs: UnmanagedDirDto[];
       dependency_edges: DependencyEdgeDto[];
       topology_error: string | null;
+      disk_config_pending: string | null;
     }
   | {
       type: "PulseChanged";
@@ -1174,7 +1152,7 @@ Every tool below is exposed identically as:
 1. **MCP stdio tool** (`mellos mcp`, JSON-RPC 2.0 `tools/call`), and
 2. **CLI subcommand** (`mellos tool <name> --json '<payload>'` or ergonomic flags).
 
-All 13 calls forward to `POST /api/v1/agent/tool/:name` with `Authorization: Bearer <MELLOS_TOKEN>`. The daemon injects the authenticated caller `node_id`; callers can NEVER forge `BOSS` or another node's identity.
+All 13 calls forward to `POST /api/v1/agent/tool/:name` with `Authorization: Bearer <MELLOS_TOKEN>`. The daemon derives caller identity (`workspace_id`, `branch`, `node_id`, `launch_id`) strictly from `MELLOS_TOKEN` and never trusts caller identity fields from the request body.
 
 | # | Tool Name | Caller Restriction | Input Schema (JSON) | Output Schema (JSON) |
 | :- | :--- | :--- | :--- | :--- |
@@ -1187,7 +1165,7 @@ All 13 calls forward to `POST /api/v1/agent/tool/:name` with `Authorization: Bea
 | 7 | `open_work_order` | `Manager` (to child) or `Leaf`/`Manager` (to peer) | `{ to_node: NodeId, title: string, intent: string, acceptance_criteria: string[] (min 1), group_id?: OrderGroupId }` | `{ order_id: WorkOrderId, group_id: OrderGroupId \| null, cc_nodes: NodeId[] }` |
 | 8 | `respond_work_order` | Recipient of order | `{ order_id: WorkOrderId, action: "accept"\|"counter"\|"reject", reason: string, violated_rule?: string, alternative?: string, tradeoff?: string }` *(Flat fields for ergonomic LLM tool calling; when `action == "reject"`, `violated_rule`, `alternative`, and `tradeoff` are ALL strictly required non-empty strings and are parsed at the daemon boundary directly into `RejectionPayloadDto`, returning `422 REJECTION_INCOMPLETE` if any is empty.)* | `{ order_id: WorkOrderId, state: OrderState, round: number, auto_escalated: boolean }` |
 | 9 | `list_inbox` | Any active node | `{ filter?: "all"\|"orders"\|"boss_events"\|"conflict_rulings" }` | `{ orders: WorkOrderDto[], boss_events: Array<{ id: string, message: string, trigger: BossTrigger, created_at: IsoTimestamp }>, conflict_rulings: Array<{ thought_id: ThoughtId, ruling: string, work_order_id: WorkOrderId \| null, created_at: IsoTimestamp }> }` |
-| 10 | `complete_work_order` | Assigned executor | `{ order_id: WorkOrderId, summary: string, verification_notes: string }` | `{ order_id: WorkOrderId, state: "completed"\|"gate_blocked", scope_gate_passed: boolean, violations: string[], sandbox_violations: string[], commit_hash: string \| null }` |
+| 10 | `complete_work_order` | Assigned executor | `{ order_id: WorkOrderId, summary: string, verification_notes: string }` | `{ order_id: WorkOrderId, state: "completed"\|"gate_blocked", scope_gate_passed: boolean, violations: string[], sandbox_violations: string[], concurrent_sibling_paths?: string[], commit_hash: string \| null }` |
 | 11 | `request_waiver` | Any active node | `{ rule: string, reason: string, expires_at: IsoTimestamp, scope_files: string[] (min 1) }` | `{ waiver_id: WaiverId, status: "pending_boss" }` *(AI can NEVER self-approve waivers.)* |
 | 12 | `get_tree_topology` | Any active node | `{ scope: "self"\|"subtree"\|"full" }` | `{ root_node_id: NodeId, branch: string, nodes: TreeNodeDto[], active_alerts: Array<{ thought_id: ThoughtId, node_id: NodeId, level: ThoughtLevel, summary: string }> }` |
 | 13 | `run_build_test` | Any active node | `{ kind: "build"\|"test"\|"build_and_test", wait?: boolean (default true) }` | `{ run_id: BuildRunId, coalesced: boolean, status: "passed"\|"failed"\|"running", exit_code: number \| null, self_errors: AttributedDiagnosticDto[], cross_node_errors: AttributedDiagnosticDto[] }` |
