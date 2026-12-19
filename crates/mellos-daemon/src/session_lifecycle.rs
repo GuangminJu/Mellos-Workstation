@@ -19,7 +19,7 @@ use mellos_core::data::thought::{NodeGateState, NodeRuntimeState};
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::rules::charter_compiler::{CharterInput, compile_charter_brief};
-use mellos_core::rules::path_ownership::resolve_dir_owner;
+use mellos_core::rules::path_ownership::{compute_worktree_sparse_dirs, resolve_dir_owner};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
 use mellos_store::sessions::SessionRepository;
@@ -153,6 +153,14 @@ pub struct SwitchAgentResponse {
     pub pty_id: String,
     pub session_id: Option<String>,
     pub handoff_injected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfirmTerminalReadyResponse {
+    pub node_id: NodeId,
+    pub confirmed: bool,
+    pub awaiting_boss_key: bool,
+    pub queued_terminal_messages: usize,
 }
 
 impl Orchestrator {
@@ -645,11 +653,17 @@ impl Orchestrator {
         })?;
 
         let pty_id = session.id().clone();
+        let cb_orch = Arc::clone(self);
+        let cb_ws = workspace_id.clone();
+        let cb_node = node_id.clone();
         self.terminal_mailboxes.open(
             Arc::clone(&session),
             prep.awaits_boss_key,
             prep.initially_paused,
             std::mem::take(&mut prep.first_messages),
+            move |_| {
+                cb_orch.publish_node_runtime_changed(&cb_ws, &cb_node);
+            },
         );
         let runtime_event = self.record_spawned_node_state(workspace_id, node_id, &mut prep, &pty_id, now)?;
         let _ = self.events.publish(workspace_id.clone(), runtime_event);
@@ -703,10 +717,9 @@ impl Orchestrator {
         now: TimestampMs,
     ) -> Result<ServerEvent, ApiError> {
         self.with_workspace_mut(workspace_id, |ws| {
-            let branch_str = ws.branch.as_str().to_owned();
             ws.last_launched_branch_by_node
                 .insert(node_id.clone(), prep.branch.clone());
-            let evt = {
+            {
                 let live = ws
                     .nodes_runtime
                     .entry(node_id.clone())
@@ -726,24 +739,49 @@ impl Orchestrator {
                 live.last_seen_commit.clone_from(&prep.head_commit);
                 live.last_active_at = now;
                 live.crash_recovery_pending = false;
-                ServerEvent::NodeRuntimeChanged {
-                    node_id: node_id.clone(),
-                    branch: branch_str,
-                    runtime_state: live.runtime_state,
-                    gate_state: crate::orchestrator::effective_gate_state(
-                        ws.emergency_brake_active,
-                        ws.emergency_brake_reason.as_ref(),
-                        &live.gate_state,
-                    ),
-                    agent: live.active_agent.clone(),
-                    active_pty_id: Some(pty_id.as_str().to_owned()),
-                    session_id: Some(prep.launch_id.as_str().to_owned()),
-                    failover_recommended: false,
-                    error_reason: None,
-                }
-            };
+            }
+            let evt = self
+                .node_runtime_changed_event(ws, node_id, false, None)
+                .expect("spawned live state exists");
             self.persist_node_session(ws, node_id, now)?;
             Ok(evt)
+        })
+    }
+
+    /// Explicitly confirms that a fresh terminal has passed any CLI startup/trust screen so
+    /// queued envelopes can be delivered immediately without sending a stray keystroke.
+    pub fn confirm_terminal_ready(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+    ) -> Result<ConfirmTerminalReadyResponse, ApiError> {
+        let pty_id = self.with_workspace(workspace_id, |ws| {
+            if ws.config.topology.get(node_id).is_none() {
+                return Err(ApiError::not_found(
+                    ApiErrorCode::NodeNotFound,
+                    format!("node '{node_id}' not found"),
+                ));
+            }
+            Ok(ws
+                .nodes_runtime
+                .get(node_id)
+                .and_then(|l| l.active_pty_id.clone()))
+        })?;
+        let Some(pty_id) = pty_id else {
+            return Ok(ConfirmTerminalReadyResponse {
+                node_id: node_id.clone(),
+                confirmed: false,
+                awaiting_boss_key: false,
+                queued_terminal_messages: 0,
+            });
+        };
+        let status = self.terminal_mailboxes.confirm_ready(&pty_id).unwrap_or_default();
+        self.publish_node_runtime_changed(workspace_id, node_id);
+        Ok(ConfirmTerminalReadyResponse {
+            node_id: node_id.clone(),
+            confirmed: true,
+            awaiting_boss_key: status.awaiting_boss_key,
+            queued_terminal_messages: status.queued_messages,
         })
     }
 
@@ -853,6 +891,7 @@ impl Orchestrator {
             node_id,
             &snap.node_dir,
             snap.eff_git,
+            snap.sparse_dirs.as_deref(),
         )?;
         let adapter = resolve_adapter(&snap.agent, &self.custom_agents).map_err(|err| {
             ApiError::unprocessable(
@@ -996,6 +1035,12 @@ impl Orchestrator {
             let initially_paused = ws.emergency_brake_active
                 || live.is_some_and(|l| !matches!(l.gate_state, NodeGateState::Open));
 
+            let sparse_dirs = if ws.config.project.git.sparse_worktree() {
+                compute_worktree_sparse_dirs(&ws.config.topology, node_id)
+            } else {
+                None
+            };
+
             Ok(LaunchContextSnapshot {
                 repo_root: ws.repo_root.clone(),
                 tree: ws.config.topology.clone(),
@@ -1003,6 +1048,7 @@ impl Orchestrator {
                 last_launched_branch,
                 agent,
                 eff_git: effective_git_mode(node, &ws.config.project),
+                sparse_dirs,
                 node_dir: node.dir().clone(),
                 has_prior_launch: live.is_some_and(|l| l.session_id.is_some()),
                 sandbox: node.agent_sandbox(),
@@ -1076,6 +1122,7 @@ struct LaunchContextSnapshot {
     last_launched_branch: Option<NonEmptyText>,
     agent: AgentKind,
     eff_git: GitMode,
+    sparse_dirs: Option<Vec<RelDirPath>>,
     node_dir: RelDirPath,
     has_prior_launch: bool,
     sandbox: bool,
@@ -1164,6 +1211,7 @@ fn build_failover_plan(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_working_dir(
     repo_root: &RepoRoot,
     worktrees_dir: &Path,
@@ -1172,16 +1220,31 @@ fn resolve_working_dir(
     node_id: &NodeId,
     node_dir: &RelDirPath,
     eff_git: GitMode,
+    sparse_dirs: Option<&[RelDirPath]>,
 ) -> Result<std::path::PathBuf, ApiError> {
     match eff_git {
         GitMode::PerNodeWorktree => {
-            let wt_root = ensure_node_worktree(repo_root, worktrees_dir, workspace_id, branch, node_id)
-                .map_err(|err| ApiError::internal(format!("git worktree setup failed: {err}")))?;
-            Ok(if node_dir.is_root() {
+            let wt_root = ensure_node_worktree(
+                repo_root,
+                worktrees_dir,
+                workspace_id,
+                branch,
+                node_id,
+                sparse_dirs,
+            )
+            .map_err(|err| ApiError::internal(format!("git worktree setup failed: {err}")))?;
+            let dir = if node_dir.is_root() {
                 wt_root
             } else {
                 wt_root.join(node_dir.as_str())
-            })
+            };
+            std::fs::create_dir_all(&dir).map_err(|err| {
+                ApiError::internal(format!(
+                    "failed ensuring node working directory '{}': {err}",
+                    dir.display()
+                ))
+            })?;
+            Ok(dir)
         }
         GitMode::SingleWorktree | GitMode::Inherit => Ok(node_abs_dir(repo_root, node_dir)),
     }
@@ -1322,8 +1385,7 @@ fn spawn_pty_exit_monitor(
         let now = now_timestamp_ms();
         let event_opt = orchestrator
             .with_workspace_mut(&workspace_id, |ws| {
-                let branch_str = ws.branch.as_str().to_owned();
-                let evt = {
+                {
                     let Some(live) = ws.nodes_runtime.get_mut(&node_id) else {
                         return Ok(None);
                     };
@@ -1336,24 +1398,15 @@ fn spawn_pty_exit_monitor(
                     } else {
                         NodeRuntimeState::Dormant
                     };
-                    ServerEvent::NodeRuntimeChanged {
-                        node_id: node_id.clone(),
-                        branch: branch_str,
-                        runtime_state: live.runtime_state,
-                        gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                        agent: live.active_agent.clone(),
-                        active_pty_id: None,
-                        session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                        failover_recommended: crashed,
-                        error_reason: if crashed { reason } else { None },
-                    }
-                };
+                }
+                let evt = orchestrator.node_runtime_changed_event(
+                    ws,
+                    &node_id,
+                    crashed,
+                    if crashed { reason } else { None },
+                );
                 let _ = orchestrator.persist_node_session(ws, &node_id, now);
-                Ok(Some(evt))
+                Ok(evt)
             })
             .ok()
             .flatten();

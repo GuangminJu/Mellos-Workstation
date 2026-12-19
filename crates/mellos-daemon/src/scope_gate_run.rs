@@ -136,53 +136,76 @@ fn exclude_untouched_baseline_paths(
     })
 }
 
-fn build_scope_gate_report(
-    filtered: FilteredPendingPaths,
-    outcome: ScopeGateOutcome,
+/// Evaluates an arbitrary list of normalized changed paths (working-tree or commit range)
+/// against the Scope Gate, `.mellos/` protection, and C++ sandbox include audit.
+pub(crate) fn evaluate_paths_against_scope_gate(
+    root_path: &Path,
+    tree: &TreeTopology,
+    node_id: &NodeId,
+    paths: &[String],
+    gate_state: &NodeGateState,
+    waivers: &[Waiver],
+    now: TimestampMs,
 ) -> Result<ScopeGateReport, ApiError> {
+    let changed: Vec<ChangedPath> = paths.iter().map(|p| ChangedPath::classify(p)).collect();
+    let existing_cpp: Vec<RelFilePath> = changed
+        .iter()
+        .filter_map(|c| match c {
+            ChangedPath::File(f) if is_cpp_source_file(f) && root_path.join(f.as_str()).is_file() => {
+                Some(f.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let audit = audit_cpp_includes(root_path, tree, &existing_cpp, &[])
+        .map_err(|err| ApiError::internal(format!("include audit failed: {err}")))?;
+    let refs: Vec<FileReference> = audit
+        .sandbox_violations
+        .iter()
+        .map(|sv| FileReference {
+            source_file: sv.source_file.clone(),
+            referenced_path: sv.referenced_path.clone(),
+        })
+        .collect();
+
+    let outcome = evaluate_full_scope_gate(tree, node_id, &changed, &refs, gate_state, waivers, now);
+    Ok(build_scope_gate_report(paths.to_vec(), outcome))
+}
+
+fn build_scope_gate_report(
+    changed_paths: Vec<String>,
+    outcome: ScopeGateOutcome,
+) -> ScopeGateReport {
     let mut report = ScopeGateReport {
-        changed_paths: filtered.gate,
+        changed_paths,
         commit_files: Vec::new(),
         violating_paths: Vec::new(),
         sandbox_violations: Vec::new(),
     };
-    match outcome {
-        ScopeGateOutcome::Passed { .. } => {
-            report.commit_files = filtered
-                .commit
-                .iter()
-                .map(|p| {
-                    RelFilePath::parse(p).map_err(|err| {
-                        ApiError::internal(format!("gate passed a path it cannot commit '{p}': {err}"))
-                    })
-                })
-                .collect::<Result<_, _>>()?;
-        }
-        ScopeGateOutcome::Blocked { violations } => {
-            for violation in violations {
-                match violation {
-                    ScopeViolation::WriteDenied { file, .. } => {
-                        report.violating_paths.push(file.as_str().to_owned());
-                    }
-                    ScopeViolation::ProtectedPathChanged { path, reason } => {
-                        report.violating_paths.push(format!("{path} ({reason})"));
-                    }
-                    ScopeViolation::SandboxReferenceForbidden {
-                        source_file,
-                        referenced_path,
-                        ..
-                    } => {
-                        report.sandbox_violations.push(format!(
-                            "{} -> {}",
-                            source_file.as_str(),
-                            referenced_path.as_str()
-                        ));
-                    }
+    if let ScopeGateOutcome::Blocked { violations } = outcome {
+        for violation in violations {
+            match violation {
+                ScopeViolation::WriteDenied { file, .. } => {
+                    report.violating_paths.push(file.as_str().to_owned());
+                }
+                ScopeViolation::ProtectedPathChanged { path, reason } => {
+                    report.violating_paths.push(format!("{path} ({reason})"));
+                }
+                ScopeViolation::SandboxReferenceForbidden {
+                    source_file,
+                    referenced_path,
+                    ..
+                } => {
+                    report.sandbox_violations.push(format!(
+                        "{} -> {}",
+                        source_file.as_str(),
+                        referenced_path.as_str()
+                    ));
                 }
             }
         }
     }
-    Ok(report)
+    report
 }
 
 impl Orchestrator {
@@ -262,41 +285,29 @@ impl Orchestrator {
             &pending.commit_paths,
         )?;
 
-        let changed: Vec<ChangedPath> = filtered
-            .gate
-            .iter()
-            .map(|p| ChangedPath::classify(p))
-            .collect();
-        let existing_cpp: Vec<RelFilePath> = changed
-            .iter()
-            .filter_map(|c| match c {
-                ChangedPath::File(f) if is_cpp_source_file(f) && root_path.join(f.as_str()).is_file() => {
-                    Some(f.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        let audit = audit_cpp_includes(&root_path, &inputs.tree, &existing_cpp, &[])
-            .map_err(|err| ApiError::internal(format!("include audit failed: {err}")))?;
-        let refs: Vec<FileReference> = audit
-            .sandbox_violations
-            .iter()
-            .map(|sv| FileReference {
-                source_file: sv.source_file.clone(),
-                referenced_path: sv.referenced_path.clone(),
-            })
-            .collect();
-
-        let outcome = evaluate_full_scope_gate(
+        let mut report = evaluate_paths_against_scope_gate(
+            &root_path,
             &inputs.tree,
             node_id,
-            &changed,
-            &refs,
+            &filtered.gate,
             &inputs.gate_state,
             &inputs.waivers,
             now,
-        );
-        build_scope_gate_report(filtered, outcome)
+        )?;
+        if report.passed() {
+            report.commit_files = filtered
+                .commit
+                .iter()
+                .map(|p| {
+                    RelFilePath::parse(p).map_err(|err| {
+                        ApiError::internal(format!(
+                            "gate passed a path it cannot commit '{p}': {err}"
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        Ok(report)
     }
 
     /// Moves the node's base to a commit the gate just created and refreshes its `single_worktree`

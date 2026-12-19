@@ -56,7 +56,19 @@ anti_demo_reviewer_agent = "codex"
     let cfg = parse_project_toml(valid_toml).expect("valid project.toml");
     assert_eq!(cfg.name.as_str(), "AGame");
     assert_eq!(cfg.git.default_mode(), GitMode::SingleWorktree);
+    assert!(cfg.git.sparse_worktree());
     assert!(!cfg.git.auto_push());
+
+    let explicit_full_wt = r#"
+schema_version = 1
+name = "AGame"
+[git]
+default_mode = "per_node_worktree"
+sparse_worktree = false
+"#;
+    let full_cfg = parse_project_toml(explicit_full_wt).expect("explicit sparse_worktree=false");
+    assert_eq!(full_cfg.git.default_mode(), GitMode::PerNodeWorktree);
+    assert!(!full_cfg.git.sparse_worktree());
     assert_eq!(cfg.concurrency.max_active_agents.get(), 4);
     assert_eq!(cfg.concurrency.wake_policy, WakePolicy::LruEvict);
     assert_eq!(cfg.voice.tts_provider, TtsProvider::WinRt);

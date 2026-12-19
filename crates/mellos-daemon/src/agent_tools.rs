@@ -390,21 +390,9 @@ impl Orchestrator {
             })?;
             live.runtime_state = next_runtime;
             live.last_active_at = now;
-            let evt = ServerEvent::NodeRuntimeChanged {
-                node_id: principal.node_id.clone(),
-                branch: ws.branch.as_str().to_owned(),
-                runtime_state: live.runtime_state,
-                gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                agent: live.active_agent.clone(),
-                active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
-                session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                failover_recommended: false,
-                error_reason: None,
-            };
+            let evt = self
+                .node_runtime_changed_event(ws, &principal.node_id, false, None)
+                .expect("caller live state exists");
             self.persist_node_session(ws, &principal.node_id, now)?;
             Ok(evt)
         })?;
@@ -778,6 +766,7 @@ impl Orchestrator {
                     verification_notes: input.verification_notes,
                     create_commit: false,
                     commit_message: None,
+                    merge_to_main: false,
                 },
             )
             .await

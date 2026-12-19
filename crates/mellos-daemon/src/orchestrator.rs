@@ -169,6 +169,7 @@ pub struct Orchestrator {
     pub(crate) events: Arc<EventHub>,
     pub(crate) build_runner: BuildRunner,
     pub(crate) subtree_locks: Mutex<BTreeMap<WorkspaceId, Arc<SubtreeWriteLock>>>,
+    pub(crate) merge_locks: Mutex<BTreeMap<WorkspaceId, Arc<Mutex<()>>>>,
     pub(crate) custom_agents: CustomAgentRegistry,
     pub(crate) daemon_port: u16,
     pub(crate) mellos_bin: PathBuf,
@@ -204,6 +205,7 @@ impl Orchestrator {
             events: init.events,
             build_runner,
             subtree_locks: Mutex::new(BTreeMap::new()),
+            merge_locks: Mutex::new(BTreeMap::new()),
             custom_agents: init.custom_agents,
             daemon_port: init.daemon_port,
             mellos_bin: init.mellos_bin,
@@ -244,6 +246,72 @@ impl Orchestrator {
                 .entry(workspace_id.clone())
                 .or_insert_with(|| Arc::new(SubtreeWriteLock::new())),
         )
+    }
+
+    #[must_use]
+    pub(crate) fn workspace_merge_lock(&self, workspace_id: &WorkspaceId) -> Arc<Mutex<()>> {
+        let mut guard = self
+            .merge_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            guard
+                .entry(workspace_id.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    pub(crate) fn terminal_delivery_status_for(
+        &self,
+        live: Option<&NodeLiveState>,
+    ) -> crate::terminal_delivery::TerminalDeliveryStatus {
+        live.and_then(|l| l.active_pty_id.as_ref())
+            .map(|pty_id| self.terminal_mailboxes.status(pty_id))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn node_runtime_changed_event(
+        &self,
+        ws: &WorkspaceContext,
+        node_id: &NodeId,
+        failover_recommended: bool,
+        error_reason: Option<String>,
+    ) -> Option<ServerEvent> {
+        let live = ws.nodes_runtime.get(node_id)?;
+        let delivery = self.terminal_delivery_status_for(Some(live));
+        Some(ServerEvent::NodeRuntimeChanged {
+            node_id: node_id.clone(),
+            branch: ws.branch.as_str().to_owned(),
+            runtime_state: live.runtime_state,
+            gate_state: effective_gate_state(
+                ws.emergency_brake_active,
+                ws.emergency_brake_reason.as_ref(),
+                &live.gate_state,
+            ),
+            agent: live.active_agent.clone(),
+            active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
+            awaiting_boss_key: delivery.awaiting_boss_key,
+            queued_terminal_messages: delivery.queued_messages,
+            session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
+            failover_recommended,
+            error_reason,
+        })
+    }
+
+    pub(crate) fn publish_node_runtime_changed(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+    ) {
+        let evt = self
+            .with_workspace(workspace_id, |ws| {
+                Ok(self.node_runtime_changed_event(ws, node_id, false, None))
+            })
+            .ok()
+            .flatten();
+        if let Some(evt) = evt {
+            let _ = self.events.publish(workspace_id.clone(), evt);
+        }
     }
 
     /// Re-opens all persisted workspaces from SQLite WAL on daemon startup/reboot.
@@ -818,7 +886,7 @@ impl Orchestrator {
 
         let mut nodes = Vec::with_capacity(ws.config.topology.nodes().count());
         for node in ws.config.topology.nodes() {
-            let dto = Self::build_node_dto(ws, node, &pulses, &unread_counts);
+            let dto = self.build_node_dto(ws, node, &pulses, &unread_counts);
             nodes.push(dto);
         }
 
@@ -837,6 +905,7 @@ impl Orchestrator {
     }
 
     pub(crate) fn build_node_dto(
+        &self,
         ws: &WorkspaceContext,
         node: &ManagedNode,
         pulses: &BTreeMap<NodeId, NodePulse>,
@@ -844,6 +913,7 @@ impl Orchestrator {
     ) -> TreeNodeDto {
         let eff_git = effective_git_mode(node, &ws.config.project);
         let live = ws.nodes_runtime.get(node.id());
+        let delivery = self.terminal_delivery_status_for(live);
         let active_agent = live
             .and_then(|l| l.active_agent.clone())
             .or_else(|| node.agent().cloned());
@@ -880,6 +950,8 @@ impl Orchestrator {
             pulse,
             unread_thoughts: unread_counts.get(node.id()).copied().unwrap_or(0),
             active_pty_id: live.and_then(|l| l.active_pty_id.as_ref().map(|p| p.as_str().to_owned())),
+            awaiting_boss_key: delivery.awaiting_boss_key,
+            queued_terminal_messages: delivery.queued_messages,
             session_id: live.and_then(|l| l.session_id.as_ref().map(|s| s.as_str().to_owned())),
             last_seen_commit: live
                 .and_then(|l| l.last_seen_commit.as_ref().map(|c| c.as_str().to_owned())),

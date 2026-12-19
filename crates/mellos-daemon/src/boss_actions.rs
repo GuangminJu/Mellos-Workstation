@@ -156,6 +156,8 @@ pub struct NodeDiffGateResponse {
     pub scope_gate_passed: bool,
     pub violations: Vec<String>,
     pub sandbox_violations: Vec<String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_ahead_commits: usize,
     pub anti_demo_findings: Vec<AntiDemoFindingDto>,
 }
 
@@ -778,10 +780,30 @@ impl Orchestrator {
     ) -> Result<NodeDiffGateResponse, ApiError> {
         let now = now_timestamp_ms();
         let inputs = self.snapshot_scope_gate_inputs(workspace_id, node_id, now)?;
-        let findings = self.with_workspace(workspace_id, |ws| {
-            Ok(ws.last_anti_demo_findings.get(node_id).cloned().unwrap_or_default())
+        let (findings, main_root, is_per_node_wt) = self.with_workspace(workspace_id, |ws| {
+            let eff_git = ws
+                .config
+                .topology
+                .get(node_id)
+                .map_or(GitMode::SingleWorktree, |n| {
+                    crate::dto::effective_git_mode(n, &ws.config.project)
+                });
+            Ok((
+                ws.last_anti_demo_findings
+                    .get(node_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                ws.repo_root.clone(),
+                eff_git == GitMode::PerNodeWorktree,
+            ))
         })?;
         let report = self.run_scope_gate(workspace_id, node_id, &inputs, now)?;
+        let (worktree_branch, worktree_ahead_commits) = if is_per_node_wt {
+            crate::git_ops::worktree_ahead_status(&main_root, &inputs.git_root)
+                .unwrap_or((None, 0))
+        } else {
+            (None, 0)
+        };
 
         Ok(NodeDiffGateResponse {
             node_id: node_id.clone(),
@@ -789,6 +811,8 @@ impl Orchestrator {
             changed_files: report.changed_paths,
             violations: report.violating_paths,
             sandbox_violations: report.sandbox_violations,
+            worktree_branch,
+            worktree_ahead_commits,
             anti_demo_findings: findings.iter().map(AntiDemoFindingDto::from).collect(),
         })
     }
@@ -925,24 +949,9 @@ impl Orchestrator {
                     if live.active_pty_id.is_some() {
                         live_nodes.push(nid.clone());
                     }
-                    events.push(ServerEvent::NodeRuntimeChanged {
-                        node_id: nid.clone(),
-                        branch: ws.branch.as_str().to_owned(),
-                        runtime_state: live.runtime_state,
-                        gate_state: crate::orchestrator::effective_gate_state(
-                            ws.emergency_brake_active,
-                            ws.emergency_brake_reason.as_ref(),
-                            &live.gate_state,
-                        ),
-                        agent: live.active_agent.clone(),
-                        active_pty_id: live
-                            .active_pty_id
-                            .as_ref()
-                            .map(|p| p.as_str().to_owned()),
-                        session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                        failover_recommended: false,
-                        error_reason: None,
-                    });
+                }
+                if let Some(evt) = self.node_runtime_changed_event(ws, &nid, false, None) {
+                    events.push(evt);
                 }
                 self.persist_node_session(ws, &nid, now)?;
             }

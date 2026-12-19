@@ -24,4 +24,5 @@ pub mod subtree_lock;
 pub mod thought_governance;
 pub mod work_order_governance;
 pub mod workspace_loader;
+pub mod worktree_merge;
 pub mod ws_handlers;

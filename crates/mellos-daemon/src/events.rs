@@ -54,6 +54,8 @@ pub enum ServerEvent {
         gate_state: NodeGateState,
         agent: Option<AgentKind>,
         active_pty_id: Option<String>,
+        awaiting_boss_key: bool,
+        queued_terminal_messages: usize,
         session_id: Option<String>,
         failover_recommended: bool,
         error_reason: Option<String>,

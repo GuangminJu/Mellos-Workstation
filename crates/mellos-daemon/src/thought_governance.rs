@@ -338,21 +338,7 @@ impl Orchestrator {
                 && matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == tid)
             {
                 live.gate_state = NodeGateState::Open;
-                runtime_evt = Some(ServerEvent::NodeRuntimeChanged {
-                    node_id: thought.node_id().clone(),
-                    branch: ws.branch.as_str().to_owned(),
-                    runtime_state: live.runtime_state,
-                    gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                    agent: live.active_agent.clone(),
-                    active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
-                    session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                    failover_recommended: false,
-                    error_reason: None,
-                });
+                runtime_evt = self.node_runtime_changed_event(ws, thought.node_id(), false, None);
                 self.sync_terminal_pause_state(ws, thought.node_id());
                 self.persist_node_session(ws, thought.node_id(), now)?;
             }
@@ -490,21 +476,8 @@ impl Orchestrator {
                 && matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == &tid)
             {
                 live.gate_state = NodeGateState::Open;
-                runtime_evt = Some(ServerEvent::NodeRuntimeChanged {
-                    node_id: updated_thought.node_id().clone(),
-                    branch: ws.branch.as_str().to_owned(),
-                    runtime_state: live.runtime_state,
-                    gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                    agent: live.active_agent.clone(),
-                    active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
-                    session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                    failover_recommended: false,
-                    error_reason: None,
-                });
+                runtime_evt =
+                    self.node_runtime_changed_event(ws, updated_thought.node_id(), false, None);
                 self.sync_terminal_pause_state(ws, updated_thought.node_id());
                 self.persist_node_session(ws, updated_thought.node_id(), now)?;
             }
@@ -812,21 +785,7 @@ impl Orchestrator {
                 && matches!(live.gate_state, NodeGateState::SoftPaused { .. })
             {
                 live.gate_state = NodeGateState::Open;
-                rt_evt = Some(ServerEvent::NodeRuntimeChanged {
-                    node_id: ruled_node.clone(),
-                    branch: ws.branch.as_str().to_owned(),
-                    runtime_state: live.runtime_state,
-                    gate_state: crate::orchestrator::effective_gate_state(
-                    ws.emergency_brake_active,
-                    ws.emergency_brake_reason.as_ref(),
-                    &live.gate_state,
-                ),
-                    agent: live.active_agent.clone(),
-                    active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
-                    session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                    failover_recommended: false,
-                    error_reason: None,
-                });
+                rt_evt = self.node_runtime_changed_event(ws, ruled_node, false, None);
                 self.sync_terminal_pause_state(ws, ruled_node);
                 self.persist_node_session(ws, ruled_node, now)?;
             }
@@ -997,21 +956,8 @@ impl Orchestrator {
                 soft_paused = true;
                 if let Some(live) = ws.nodes_runtime.get_mut(thought.node_id()) {
                     live.gate_state = NodeGateState::SoftPaused { thought_id, reason };
-                    runtime_evt = Some(ServerEvent::NodeRuntimeChanged {
-                        node_id: thought.node_id().clone(),
-                        branch: branch.as_str().to_owned(),
-                        runtime_state: live.runtime_state,
-                        gate_state: crate::orchestrator::effective_gate_state(
-                            ws.emergency_brake_active,
-                            ws.emergency_brake_reason.as_ref(),
-                            &live.gate_state,
-                        ),
-                        agent: live.active_agent.clone(),
-                        active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
-                        session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                        failover_recommended: false,
-                        error_reason: None,
-                    });
+                    runtime_evt =
+                        self.node_runtime_changed_event(ws, thought.node_id(), false, None);
                     self.sync_terminal_pause_state(ws, thought.node_id());
                     self.persist_node_session(ws, thought.node_id(), now)?;
                 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::data::node::{ContractApprover, DirectoryMode, NodeId};
@@ -268,4 +270,38 @@ pub fn evaluate_write_access(
     }
 
     evaluate_formal_actor_write(tree, actor_node, target_owner_node, target, waivers, now)
+}
+
+/// Computes the minimal Git cone sparse-checkout directory list for a `per_node_worktree` node.
+///
+/// Returns `None` when the node is the repository root (requiring a full checkout).
+/// For any non-root node, returns its own directory plus the directories of its declared
+/// `allowed_deps` (when `Leaf`), sorted deterministically. In Git `--cone` mode, root-level build
+/// manifests (`CMakeLists.txt`, `Cargo.toml`, `*.uproject`) and intermediate parent files are
+/// materialized automatically without checking out unrelated subtrees (`Content/`, `ThirdParty/`,
+/// or sibling modules).
+#[must_use]
+pub fn compute_worktree_sparse_dirs(
+    tree: &TreeTopology,
+    node_id: &NodeId,
+) -> Option<Vec<RelDirPath>> {
+    let node = tree.get(node_id)?;
+    if node.dir().is_root() {
+        return None;
+    }
+
+    let mut dirs = BTreeSet::new();
+    dirs.insert(node.dir().clone());
+
+    if let DirectoryMode::Leaf { allowed_deps, .. } = node.mode() {
+        for dep_id in allowed_deps {
+            if let Some(dep_node) = tree.get(dep_id)
+                && !dep_node.dir().is_root()
+            {
+                dirs.insert(dep_node.dir().clone());
+            }
+        }
+    }
+
+    Some(dirs.into_iter().collect())
 }

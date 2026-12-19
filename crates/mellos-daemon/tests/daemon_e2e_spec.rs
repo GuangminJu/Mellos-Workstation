@@ -1457,6 +1457,278 @@ async fn route_a_single_worktree_baseline_sibling_edits_and_boss_wake_flow() {
     fx.shutdown_daemon().await;
 }
 
+async fn setup_sparse_worktree_fixture() -> TestFixture {
+    let fx = boot_fixture().await;
+    // Add a large-repo style asset directory (`Content/`) and switch project to `per_node_worktree`.
+    fs::create_dir_all(fx.repo_dir.join("Content/Maps")).expect("content dir");
+    fs::write(
+        fx.repo_dir.join("Content/Maps/Level01.uasset"),
+        "HEAVY_BINARY_ASSET_PAYLOAD",
+    )
+    .expect("asset file");
+    fs::write(
+        fx.repo_dir.join("Source/Shared/Types.h"),
+        "struct HitResult { int value; };\n",
+    )
+    .expect("shared header");
+    let proj_path = fx.repo_dir.join(".mellos/project.toml");
+    let proj = fs::read_to_string(&proj_path).expect("read project.toml");
+    let updated = proj.replace(
+        "default_mode = \"single_worktree\"",
+        "default_mode = \"per_node_worktree\"\nsparse_worktree = true",
+    );
+    fs::write(&proj_path, updated).expect("write project.toml");
+    run_git(&fx.repo_dir, &["add", "--", "."]);
+    run_git(&fx.repo_dir, &["commit", "-m", "chore: enable sparse per_node_worktree and UE Content"]);
+
+    let reload = fx
+        .client
+        .post(format!("{}/api/v1/workspaces/{}/reload", fx.base_url(), fx.workspace_id))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("reload");
+    assert_eq!(reload.status(), StatusCode::OK);
+    fx
+}
+
+async fn complete_order_with_commit(
+    fx: &TestFixture,
+    source_tok: &str,
+    node_id: &str,
+    title: &str,
+) -> Value {
+    let node_tok = fx.issue_agent_token(node_id);
+    let ord = call_agent_tool(
+        fx,
+        source_tok,
+        "open_work_order",
+        json!({
+            "to_node": node_id,
+            "title": title,
+            "intent": title,
+            "acceptance_criteria": ["Passes Scope Gate"]
+        }),
+    )
+    .await;
+    let oid = ord["result"]["order_id"].as_str().expect("oid").to_owned();
+    let _ = call_agent_tool(
+        fx,
+        &node_tok,
+        "respond_work_order",
+        json!({ "order_id": oid, "action": "accept", "reason": "Accepted" }),
+    )
+    .await;
+    let resp = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/orders/{oid}/complete",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({
+            "summary": title,
+            "verification_notes": "Verified",
+            "create_commit": true,
+            "commit_message": title
+        }))
+        .send()
+        .await
+        .expect("complete order");
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.json().await.expect("complete json")
+}
+
+async fn post_merge_worktree(fx: &TestFixture, encoded_node: &str) -> Value {
+    let resp = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/nodes/{encoded_node}/merge-worktree",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("merge worktree");
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.json().await.expect("merge json")
+}
+
+async fn verify_conflict_abort_and_red_thought(fx: &TestFixture, gc_wt: &Path) {
+    // Advance main and game-core worktree with conflicting edits to Hit.cpp.
+    fs::write(
+        fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"),
+        "int compute_hit(int base) { return base * 100; }\n",
+    )
+    .expect("main edit");
+    run_git(&fx.repo_dir, &["add", "--", "Source/GameCore/Combat/Hit.cpp"]);
+    run_git(&fx.repo_dir, &["commit", "-m", "main: boss hit formula"]);
+
+    fs::write(
+        gc_wt.join("Source/GameCore/Combat/Hit.cpp"),
+        "int compute_hit(int base) { return base * 999; }\n",
+    )
+    .expect("wt conflict edit");
+    run_git(gc_wt, &["add", "--", "Source/GameCore/Combat/Hit.cpp"]);
+    run_git(gc_wt, &["commit", "-m", "gc: conflicting hit formula"]);
+
+    let conflict = post_merge_worktree(fx, "source%2Fgame-core").await;
+    assert_eq!(conflict["status"], "conflict");
+    assert!(conflict["conflict_thought_id"].as_str().is_some());
+    assert!(
+        conflict["conflict_paths"]
+            .as_array()
+            .expect("conflict_paths")
+            .iter()
+            .any(|p| p == "Source/GameCore/Combat/Hit.cpp")
+    );
+    // Main repo must remain completely clean (cherry-pick cleanly aborted) with BOSS's version intact.
+    let main_hit = fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp")).expect("read");
+    assert!(main_hit.contains("base * 100"));
+    assert!(!fx.repo_dir.join(".git/CHERRY_PICK_HEAD").exists());
+}
+
+async fn verify_terminal_ready_handshake(fx: &TestFixture) {
+    let tree: Value = fx
+        .client
+        .get(format!("{}/api/v1/workspaces/{}/tree", fx.base_url(), fx.workspace_id))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .send()
+        .await
+        .expect("tree")
+        .json()
+        .await
+        .expect("tree json");
+    let gc_node = tree["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["id"] == "source/game-core")
+        .expect("gc node");
+    assert_eq!(gc_node["awaiting_boss_key"], true);
+    assert!(gc_node["queued_terminal_messages"].as_u64().unwrap_or(0) >= 1);
+
+    let confirm: Value = fx
+        .client
+        .post(format!(
+            "{}/api/v1/workspaces/{}/nodes/source%2Fgame-core/confirm-terminal-ready",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("confirm ready")
+        .json()
+        .await
+        .expect("confirm json");
+    assert_eq!(confirm["confirmed"], true);
+    assert_eq!(confirm["awaiting_boss_key"], false);
+}
+
+#[tokio::test]
+async fn per_node_sparse_worktree_parallel_merge_back_dirty_block_and_conflict_alert() {
+    let mut fx = setup_sparse_worktree_fixture().await;
+
+    for encoded in ["source%2Fgame-core", "source%2Frendering"] {
+        let resp = fx
+            .client
+            .post(format!(
+                "{}/api/v1/workspaces/{}/nodes/{encoded}/wake",
+                fx.base_url(),
+                fx.workspace_id
+            ))
+            .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("wake");
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    verify_terminal_ready_handshake(&fx).await;
+
+    let ws_id = WorkspaceId::parse(&fx.workspace_id).expect("ws_id");
+    let branch = NonEmptyText::parse("main").expect("branch");
+    let wt_root = fx.data_dir.join("worktrees");
+    let gc_wt = mellos_daemon::git_ops::node_worktree_path(
+        &wt_root,
+        &ws_id,
+        &branch,
+        &NodeId::parse("source/game-core").unwrap(),
+    );
+    let ren_wt = mellos_daemon::git_ops::node_worktree_path(
+        &wt_root,
+        &ws_id,
+        &branch,
+        &NodeId::parse("source/rendering").unwrap(),
+    );
+    assert!(gc_wt.join("Source/GameCore/Combat/Hit.cpp").exists());
+    assert!(gc_wt.join("Source/Shared/Types.h").exists());
+    assert!(gc_wt.join("CMakeLists.txt").exists());
+    assert!(!gc_wt.join("Content/Maps/Level01.uasset").exists());
+    assert!(!gc_wt.join("Source/Rendering/Shader.cpp").exists());
+    assert!(ren_wt.join("Source/Rendering/Shader.cpp").exists());
+    assert!(!ren_wt.join("Content/Maps/Level01.uasset").exists());
+    assert!(!ren_wt.join("Source/GameCore/Combat/Hit.cpp").exists());
+
+    fs::write(
+        gc_wt.join("Source/GameCore/Combat/Hit.cpp"),
+        "int compute_hit(int base) { return base * 5; }\n",
+    )
+    .expect("gc wt edit");
+    fs::write(
+        ren_wt.join("Source/Rendering/Shader.cpp"),
+        "int compile_shader() { return 99; }\n",
+    )
+    .expect("ren wt edit");
+
+    let source_tok = fx.issue_agent_token("source");
+    let gc_comp = complete_order_with_commit(&fx, &source_tok, "source/game-core", "gc: 5x hit").await;
+    let ren_comp = complete_order_with_commit(&fx, &source_tok, "source/rendering", "ren: shader 99").await;
+    assert_eq!(gc_comp["scope_gate_passed"], true);
+    assert_eq!(ren_comp["scope_gate_passed"], true);
+
+    let gc_gate = fetch_diff_gate(&fx, "source%2Fgame-core").await;
+    assert_eq!(gc_gate["worktree_ahead_commits"], 1);
+    assert_eq!(gc_gate["worktree_branch"], "mellos/main/source__game-core");
+
+    let boss_edit = "// BOSS unsaved edit in main\n";
+    fs::write(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"), boss_edit).expect("boss edit");
+    let blocked = post_merge_worktree(&fx, "source%2Fgame-core").await;
+    assert_eq!(blocked["status"], "main_dirty_blocked");
+    assert_eq!(
+        fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp")).expect("still intact"),
+        boss_edit
+    );
+    run_git(&fx.repo_dir, &["checkout", "--", "Source/GameCore/Combat/Hit.cpp"]);
+
+    let gc_merged = post_merge_worktree(&fx, "source%2Fgame-core").await;
+    assert_eq!(gc_merged["status"], "merged");
+    assert_eq!(gc_merged["strategy"], "fast_forward");
+    let ren_merged = post_merge_worktree(&fx, "source%2Frendering").await;
+    assert_eq!(ren_merged["status"], "merged");
+    assert_eq!(ren_merged["strategy"], "cherry_pick");
+    assert!(
+        fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"))
+            .expect("gc landed")
+            .contains("base * 5")
+    );
+    assert!(
+        fs::read_to_string(fx.repo_dir.join("Source/Rendering/Shader.cpp"))
+            .expect("ren landed")
+            .contains("return 99")
+    );
+
+    verify_conflict_abort_and_red_thought(&fx, &gc_wt).await;
+    fx.shutdown_daemon().await;
+}
+
 async fn call_agent_tool(fx: &TestFixture, agent_token: &str, tool: &str, payload: Value) -> Value {
     let resp = fx
         .client

@@ -218,6 +218,16 @@ fn git_nul_paths(repo_root: &RepoRoot, args: &[&str]) -> Result<Vec<String>, Git
         .collect())
 }
 
+/// Computes the deterministic local Git branch name for a `per_node_worktree` node.
+/// Uses `__` instead of `/` inside `node_id` so parent (`source`) and child (`source__game-core`)
+/// never collide as Git ref prefixes.
+#[must_use]
+pub fn node_worktree_branch(branch: &NonEmptyText, node_id: &NodeId) -> String {
+    let safe_node = node_id.as_str().replace('/', "__");
+    let safe_branch = branch.as_str().replace(['/', '\\', ':', ' '], "_");
+    format!("mellos/{safe_branch}/{safe_node}")
+}
+
 /// Computes the deterministic per-node worktree directory path under `worktrees_root`.
 #[must_use]
 pub fn node_worktree_path(
@@ -255,13 +265,53 @@ pub fn resolve_node_git_root(
     })
 }
 
+fn run_git_checked(cwd: &Path, args: &[&str]) -> Result<(), GitOpError> {
+    let output = git_command(cwd)
+        .args(args)
+        .output()
+        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(GitOpError::CommandFailed {
+            message: format!(
+                "git {}: {} {}",
+                args.join(" "),
+                stderr.trim(),
+                stdout.trim()
+            )
+            .trim()
+            .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn local_branch_exists(root_path: &Path, branch_name: &str) -> Result<bool, GitOpError> {
+    let status = git_command(root_path)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch_name}"),
+        ])
+        .status()
+        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    Ok(status.success())
+}
+
 /// Ensures an isolated Git worktree exists on demand for `per_node_worktree` mode.
+///
+/// When `sparse_dirs` is `Some(dirs)`, initializes Git `--cone` sparse-checkout before checking
+/// out files so huge unrelated subtrees (e.g. UE `Content/`, `ThirdParty/`, sibling modules) are
+/// never materialized on disk.
 pub fn ensure_node_worktree(
     repo_root: &RepoRoot,
     worktrees_root: &Path,
     workspace_id: &WorkspaceId,
     branch: &NonEmptyText,
     node_id: &NodeId,
+    sparse_dirs: Option<&[RelDirPath]>,
 ) -> Result<PathBuf, GitOpError> {
     let target = node_worktree_path(worktrees_root, workspace_id, branch, node_id);
 
@@ -274,20 +324,206 @@ pub fn ensure_node_worktree(
     }
 
     let root_path = PathBuf::from(repo_root.as_str());
-    let output = git_command(&root_path)
-        .args(["worktree", "add", "--detach"])
-        .arg(&target)
-        .arg("HEAD")
-        .output()
-        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    let wt_branch = node_worktree_branch(branch, node_id);
+    let target_str = target.display().to_string();
 
-    if !output.status.success() {
-        return Err(GitOpError::CommandFailed {
-            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        });
+    if local_branch_exists(&root_path, &wt_branch)? {
+        run_git_checked(
+            &root_path,
+            &["worktree", "add", "--no-checkout", &target_str, &wt_branch],
+        )?;
+    } else {
+        run_git_checked(
+            &root_path,
+            &[
+                "worktree",
+                "add",
+                "--no-checkout",
+                "-b",
+                &wt_branch,
+                &target_str,
+                "HEAD",
+            ],
+        )?;
     }
 
+    if let Some(dirs) = sparse_dirs {
+        run_git_checked(&target, &["sparse-checkout", "init", "--cone"])?;
+        let mut set_args: Vec<&str> = vec!["sparse-checkout", "set", "--cone", "--", ".mellos"];
+        for dir in dirs {
+            if !dir.is_root() {
+                set_args.push(dir.as_str());
+            }
+        }
+        run_git_checked(&target, &set_args)?;
+    }
+
+    run_git_checked(&target, &["checkout"])?;
     Ok(target)
+}
+
+/// Lists all staged paths in the Git index (`git diff --cached`).
+pub fn staged_paths(repo_root: &RepoRoot) -> Result<Vec<String>, GitOpError> {
+    let mut paths = git_nul_paths(
+        repo_root,
+        &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+    )?;
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Lists commit hashes in chronological order (`--reverse`) reachable from `head` but not `base`.
+pub fn commits_between(
+    repo_root: &RepoRoot,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>, GitOpError> {
+    let range = format!("{base}..{head}");
+    let out = git_stdout(repo_root, &["rev-list", "--reverse", &range])?;
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Lists all unique normalized paths touched across `commits` (`--no-renames`).
+pub fn commit_touched_paths(
+    repo_root: &RepoRoot,
+    commits: &[String],
+) -> Result<Vec<String>, GitOpError> {
+    let mut paths = Vec::new();
+    for commit in commits {
+        paths.extend(git_nul_paths(
+            repo_root,
+            &[
+                "diff-tree",
+                "-r",
+                "-m",
+                "--root",
+                "--no-commit-id",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                commit,
+            ],
+        )?);
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Returns `true` when `ancestor` is an ancestor of (or equal to) `descendant`.
+pub fn is_ancestor(
+    repo_root: &RepoRoot,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, GitOpError> {
+    let status = git_command(&PathBuf::from(repo_root.as_str()))
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .status()
+        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    Ok(status.success())
+}
+
+/// Fast-forwards the current branch in `repo_root` to `target_commit`.
+pub fn fast_forward_to(repo_root: &RepoRoot, target_commit: &str) -> Result<(), GitOpError> {
+    run_git_checked(
+        &PathBuf::from(repo_root.as_str()),
+        &["merge", "--ff-only", target_commit],
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CherryPickOutcome {
+    Applied,
+    Conflict { conflict_paths: Vec<String> },
+}
+
+/// Applies `commits` onto `repo_root`'s current branch via `git cherry-pick`.
+/// On any merge conflict, records unmerged paths and immediately runs `git cherry-pick --abort`
+/// so `repo_root` is never left half-merged.
+pub fn cherry_pick_commits(
+    repo_root: &RepoRoot,
+    commits: &[String],
+) -> Result<CherryPickOutcome, GitOpError> {
+    if commits.is_empty() {
+        return Ok(CherryPickOutcome::Applied);
+    }
+    let root_path = PathBuf::from(repo_root.as_str());
+    let mut cmd = git_command(&root_path);
+    cmd.arg("cherry-pick");
+    for commit in commits {
+        cmd.arg(commit);
+    }
+    let output = cmd
+        .output()
+        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    if output.status.success() {
+        return Ok(CherryPickOutcome::Applied);
+    }
+
+    let conflict_paths = git_nul_paths(
+        repo_root,
+        &["diff", "--name-only", "--diff-filter=U", "-z"],
+    )
+    .unwrap_or_default();
+
+    // Always abort an active cherry-pick so main worktree stays clean.
+    let _ = git_command(&root_path)
+        .args(["cherry-pick", "--abort"])
+        .output();
+
+    if !conflict_paths.is_empty() {
+        return Ok(CherryPickOutcome::Conflict { conflict_paths });
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let combined = format!("{} {}", stderr.trim(), stdout.trim()).trim().to_owned();
+    if combined.to_ascii_lowercase().contains("conflict") {
+        return Ok(CherryPickOutcome::Conflict {
+            conflict_paths: Vec::new(),
+        });
+    }
+    Err(GitOpError::CommandFailed {
+        message: format!("git cherry-pick failed: {combined}"),
+    })
+}
+
+/// Aligns a clean node worktree branch to `new_main_head` after its commits have been cherry-picked
+/// into main. Returns `Ok(false)` without touching disk if the worktree has uncommitted files.
+pub fn sync_clean_worktree_branch(
+    wt_root: &RepoRoot,
+    wt_branch: &str,
+    new_main_head: &str,
+) -> Result<bool, GitOpError> {
+    if !working_tree_dirty_paths(wt_root)?.is_empty() {
+        return Ok(false);
+    }
+    run_git_checked(
+        &PathBuf::from(wt_root.as_str()),
+        &["checkout", "-B", wt_branch, new_main_head],
+    )?;
+    Ok(true)
+}
+
+/// Returns `(worktree_branch_name, commits_ahead_of_main_head)` for an active `per_node_worktree`.
+pub fn worktree_ahead_status(
+    main_root: &RepoRoot,
+    wt_root: &RepoRoot,
+) -> Result<(Option<String>, usize), GitOpError> {
+    let main_head = head_commit_full(main_root)?;
+    let wt_head = head_commit_full(wt_root)?;
+    let ahead = commits_between(wt_root, main_head.as_str(), wt_head.as_str())?.len();
+    let wt_branch = git_stdout(wt_root, &["symbolic-ref", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    Ok((wt_branch, ahead))
 }
 
 /// Stages ONLY explicitly verified `files` (`git add -- <files>`) and creates a local commit.

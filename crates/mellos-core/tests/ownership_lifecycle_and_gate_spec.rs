@@ -15,7 +15,8 @@ use mellos_core::rules::directory_lifecycle::{
     plan_create_dir, plan_delete_dir, plan_merge_node, plan_promote_leaf,
 };
 use mellos_core::rules::path_ownership::{
-    WriteAccessDecision, evaluate_write_access, resolve_dir_owner, resolve_owner,
+    WriteAccessDecision, compute_worktree_sparse_dirs, evaluate_write_access, resolve_dir_owner,
+    resolve_owner,
 };
 use mellos_core::rules::scope_gate::{
     ChangedPath, FileReference, ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate, evaluate_scope_gate,
@@ -644,4 +645,27 @@ fn scope_gate_blocks_out_of_scope_writes_and_formal_to_sandbox_references() {
         }
         other @ ScopeGateOutcome::Passed { .. } => panic!("expected Blocked, got {other:?}"),
     }
+}
+
+#[test]
+fn sparse_worktree_dirs_skip_unrelated_subtrees_and_include_allowed_deps() {
+    let tree = build_agame_tree();
+
+    // Root node requires full checkout (`None`).
+    assert_eq!(
+        compute_worktree_sparse_dirs(&tree, &NodeId::parse("root").unwrap()),
+        None
+    );
+
+    // Leaf node gets its own directory plus declared `allowed_deps`, never sibling modules or ThirdParty.
+    let gc_dirs = compute_worktree_sparse_dirs(&tree, &NodeId::parse("source/game-core").unwrap())
+        .expect("non-root sparse dirs");
+    let gc_names: Vec<&str> = gc_dirs.iter().map(RelDirPath::as_str).collect();
+    assert_eq!(gc_names, vec!["Source/GameCore", "Source/Shared"]);
+
+    // Sandbox node gets only its own sandbox directory.
+    let proto_dirs = compute_worktree_sparse_dirs(&tree, &NodeId::parse("prototypes").unwrap())
+        .expect("sandbox sparse dirs");
+    let proto_names: Vec<&str> = proto_dirs.iter().map(RelDirPath::as_str).collect();
+    assert_eq!(proto_names, vec!["Prototypes"]);
 }

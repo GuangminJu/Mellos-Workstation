@@ -67,6 +67,8 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
         )
         .route("/api/v1/workspaces/{id}/nodes/{node}/charter", get(node_charter_handler))
         .route("/api/v1/workspaces/{id}/nodes/{node}/diff-gate", get(node_diff_gate_handler))
+        .route("/api/v1/workspaces/{id}/nodes/{node}/merge-worktree", post(merge_worktree_handler))
+        .route("/api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready", post(confirm_terminal_ready_handler))
         // §3.4 Thoughts, Pulse & Conflict Rulings
         .route("/api/v1/workspaces/{id}/thoughts", get(list_thoughts_handler))
         .route("/api/v1/workspaces/{id}/thoughts/{tid}/reply", post(reply_thought_handler))
@@ -430,6 +432,30 @@ async fn node_diff_gate_handler(
     let ws_id = parse_ws_id(&id)?;
     let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
     let resp = orch.get_node_diff_gate(&ws_id, &node_id)?;
+    Ok(Json(json!(resp)))
+}
+
+async fn merge_worktree_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    let resp = orch.merge_node_worktree(&ws_id, &node_id)?;
+    Ok(Json(json!(resp)))
+}
+
+async fn confirm_terminal_ready_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    let resp = orch.confirm_terminal_ready(&ws_id, &node_id)?;
     Ok(Json(json!(resp)))
 }
 

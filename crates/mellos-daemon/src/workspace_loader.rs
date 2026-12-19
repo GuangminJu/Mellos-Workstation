@@ -257,6 +257,7 @@ pub fn initialize_minimal_workspace(
          name = {name}\n\n\
          [git]\n\
          default_mode = \"single_worktree\"\n\
+         sparse_worktree = true\n\
          auto_push = false\n\n\
          [governance]\n\
          max_order_rounds = 3\n\
@@ -507,6 +508,7 @@ pub fn write_project_toml(
         "default_mode = {}",
         toml_string(project.git.default_mode().as_str())
     );
+    let _ = writeln!(out, "sparse_worktree = {}", project.git.sparse_worktree());
     let _ = writeln!(out, "auto_push = false");
 
     let _ = writeln!(out, "\n[governance]");

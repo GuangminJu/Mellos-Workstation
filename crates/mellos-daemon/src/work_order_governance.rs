@@ -30,6 +30,7 @@ use crate::git_ops::{
 };
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::Orchestrator;
+use crate::worktree_merge::WorktreeMergeResponse;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OrdersQuery {
@@ -88,6 +89,8 @@ pub struct CompleteOrderRequest {
     #[serde(default)]
     pub create_commit: bool,
     pub commit_message: Option<String>,
+    #[serde(default)]
+    pub merge_to_main: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +99,8 @@ pub struct CompleteOrderResponse {
     pub scope_gate_passed: bool,
     pub commit_hash: Option<String>,
     pub timeline_entry_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_result: Option<WorktreeMergeResponse>,
 }
 
 struct ParsedOrderInput {
@@ -422,18 +427,13 @@ impl Orchestrator {
             ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
         })?;
 
-        let commit_hash = if req.create_commit && !report.commit_files.is_empty() {
-            let msg_text = match req.commit_message.as_deref() {
-                Some(raw) => NonEmptyText::parse(raw)
-                    .map_err(|_| ApiError::invalid_request("commit_message cannot be blank"))?,
-                None => summary.clone(),
-            };
-            let hash = commit_verified_files(&inputs.git_root, &report.commit_files, &msg_text)
-                .map_err(|err| ApiError::internal(format!("git commit failed: {err}")))?;
-            Some(hash)
-        } else {
-            None
-        };
+        let commit_hash = maybe_commit_verified_order_files(
+            &inputs.git_root,
+            &report.commit_files,
+            req.create_commit,
+            req.commit_message.as_deref(),
+            &summary,
+        )?;
 
         let tl_id = self.persist_completed_order_and_timeline(
             workspace_id,
@@ -447,6 +447,11 @@ impl Orchestrator {
         if let Some(hash) = &commit_hash {
             self.advance_scope_gate_base(workspace_id, &executor, hash, now)?;
         }
+        let merge_result = if req.merge_to_main && commit_hash.is_some() {
+            Some(self.merge_node_worktree(workspace_id, &executor)?)
+        } else {
+            None
+        };
         let dto = WorkOrderDto::from_domain(
             &outcome.updated,
             workspace_id,
@@ -465,6 +470,7 @@ impl Orchestrator {
             scope_gate_passed: true,
             commit_hash: commit_hash.map(|h| h.as_str().to_owned()),
             timeline_entry_id: tl_id,
+            merge_result,
         })
     }
 
@@ -515,6 +521,26 @@ impl Orchestrator {
         );
         Ok(tl_id)
     }
+}
+
+fn maybe_commit_verified_order_files(
+    git_root: &mellos_core::data::paths::RepoRoot,
+    commit_files: &[RelFilePath],
+    create_commit: bool,
+    commit_message: Option<&str>,
+    fallback_summary: &NonEmptyText,
+) -> Result<Option<NonEmptyText>, ApiError> {
+    if !create_commit || commit_files.is_empty() {
+        return Ok(None);
+    }
+    let msg_text = match commit_message {
+        Some(raw) => NonEmptyText::parse(raw)
+            .map_err(|_| ApiError::invalid_request("commit_message cannot be blank"))?,
+        None => fallback_summary.clone(),
+    };
+    commit_verified_files(git_root, commit_files, &msg_text)
+        .map(Some)
+        .map_err(|err| ApiError::internal(format!("git commit failed: {err}")))
 }
 
 fn parse_create_order_input(req: CreateOrderRequest) -> Result<ParsedOrderInput, ApiError> {

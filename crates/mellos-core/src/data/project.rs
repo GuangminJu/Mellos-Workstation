@@ -210,14 +210,25 @@ impl LanguageKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct GitConfig {
     default_mode: GitMode,
+    sparse_worktree: bool,
 }
 
 impl GitConfig {
-    /// Creates a valid project-level git config (`default_mode` cannot be `Inherit`; auto-push is always forbidden).
+    /// Creates a valid project-level git config (`default_mode` cannot be `Inherit`;
+    /// `sparse_worktree` defaults to `true`; auto-push is always forbidden).
     #[must_use]
     pub const fn new(default_mode: GitMode) -> Option<Self> {
+        Self::with_sparse_worktree(default_mode, true)
+    }
+
+    /// Creates a project-level git config with explicit sparse-checkout toggle for `per_node_worktree`.
+    #[must_use]
+    pub const fn with_sparse_worktree(default_mode: GitMode, sparse_worktree: bool) -> Option<Self> {
         match default_mode {
-            GitMode::SingleWorktree | GitMode::PerNodeWorktree => Some(Self { default_mode }),
+            GitMode::SingleWorktree | GitMode::PerNodeWorktree => Some(Self {
+                default_mode,
+                sparse_worktree,
+            }),
             GitMode::Inherit => None,
         }
     }
@@ -225,6 +236,14 @@ impl GitConfig {
     #[must_use]
     pub const fn default_mode(self) -> GitMode {
         self.default_mode
+    }
+
+    /// Whether `per_node_worktree` uses Git cone sparse-checkout (materializing only the node's
+    /// subtree, its `allowed_deps`, `.mellos/`, and root build files instead of copying huge
+    /// unrelated directories such as UE `Content/` or `ThirdParty/`).
+    #[must_use]
+    pub const fn sparse_worktree(self) -> bool {
+        self.sparse_worktree
     }
 
     /// Hard architectural invariant: Mellos Workstation never auto-pushes.

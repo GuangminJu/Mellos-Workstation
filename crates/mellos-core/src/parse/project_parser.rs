@@ -83,6 +83,8 @@ struct RawProjectFile {
 struct RawGitSection {
     #[serde(default = "default_git_mode")]
     default_mode: String,
+    #[serde(default = "default_true")]
+    sparse_worktree: bool,
     #[serde(default)]
     auto_push: bool,
 }
@@ -91,6 +93,7 @@ impl Default for RawGitSection {
     fn default() -> Self {
         Self {
             default_mode: default_git_mode(),
+            sparse_worktree: true,
             auto_push: false,
         }
     }
@@ -410,11 +413,10 @@ pub fn parse_project_toml(text: &str) -> Result<ProjectConfig, ProjectParseError
             value: raw.git.default_mode.clone(),
         }
     })?;
-    let git = GitConfig::new(parsed_git_mode).ok_or_else(|| {
-        ProjectParseError::InvalidDefaultGitMode {
+    let git = GitConfig::with_sparse_worktree(parsed_git_mode, raw.git.sparse_worktree)
+        .ok_or_else(|| ProjectParseError::InvalidDefaultGitMode {
             value: raw.git.default_mode.clone(),
-        }
-    })?;
+        })?;
 
     let max_order_rounds = NonZeroU8::new(raw.governance.max_order_rounds)
         .ok_or(ProjectParseError::InvalidMaxOrderRounds)?;

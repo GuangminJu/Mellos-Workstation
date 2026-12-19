@@ -26,27 +26,61 @@ pub(crate) struct QueuedTerminalMessage {
     pub is_boss: bool,
 }
 
+/// Live delivery readiness snapshot for a hosted terminal mailbox.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TerminalDeliveryStatus {
+    pub awaiting_boss_key: bool,
+    pub queued_messages: usize,
+}
+
 enum MailboxCommand {
     Enqueue(QueuedTerminalMessage),
     SetPauseNonBoss(bool),
+    ConfirmReady,
+}
+
+struct MailboxHandle {
+    tx: mpsc::UnboundedSender<MailboxCommand>,
+    status: Arc<Mutex<TerminalDeliveryStatus>>,
+}
+
+impl std::fmt::Debug for MailboxHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailboxHandle")
+            .field(
+                "status",
+                &*self
+                    .status
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// Queues of the live terminals, keyed by PTY.
 #[derive(Debug, Default)]
 pub(crate) struct TerminalMailboxes {
-    senders: Mutex<BTreeMap<PtyId, mpsc::UnboundedSender<MailboxCommand>>>,
+    handles: Mutex<BTreeMap<PtyId, MailboxHandle>>,
 }
 
 impl TerminalMailboxes {
     /// Starts the delivery task of a freshly spawned terminal, with `first` as its opening messages.
+    /// `on_status_change` fires whenever `awaiting_boss_key` or `queued_messages` transitions.
     pub(crate) fn open(
         self: &Arc<Self>,
         session: Arc<PtySession>,
         awaits_boss_key: bool,
         initially_paused: bool,
         first: Vec<QueuedTerminalMessage>,
+        on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
+        let initial_status = TerminalDeliveryStatus {
+            awaiting_boss_key: awaits_boss_key,
+            queued_messages: first.len(),
+        };
+        let status = Arc::new(Mutex::new(initial_status));
         if initially_paused {
             tx.send(MailboxCommand::SetPauseNonBoss(true))
                 .expect("receiver is held below");
@@ -55,21 +89,46 @@ impl TerminalMailboxes {
             tx.send(MailboxCommand::Enqueue(message))
                 .expect("receiver is held below");
         }
-        self.lock().insert(session.id().clone(), tx);
-        tokio::spawn(deliver(Arc::clone(self), session, awaits_boss_key, rx));
+        self.lock().insert(
+            session.id().clone(),
+            MailboxHandle {
+                tx,
+                status: Arc::clone(&status),
+            },
+        );
+        tokio::spawn(deliver(
+            Arc::clone(self),
+            session,
+            awaits_boss_key,
+            status,
+            Arc::new(on_status_change),
+            rx,
+        ));
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
     pub(crate) fn post(&self, pty_id: &PtyId, rendered: String, is_boss: bool) -> bool {
-        self.lock()
-            .get(pty_id)
-            .is_some_and(|tx| {
-                tx.send(MailboxCommand::Enqueue(QueuedTerminalMessage {
-                    rendered,
-                    is_boss,
-                }))
-                .is_ok()
-            })
+        let guard = self.lock();
+        let Some(handle) = guard.get(pty_id) else {
+            return false;
+        };
+        if handle
+            .tx
+            .send(MailboxCommand::Enqueue(QueuedTerminalMessage {
+                rendered,
+                is_boss,
+            }))
+            .is_ok()
+        {
+            let mut st = handle
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.queued_messages += 1;
+            true
+        } else {
+            false
+        }
     }
 
     /// Holds back (when `paused == true`) or releases (`paused == false`) queued non-BOSS
@@ -77,15 +136,43 @@ impl TerminalMailboxes {
     pub(crate) fn pause_non_boss(&self, pty_id: &PtyId, paused: bool) -> bool {
         self.lock()
             .get(pty_id)
-            .is_some_and(|tx| tx.send(MailboxCommand::SetPauseNonBoss(paused)).is_ok())
+            .is_some_and(|handle| handle.tx.send(MailboxCommand::SetPauseNonBoss(paused)).is_ok())
+    }
+
+    /// Explicitly marks a fresh terminal as ready (e.g. BOSS clicked "Ready · Deliver Brief")
+    /// without needing to send a stray keystroke into the CLI.
+    pub(crate) fn confirm_ready(&self, pty_id: &PtyId) -> Option<TerminalDeliveryStatus> {
+        let guard = self.lock();
+        let handle = guard.get(pty_id)?;
+        let _ = handle.tx.send(MailboxCommand::ConfirmReady);
+        let mut st = handle
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.awaiting_boss_key = false;
+        Some(*st)
+    }
+
+    /// Returns the live delivery status for `pty_id` (or defaults when not active).
+    #[must_use]
+    pub(crate) fn status(&self, pty_id: &PtyId) -> TerminalDeliveryStatus {
+        self.lock()
+            .get(pty_id)
+            .map(|handle| {
+                *handle
+                    .status
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            })
+            .unwrap_or_default()
     }
 
     fn close(&self, pty_id: &PtyId) {
         self.lock().remove(pty_id);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<PtyId, mpsc::UnboundedSender<MailboxCommand>>> {
-        self.senders
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<PtyId, MailboxHandle>> {
+        self.handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -106,10 +193,38 @@ fn pop_next_eligible(
     pending.remove(idx).map(|msg| (idx, msg))
 }
 
+fn sync_mailbox_status(
+    status: &Mutex<TerminalDeliveryStatus>,
+    on_change: &(dyn Fn(TerminalDeliveryStatus) + Send + Sync),
+    awaiting_boss_key: bool,
+    queued_messages: usize,
+) {
+    let next = TerminalDeliveryStatus {
+        awaiting_boss_key,
+        queued_messages,
+    };
+    let changed = {
+        let mut guard = status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard == next {
+            false
+        } else {
+            *guard = next;
+            true
+        }
+    };
+    if changed {
+        on_change(next);
+    }
+}
+
 async fn deliver(
     mailboxes: Arc<TerminalMailboxes>,
     session: Arc<PtySession>,
     mut awaits_boss_key: bool,
+    status: Arc<Mutex<TerminalDeliveryStatus>>,
+    on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
 ) {
     let pty_id = session.id().clone();
@@ -132,8 +247,15 @@ async fn deliver(
                 Err(RecvError::Closed) => break,
             },
             cmd = inbox.recv() => match cmd {
-                Some(MailboxCommand::Enqueue(message)) => pending.push_back(message),
+                Some(MailboxCommand::Enqueue(message)) => {
+                    pending.push_back(message);
+                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
+                }
                 Some(MailboxCommand::SetPauseNonBoss(paused)) => paused_non_boss = paused,
+                Some(MailboxCommand::ConfirmReady) => {
+                    awaits_boss_key = false;
+                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
+                }
                 None => break,
             },
             changed = exit.changed() => {
@@ -147,8 +269,9 @@ async fn deliver(
                     state.observe_input(input);
                 }
                 // Mellos types nothing while it waits, so typed input so far is the BOSS's.
-                if session.last_typed_at().is_some() {
+                if awaits_boss_key && session.last_typed_at().is_some() {
                     awaits_boss_key = false;
+                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
                 }
                 if awaits_boss_key || !state.accepts_message(now, QUIET) {
                     continue;
@@ -157,7 +280,10 @@ async fn deliver(
                     continue;
                 };
                 match session.write_input(encode_pasted_message(&message.rendered)) {
-                    Ok(()) => state.observe_input(now),
+                    Ok(()) => {
+                        state.observe_input(now);
+                        sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
+                    }
                     Err(PtySessionError::WriteQueueFull) => {
                         pending.insert(idx.min(pending.len()), message);
                     }
