@@ -3,7 +3,6 @@ use std::fmt::Write;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::data::identity::Envelope;
 use crate::data::node::{DirectoryMode, NodeId};
 use crate::data::text::NonEmptyText;
 use crate::data::tree::TreeTopology;
@@ -25,8 +24,9 @@ pub struct CharterInput {
     pub node_charter: String,
     pub recent_decisions: Vec<String>,
     pub handoff_summary: Option<String>,
-    pub inbox_envelopes: Vec<Envelope>,
     pub external_git_diff_summary: Option<String>,
+    /// How the agent invokes the `mellos` command, e.g. its absolute path in quotes.
+    pub mellos_command: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -216,12 +216,19 @@ fn append_context_sections(md: &mut String, input: &CharterInput) {
         }
     }
 
-    if !input.inbox_envelopes.is_empty() {
-        let _ = writeln!(md, "\n## 10. Pending Inbox Envelopes");
-        for envelope in &input.inbox_envelopes {
-            let _ = writeln!(md, "\n{}", envelope.format_rendered());
-        }
-    }
+    let bin = &input.mellos_command;
+    let _ = writeln!(md, "\n## 10. Talking to Mellos");
+    let _ = writeln!(
+        md,
+        "- Mellos messages arrive in this terminal under a `[MELLOS MESSAGE | FROM: ...]` header, \
+         body quoted with `> `, ending with a `[REPLY: ...]` line saying where to answer. \
+         Input without that header is the BOSS typing at the keyboard."
+    );
+    let _ = writeln!(
+        md,
+        "- Report to Mellos (thoughts, status, work orders, directories, waivers) by running \
+         `{bin} tool <name> --json '<payload>'`; `{bin} tools` prints every tool with its payload schema."
+    );
 }
 
 /// Pure function compiling inherited standards, charters, decisions, handoff, inbox, and cold-start

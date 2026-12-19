@@ -77,6 +77,10 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       });
     },
 
+    async applyDiskGovernance() {
+      setState((prev) => (prev.tree ? { ...prev, tree: { ...prev.tree, disk_config_pending: null } } : prev));
+    },
+
     async toggleEmergencyBrake() {
       setState((prev) => {
         if (!prev.tree) return prev;
@@ -140,6 +144,7 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
           text: `BOSS ruling delivered to ${thought.node_display_name} and CC'd to parent.`,
         },
       }));
+      return true;
     },
 
     async approveWaiverFromConflict(thought, rulingText) {
@@ -153,6 +158,7 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
           text: `Temporary 7-day BOSS waiver granted for ${thought.node_display_name}.`,
         },
       }));
+      return true;
     },
 
     async trackInWatchlist(thought, note) {
@@ -173,6 +179,7 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
           text: `Delivered [WHO: BOSS] directive to ${node.display_name}${screenshots.length > 0 ? ` (+${screenshots.length} screenshot)` : ''}.`,
         },
       }));
+      return true;
     },
 
     async createSubdir(payload) {
@@ -306,6 +313,7 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       }));
     },
 
+    reportError: (text) => setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text } })),
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };
 }

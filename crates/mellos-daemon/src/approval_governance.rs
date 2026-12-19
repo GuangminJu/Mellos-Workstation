@@ -364,7 +364,7 @@ impl Orchestrator {
                 std::fs::remove_dir(&abs)
                     .map_err(|err| ApiError::internal(format!("failed deleting empty dir: {err}")))?;
             }
-            let _ = self.commit_disk_reload_after_mutation(workspace_id);
+            self.reload_workspace(workspace_id)?;
             return Ok(DeleteDirBossResponse {
                 executed_immediately: true,
                 approval: None,
@@ -461,8 +461,6 @@ impl Orchestrator {
             repo.get_delete_approval(&aid)?.expect("updated approval exists")
         };
 
-        let _ = self.commit_disk_reload_after_mutation(workspace_id);
-
         let tl_id = generate_prefixed_id("tl");
         let entry = DecisionTimelineEntry {
             id: TimelineEntryId::parse(&tl_id).expect("valid id"),
@@ -496,6 +494,7 @@ impl Orchestrator {
                 entry: Box::new(TimelineEntryDto::from(&entry)),
             },
         );
+        self.reload_workspace(workspace_id)?;
 
         Ok(DeleteApprovalDecisionResponse {
             approval: DirectoryDeleteApprovalDto::from(&updated),
@@ -577,6 +576,7 @@ impl Orchestrator {
                 entry: Box::new(TimelineEntryDto::from(&entry)),
             },
         );
+        self.reload_workspace(workspace_id)?;
 
         Ok(DeleteApprovalDecisionResponse {
             approval: DirectoryDeleteApprovalDto::from(&updated),

@@ -66,7 +66,6 @@ export interface ScreenshotUploadResponse {
   readonly file_path: string;
   readonly mime_type: string;
   readonly size_bytes: number;
-  readonly multimodal_delivery: 'cli_image_flag' | 'envelope_path_reference';
 }
 
 export interface SessionEndpoints {
@@ -289,19 +288,11 @@ export function createSessionEndpoints(transport: HttpTransport): SessionEndpoin
           if (!mimeType.ok) return mimeType;
           const sizeBytes = readNumber(rec.value, 'size_bytes', 'screenshot');
           if (!sizeBytes.ok) return sizeBytes;
-          const delivery = readEnum(
-            rec.value,
-            'multimodal_delivery',
-            ['cli_image_flag', 'envelope_path_reference'] as const,
-            'screenshot',
-          );
-          if (!delivery.ok) return delivery;
           return ok({
             attachment_id: attachmentId.value,
             file_path: filePath.value,
             mime_type: mimeType.value,
             size_bytes: sizeBytes.value,
-            multimodal_delivery: delivery.value,
           });
         },
       );

@@ -2,6 +2,7 @@ import type { DaemonClient } from '../api/daemonClient';
 import { decodePtyServerControlFrame } from '../api/eventDecoders';
 import type { PtyClientControlFrame, PtyServerControlFrame } from '../domain/events';
 import type { PtyId } from '../domain/identifiers';
+import { ReconnectBackoff } from '../api/reconnectBackoff';
 
 export type PtyStreamStatus = 'connecting' | 'replaying' | 'live' | 'exited' | 'offline';
 
@@ -9,6 +10,7 @@ export interface PtyStreamHandlers {
   readonly onBinaryOutput: (chunk: Uint8Array) => void;
   readonly onControlFrame: (frame: PtyServerControlFrame) => void;
   readonly onStatusChanged: (status: PtyStreamStatus, detail: string | null) => void;
+  readonly onProtocolError: (detail: string) => void;
 }
 
 const RESIZE_MIN_COLS = 20;
@@ -21,7 +23,9 @@ export class DirectPtySocket {
   private readonly ptyId: PtyId;
   private readonly handlers: PtyStreamHandlers;
   private readonly encoder = new TextEncoder();
+  private readonly backoff = new ReconnectBackoff();
   private socket: WebSocket | null = null;
+  private exited = false;
   private disposed = false;
 
   public constructor(client: DaemonClient, ptyId: PtyId, handlers: PtyStreamHandlers) {
@@ -44,7 +48,7 @@ export class DirectPtySocket {
           : ticketResult.error.kind === 'network'
             ? `PTY auth ticket unreachable (${ticketResult.error.message})`
             : `PTY auth ticket decode error (${ticketResult.error.detail.path})`;
-      this.handlers.onStatusChanged('offline', reason);
+      this.scheduleReconnect(reason);
       return;
     }
 
@@ -52,66 +56,76 @@ export class DirectPtySocket {
     query.set('ticket', ticketResult.value.ticket.toQueryValue());
     const url = `${this.client.wsBaseUrl}/ws/pty/${encodeURIComponent(this.ptyId)}?${query.toString()}`;
 
+    let ws: WebSocket;
     try {
-      const ws = new WebSocket(url);
-      ws.binaryType = 'arraybuffer';
-      this.socket = ws;
-
-      ws.onopen = () => {
-        if (this.disposed) return;
-        this.handlers.onStatusChanged('replaying', null);
-      };
-
-      ws.onmessage = (event) => {
-        if (this.disposed) return;
-        if (event.data instanceof ArrayBuffer) {
-          this.handlers.onBinaryOutput(new Uint8Array(event.data));
-          return;
-        }
-        if (typeof event.data === 'string') {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(event.data);
-          } catch {
-            return;
-          }
-          const frame = decodePtyServerControlFrame(parsed);
-          if (!frame.ok) {
-            return;
-          }
-          this.handlers.onControlFrame(frame.value);
-          switch (frame.value.type) {
-            case 'ReplayBegin':
-              this.handlers.onStatusChanged('replaying', null);
-              break;
-            case 'ReplayEnd':
-              this.handlers.onStatusChanged(frame.value.live ? 'live' : 'exited', null);
-              break;
-            case 'PtyExited':
-              this.handlers.onStatusChanged('exited', frame.value.reason);
-              break;
-            case 'PtyError':
-              this.handlers.onStatusChanged('offline', frame.value.message);
-              break;
-            case 'Pong':
-              break;
-          }
-        }
-      };
-
-      ws.onerror = () => {
-        if (this.disposed) return;
-        this.handlers.onStatusChanged('offline', 'Direct PTY WebSocket error');
-      };
-
-      ws.onclose = () => {
-        this.socket = null;
-        if (this.disposed) return;
-        this.handlers.onStatusChanged('offline', 'Direct PTY stream disconnected');
-      };
-    } catch {
-      this.handlers.onStatusChanged('offline', 'Unable to connect to direct PTY stream');
+      ws = new WebSocket(url);
+    } catch (error) {
+      this.scheduleReconnect(
+        `Unable to open direct PTY stream (${error instanceof Error ? error.message : String(error)})`,
+      );
+      return;
     }
+    ws.binaryType = 'arraybuffer';
+    this.socket = ws;
+
+    ws.onopen = () => {
+      if (this.disposed) return;
+      this.backoff.reset();
+      this.handlers.onStatusChanged('replaying', null);
+    };
+
+    ws.onmessage = (event) => {
+      if (this.disposed) return;
+      if (event.data instanceof ArrayBuffer) {
+        this.handlers.onBinaryOutput(new Uint8Array(event.data));
+        return;
+      }
+      if (typeof event.data !== 'string') {
+        this.handlers.onProtocolError('PTY stream sent a non-text, non-binary frame');
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch {
+        this.handlers.onProtocolError('PTY control frame is not valid JSON');
+        return;
+      }
+      const frame = decodePtyServerControlFrame(parsed);
+      if (!frame.ok) {
+        this.handlers.onProtocolError(
+          `Malformed PTY control frame at ${frame.error.path} (expected ${frame.error.expected})`,
+        );
+        return;
+      }
+      this.handlers.onControlFrame(frame.value);
+      switch (frame.value.type) {
+        case 'ReplayBegin':
+          this.handlers.onStatusChanged('replaying', null);
+          break;
+        case 'ReplayEnd':
+          if (!frame.value.live) {
+            this.exited = true;
+          }
+          this.handlers.onStatusChanged(frame.value.live ? 'live' : 'exited', null);
+          break;
+        case 'PtyExited':
+          this.exited = true;
+          this.handlers.onStatusChanged('exited', frame.value.reason);
+          break;
+        case 'PtyError':
+        case 'Pong':
+          break;
+      }
+    };
+
+    ws.onclose = (event) => {
+      if (this.socket === ws) {
+        this.socket = null;
+      }
+      if (this.disposed || this.exited) return;
+      this.scheduleReconnect(`Direct PTY stream closed (code ${event.code})`);
+    };
   }
 
   public sendInput(utf8Text: string): void {
@@ -134,10 +148,18 @@ export class DirectPtySocket {
 
   public dispose(): void {
     this.disposed = true;
+    this.backoff.cancel();
     if (this.socket) {
       this.socket.close(1000, 'terminal_closed');
       this.socket = null;
     }
+  }
+
+  private scheduleReconnect(reason: string): void {
+    this.handlers.onStatusChanged('offline', reason);
+    this.backoff.schedule(() => {
+      void this.connect();
+    });
   }
 
   private sendControl(frame: PtyClientControlFrame): void {

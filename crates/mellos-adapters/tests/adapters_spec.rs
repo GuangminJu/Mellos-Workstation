@@ -2,160 +2,97 @@ use std::fs;
 use std::path::PathBuf;
 
 use mellos_adapters::adapter::{
-    AdapterError, AgentAdapter, HeadlessReviewRequest, HookVerdict, LaunchRequest,
-    LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, evaluate_bare_run_passthrough,
-    render_hook_output, resolve_adapter,
+    AdapterError, AgentAdapter, HeadlessReviewRequest, LaunchRequest, LoopbackDaemonUrl,
+    SecretEnvVar, SessionStartMode, resolve_adapter,
 };
 use mellos_adapters::agy::AgyAdapter;
-use mellos_adapters::capabilities::{HookDecisionFormat, ImageDeliveryMode};
 use mellos_adapters::claude::ClaudeAdapter;
 use mellos_adapters::codex::{CodexAdapter, resolve_windows_codex_command};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
 use mellos_adapters::handoff::{
     FailoverTrigger, HandoffContext, HandoffDocument, HandoffError, plan_failover_hotswap,
 };
-use mellos_adapters::session_launcher::{
-    format_envelope_image_attachments, materialize_runtime_files, runtime_dir_for_session,
-    write_handoff_file,
-};
-use mellos_core::data::node::{AgentKind, BoundaryLevel, GitMode, NodeId};
+use mellos_adapters::session_launcher::write_handoff_file;
+use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
 use tempfile::TempDir;
 
-fn base_request(runtime_dir: PathBuf, work_dir: PathBuf) -> LaunchRequest {
+fn request(start_mode: SessionStartMode, sandbox: bool) -> LaunchRequest {
     LaunchRequest {
         node_id: NodeId::parse("source/game-core").unwrap(),
-        mellos_session_id: NonEmptyText::parse("sess_01").unwrap(),
-        working_dir: work_dir,
-        runtime_dir,
-        mellos_bin: PathBuf::from("C:/Tools/mellos.exe"),
+        launch_id: NonEmptyText::parse("launch_01").unwrap(),
+        working_dir: PathBuf::from("C:/Projects/AGame/Source/GameCore"),
         daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
-        start_mode: SessionStartMode::Fresh,
-        initial_prompt: Some("Check open work orders".to_owned()),
-        system_prompt_appendix: Some("Follow Mellos Coding strictly.".to_owned()),
-        additional_dirs: vec![PathBuf::from("C:/Projects/AGame/Source/Shared")],
-        image_attachments: vec![PathBuf::from("C:/Temp/clip_01.png")],
+        start_mode,
+        additional_dirs: Vec::new(),
         model_override: None,
-        use_native_sandbox: true,
-        bypass_hook_trust: true,
+        sandbox,
     }
 }
 
-#[test]
-fn agy_adapter_uses_verified_flags_and_envelope_screenshot_fallback() {
-    let tmp = TempDir::new().unwrap();
-    let mut req = base_request(tmp.path().join("rt"), tmp.path().join("work"));
-    req.start_mode = SessionStartMode::ResumeById(NonEmptyText::parse("conv_abc").unwrap());
+fn launch_args(adapter: &dyn AgentAdapter, req: &LaunchRequest) -> Result<Vec<String>, AdapterError> {
+    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
+    adapter.build_interactive_launch(req, token).map(|spec| {
+        assert!(spec.ephemeral_files.is_empty(), "an interactive launch writes no agent config");
+        assert_eq!(spec.env.get("MELLOS_LAUNCH_ID").map(String::as_str), Some("launch_01"));
+        spec.args
+    })
+}
 
-    let adapter = AgyAdapter::default();
-    let caps = adapter.capabilities();
-    assert_eq!(caps.hook_format, HookDecisionFormat::AgyExit0Json);
-    assert_eq!(caps.image_delivery_mode(), ImageDeliveryMode::EnvelopePathReference);
-    assert_eq!(
-        caps.effective_boundary_level(GitMode::SingleWorktree),
-        BoundaryLevel::Strict
-    );
-
-    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_secret_0123456789").unwrap();
-    let spec = adapter.build_interactive_launch(&req, token).unwrap();
-
-    assert!(spec.args.contains(&"--no-server".to_owned()));
-    assert!(spec.args.contains(&"--settings".to_owned()));
-    assert!(spec.args.contains(&"--sandbox".to_owned()));
-    assert!(spec.args.contains(&"--add-dir".to_owned()));
-    assert!(spec.args.contains(&"--conversation".to_owned()));
-    assert!(spec.args.contains(&"conv_abc".to_owned()));
-    assert!(spec.args.contains(&"--prompt-interactive".to_owned()));
-    assert!(!spec.args.contains(&"--image".to_owned()));
-    assert_eq!(spec.image_attachments_via_envelope.len(), 1);
-    assert_eq!(spec.env.get("MELLOS_MODULE_ID").map(String::as_str), Some("source/game-core"));
-    assert_eq!(spec.env.get("MELLOS_SESSION_ID").map(String::as_str), Some("sess_01"));
-    assert_eq!(
-        spec.env.get("MELLOS_DAEMON_URL").map(String::as_str),
-        Some("http://127.0.0.1:47890")
-    );
-    assert!(!format!("{spec:?}").contains("tok_secret_0123456789"));
+fn has(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
 }
 
 #[test]
-fn agy_hook_deny_exits_zero_with_fail_open_json_and_bare_run_passes_through() {
-    let passthrough = evaluate_bare_run_passthrough(None).unwrap();
-    assert_eq!(passthrough.exit_code, 0);
-    assert_eq!(passthrough.stdout, "");
-    assert!(evaluate_bare_run_passthrough(Some("tok_live_1234567890")).is_none());
+fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory() {
+    let claude = launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::Fresh, false)).unwrap();
+    assert_eq!(claude[..2], ["--permission-mode", "bypassPermissions"]);
+    assert!(!has(&claude, "--continue"));
+    let claude = launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    assert!(has(&claude, "--continue"));
 
-    let deny = HookVerdict::Deny {
-        reason: NonEmptyText::parse("Outside GameCore subtree").unwrap(),
-        suggested_tool: Some(NonEmptyText::parse("open_work_order").unwrap()),
-        suggested_to_node: Some(NodeId::parse("source/rendering").unwrap()),
-    };
+    let agy = launch_args(&AgyAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    assert!(has(&agy, "--dangerously-skip-permissions"));
+    assert!(has(&agy, "--continue"));
+    assert!(!has(&agy, "--sandbox"));
 
-    let agy_out = render_hook_output(HookDecisionFormat::AgyExit0Json, &deny);
-    assert_eq!(agy_out.exit_code, 0);
-    let parsed: serde_json::Value = serde_json::from_str(&agy_out.stdout).unwrap();
-    assert_eq!(parsed["decision"], "deny");
-    assert_eq!(parsed["reason"], "Outside GameCore subtree");
-    assert_eq!(parsed["suggested_action"]["tool"], "open_work_order");
-    assert_eq!(parsed["suggested_action"]["to_node"], "source/rendering");
-
-    let strict_out = render_hook_output(HookDecisionFormat::Exit2OrJson, &deny);
-    assert_eq!(strict_out.exit_code, 2);
+    let codex = launch_args(&CodexAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    assert_eq!(codex[..2], ["resume", "--last"]);
+    assert!(has(&codex, "--dangerously-bypass-approvals-and-sandbox"));
 }
 
 #[test]
-fn codex_adapter_uses_native_image_flag_isolated_codex_home_and_ps1_shim_resolution() {
-    let tmp = TempDir::new().unwrap();
-    let user_codex = tmp.path().join("user_codex");
-    fs::create_dir_all(&user_codex).unwrap();
-    fs::write(user_codex.join("auth.json"), r#"{"token":"ok"}"#).unwrap();
+fn the_sandbox_is_the_agents_own_and_refused_where_it_has_none() {
+    let agy = launch_args(&AgyAdapter::default(), &request(SessionStartMode::Fresh, true)).unwrap();
+    assert!(has(&agy, "--sandbox") && has(&agy, "--dangerously-skip-permissions"));
 
-    // Test .ps1 fallback to powershell.exe when no sibling .cmd exists
+    let codex = launch_args(&CodexAdapter::default(), &request(SessionStartMode::Fresh, true)).unwrap();
+    assert!(!has(&codex, "--dangerously-bypass-approvals-and-sandbox"));
+    let policy = codex.iter().position(|a| a == "-a").unwrap();
+    assert_eq!(codex[policy + 1], "never");
+    let mode = codex.iter().position(|a| a == "-s").unwrap();
+    assert_eq!(codex[mode + 1], "workspace-write");
+
+    assert!(matches!(
+        launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::Fresh, true)),
+        Err(AdapterError::SandboxUnsupported { .. })
+    ));
+}
+
+#[test]
+fn codex_ps1_shim_resolves_to_its_cmd_sibling_or_powershell() {
+    let tmp = TempDir::new().unwrap();
     let ps1_only = tmp.path().join("codex.ps1");
     fs::write(&ps1_only, "# shim").unwrap();
     let (prog, prefix) = resolve_windows_codex_command(&ps1_only);
     assert_eq!(prog, PathBuf::from("powershell.exe"));
-    assert!(prefix.contains(&"-NoProfile".to_owned()));
     assert!(prefix.contains(&"-File".to_owned()));
 
-    // Test sibling .cmd preferred when present
     let cmd_sibling = tmp.path().join("codex.cmd");
     fs::write(&cmd_sibling, "@echo off").unwrap();
     let (prog2, prefix2) = resolve_windows_codex_command(&ps1_only);
     assert_eq!(prog2, cmd_sibling);
     assert_eq!(prefix2, Vec::<String>::new());
-
-    let runtime_dir = runtime_dir_for_session(tmp.path(), &NonEmptyText::parse("sess_01").unwrap()).unwrap();
-    let mut req = base_request(runtime_dir.clone(), tmp.path().join("work"));
-    req.start_mode = SessionStartMode::ResumeById(NonEmptyText::parse("uuid-1234").unwrap());
-
-    let adapter = CodexAdapter::new(ps1_only, Some(user_codex));
-    assert_eq!(
-        adapter.capabilities().image_delivery_mode(),
-        ImageDeliveryMode::CliImageFlag
-    );
-
-    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_codex_9876543210").unwrap();
-    let spec = adapter.build_interactive_launch(&req, token).unwrap();
-
-    assert_eq!(spec.args[0], "resume");
-    assert!(spec.args.contains(&"--no-daemon".to_owned()));
-    assert!(spec.args.contains(&"-C".to_owned()));
-    assert!(spec.args.contains(&"-i".to_owned()));
-    assert!(spec.args.contains(&"C:/Temp/clip_01.png".to_owned()));
-    // `--` MUST separate variadic `-i <FILE>...` from positional `uuid-1234` and prompt
-    let sep_pos = spec.args.iter().position(|a| a == "--").unwrap();
-    let img_pos = spec.args.iter().position(|a| a == "-i").unwrap();
-    let id_pos = spec.args.iter().position(|a| a == "uuid-1234").unwrap();
-    assert!(img_pos < sep_pos && sep_pos < id_pos);
-    assert_eq!(spec.image_attachments_via_envelope, Vec::<PathBuf>::new());
-    assert!(spec.env.contains_key("CODEX_HOME"));
-
-    let materialized = materialize_runtime_files(&runtime_dir, &spec).unwrap();
-    assert_eq!(materialized.written_files.len(), 2);
-    assert!(materialized.copied_auth_seed.is_some());
-    assert!(runtime_dir.join("codex_home").join("auth.json").is_file());
-    assert!(runtime_dir.join("codex_home").join("hooks.json").is_file());
-    assert!(runtime_dir.join("codex_home").join("config.toml").is_file());
 }
 
 #[test]
@@ -171,114 +108,47 @@ fn codex_and_claude_headless_review_specs_are_strictly_read_only() {
 
     let codex_spec = CodexAdapter::default().build_headless_review(&review_req).unwrap();
     assert_eq!(codex_spec.args[0], "exec");
-    assert!(codex_spec.args.contains(&"-s".to_owned()));
-    assert!(codex_spec.args.contains(&"read-only".to_owned()));
-    assert!(codex_spec.args.contains(&"--json".to_owned()));
-    assert!(codex_spec.args.contains(&"--ephemeral".to_owned()));
+    assert!(has(&codex_spec.args, "read-only"));
+    assert!(has(&codex_spec.args, "--ephemeral"));
 
     let claude_spec = ClaudeAdapter::default().build_headless_review(&review_req).unwrap();
-    assert!(claude_spec.args.contains(&"--print".to_owned()));
-    assert!(claude_spec.args.contains(&"--no-session-persistence".to_owned()));
-    assert!(claude_spec.args.contains(&"--tools".to_owned()));
-    assert!(claude_spec.args.contains(&"Read,Grep,Glob".to_owned()));
+    assert!(has(&claude_spec.args, "--no-session-persistence"));
+    assert!(has(&claude_spec.args, "Read,Grep,Glob"));
 }
 
 #[test]
-fn claude_adapter_injects_ephemeral_settings_mcp_and_append_system_prompt() {
-    let tmp = TempDir::new().unwrap();
-    let mut req = base_request(tmp.path().join("rt"), tmp.path().join("work"));
-    req.start_mode = SessionStartMode::ResumeLast;
-
-    let adapter = ClaudeAdapter::new(PathBuf::from("claude"), true);
-    assert_eq!(
-        adapter.capabilities().effective_boundary_level(GitMode::SingleWorktree),
-        BoundaryLevel::Guarded
-    );
-    assert_eq!(
-        adapter.capabilities().effective_boundary_level(GitMode::PerNodeWorktree),
-        BoundaryLevel::Strict
-    );
-
-    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_claude_1234567890").unwrap();
-    let spec = adapter.build_interactive_launch(&req, token).unwrap();
-
-    assert!(spec.args.contains(&"--settings".to_owned()));
-    assert!(spec.args.contains(&"--mcp-config".to_owned()));
-    assert!(spec.args.contains(&"--append-system-prompt".to_owned()));
-    assert!(spec.args.contains(&"--system-prompt-snapshot".to_owned()));
-    assert!(spec.args.contains(&"off".to_owned()));
-    assert!(spec.args.contains(&"--continue".to_owned()));
-    assert_eq!(spec.image_attachments_via_envelope.len(), 1);
-    let formatted = format_envelope_image_attachments(&spec.image_attachments_via_envelope);
-    assert!(formatted.contains("[IMAGE_ATTACHMENT: C:/Temp/clip_01.png]"));
-
-    // Fresh session with `--add-dir` + initial_prompt MUST emit `--` before prompt so variadic `--add-dir` cannot gobble it
-    let fresh_req = base_request(tmp.path().join("rt2"), tmp.path().join("work2"));
-    let fresh_tok = SecretEnvVar::new("MELLOS_TOKEN", "tok_claude_fresh_123456").unwrap();
-    let fresh_spec = adapter.build_interactive_launch(&fresh_req, fresh_tok).unwrap();
-    let add_dir_pos = fresh_spec.args.iter().position(|a| a == "--add-dir").unwrap();
-    let sep_pos = fresh_spec.args.iter().position(|a| a == "--").unwrap();
-    let prompt_pos = fresh_spec
-        .args
-        .iter()
-        .position(|a| a == "Check open work orders")
-        .unwrap();
-    assert!(add_dir_pos < sep_pos && sep_pos < prompt_pos);
-}
-
-#[test]
-fn generic_agents_toml_boundary_parser_validates_strictly_and_rejects_bad_configs() {
+fn custom_agents_declare_continue_and_sandbox_arguments_or_refuse_them() {
     let valid_toml = r#"
 schema_version = 1
 
 [agents.aider]
 program = "aider"
-start_args = ["--dir", "{dir}", "{prompt}"]
-resume_args = ["--dir", "{dir}", "--restore", "{session_id}"]
-supports_hooks = false
-supports_mcp = false
+start_args = ["--yes-always", "--dir", "{dir}"]
+continue_args = ["--yes-always", "--dir", "{dir}", "--restore-chat-history"]
 env = { AIDER_DARK_MODE = "true" }
 "#;
-
     let registry = CustomAgentRegistry::parse_toml(valid_toml).unwrap();
-    assert_eq!(registry.len(), 1);
-    let kind = AgentKind::parse("aider").unwrap();
-    let adapter = resolve_adapter(&kind, &registry).unwrap();
-    assert_eq!(
-        adapter.capabilities().effective_boundary_level(GitMode::SingleWorktree),
-        BoundaryLevel::Audited
-    );
+    let adapter = resolve_adapter(&AgentKind::parse("aider").unwrap(), &registry).unwrap();
 
-    let tmp = TempDir::new().unwrap();
-    let req = base_request(tmp.path().join("rt"), tmp.path().join("work"));
-    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_generic_12345678").unwrap();
-    let spec = adapter.build_interactive_launch(&req, token).unwrap();
-    assert_eq!(spec.program, PathBuf::from("aider"));
-    assert_eq!(spec.env.get("AIDER_DARK_MODE").map(String::as_str), Some("true"));
-    assert!(spec.env.contains_key("MELLOS_CLI_BIN"));
+    let fresh = launch_args(adapter.as_ref(), &request(SessionStartMode::Fresh, false)).unwrap();
+    assert_eq!(fresh[2], "C:/Projects/AGame/Source/GameCore");
+    let resumed = launch_args(adapter.as_ref(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    assert!(has(&resumed, "--restore-chat-history"));
+    assert!(matches!(
+        launch_args(adapter.as_ref(), &request(SessionStartMode::Fresh, true)),
+        Err(AdapterError::SandboxUnsupported { .. })
+    ));
 
-    // Reject reserved built-in override and MELLOS_* env spoofing
-    let bad_builtin = r#"
-schema_version = 1
-[agents.codex]
-program = "fake"
-"#;
+    let bad_builtin = "schema_version = 1\n[agents.codex]\nprogram = \"fake\"\n";
     assert!(matches!(
         CustomAgentRegistry::parse_toml(bad_builtin),
         Err(AgentsConfigError::InvalidAgentName { .. })
     ));
-
-    let bad_env = r#"
-schema_version = 1
-[agents.mybot]
-program = "mybot"
-env = { MELLOS_TOKEN = "spoofed" }
-"#;
+    let bad_env = "schema_version = 1\n[agents.mybot]\nprogram = \"mybot\"\nenv = { MELLOS_TOKEN = \"spoofed\" }\n";
     assert!(matches!(
         CustomAgentRegistry::parse_toml(bad_env),
         Err(AgentsConfigError::InvalidEnvKey { .. })
     ));
-
     assert!(matches!(
         LoopbackDaemonUrl::parse("http://0.0.0.0:47890"),
         Err(AdapterError::InvalidDaemonUrl { .. })

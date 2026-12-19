@@ -334,7 +334,6 @@ impl Orchestrator {
             let image_paths = resolve_attachment_paths(ws, attachment_ids);
             let mut runtime_evt = None;
             if lift_soft_pause
-                && !ws.emergency_brake_active
                 && let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
                 && matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == tid)
             {
@@ -343,7 +342,11 @@ impl Orchestrator {
                     node_id: thought.node_id().clone(),
                     branch: ws.branch.as_str().to_owned(),
                     runtime_state: live.runtime_state,
-                    gate_state: live.gate_state.clone(),
+                    gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                     agent: live.active_agent.clone(),
                     active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
                     session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
@@ -482,7 +485,6 @@ impl Orchestrator {
         let (branch, tree, runtime_evt) = self.with_workspace_mut(workspace_id, |ws| {
             let mut runtime_evt = None;
             if matches!(next_status, ThoughtStatus::Resolved { .. })
-                && !ws.emergency_brake_active
                 && let Some(live) = ws.nodes_runtime.get_mut(updated_thought.node_id())
                 && matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == &tid)
             {
@@ -491,7 +493,11 @@ impl Orchestrator {
                     node_id: updated_thought.node_id().clone(),
                     branch: ws.branch.as_str().to_owned(),
                     runtime_state: live.runtime_state,
-                    gate_state: live.gate_state.clone(),
+                    gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                     agent: live.active_agent.clone(),
                     active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
                     session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
@@ -800,8 +806,7 @@ impl Orchestrator {
     ) -> Result<Option<ServerEvent>, ApiError> {
         self.with_workspace_mut(workspace_id, |ws| {
             let mut rt_evt = None;
-            if !ws.emergency_brake_active
-                && let Some(live) = ws.nodes_runtime.get_mut(ruled_node)
+            if let Some(live) = ws.nodes_runtime.get_mut(ruled_node)
                 && matches!(live.gate_state, NodeGateState::SoftPaused { .. })
             {
                 live.gate_state = NodeGateState::Open;
@@ -809,7 +814,11 @@ impl Orchestrator {
                     node_id: ruled_node.clone(),
                     branch: ws.branch.as_str().to_owned(),
                     runtime_state: live.runtime_state,
-                    gate_state: live.gate_state.clone(),
+                    gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                     agent: live.active_agent.clone(),
                     active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
                     session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
@@ -983,15 +992,18 @@ impl Orchestrator {
             );
             if let SoftPauseDecision::TriggerSoftPause { thought_id, reason } = decision {
                 soft_paused = true;
-                if !ws.emergency_brake_active
-                    && let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
+                if let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
                 {
                     live.gate_state = NodeGateState::SoftPaused { thought_id, reason };
                     runtime_evt = Some(ServerEvent::NodeRuntimeChanged {
                         node_id: thought.node_id().clone(),
                         branch: branch.as_str().to_owned(),
                         runtime_state: live.runtime_state,
-                        gate_state: live.gate_state.clone(),
+                        gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                         agent: live.active_agent.clone(),
                         active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
                         session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),

@@ -1,6 +1,6 @@
 use std::num::NonZeroU8;
 
-use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity};
+use mellos_core::data::identity::{BossTrigger, SenderIdentity};
 use mellos_core::data::node::NodeId;
 use mellos_core::data::paths::{RelDirPath, RelFilePath};
 use mellos_core::data::project::{AsrProvider, TtsProvider, VoiceAnnouncePolicy, VoiceConfig};
@@ -425,18 +425,8 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
             node_charter: "Own item bags and equipment cleanly.".to_owned(),
             recent_decisions: vec!["D-08: Generic modifier approved by BOSS.".to_owned()],
             handoff_summary: Some(long_handoff),
-            inbox_envelopes: vec![Envelope {
-                sender: SenderIdentity::boss(
-                    BossTrigger::BriefCard,
-                    Some(RelDirPath::parse("Source/GameCore/Inventory").unwrap()),
-                ),
-                recipient: inv_id,
-                body: NonEmptyText::parse("Extract generic modifier.").unwrap(),
-                active_order_id: Some(WorkOrderId::parse("ord_12").unwrap()),
-                image_attachments: vec![NonEmptyText::parse("C:/tmp/att_01.png").unwrap()],
-                created_at: TimestampMs::from_epoch_ms(1_000),
-            }],
             external_git_diff_summary: Some("2 files changed in Source/GameCore/Inventory".to_owned()),
+            mellos_command: "\"C:/Mellos/mellos.exe\"".to_owned(),
         },
     )
     .expect("compiled brief");
@@ -448,7 +438,7 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
     assert!(brief.markdown.contains("Line 10: state detail"));
     assert!(!brief.markdown.contains("Line 11: state detail"));
     assert!(brief.markdown.contains(&format!("<= {MAX_HANDOFF_LINES} lines")));
-    assert!(brief.markdown.contains("[IMAGE_ATTACHMENT: C:/tmp/att_01.png]"));
+    assert!(brief.markdown.contains("`\"C:/Mellos/mellos.exe\" tools`"));
     assert!(brief.markdown.contains("Cold-Start External Git Diff Summary"));
 }
 

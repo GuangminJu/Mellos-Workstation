@@ -37,7 +37,8 @@ export interface QuickPopupViewProps {
     node: TreeNode,
     message: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+  readonly onError: (text: string) => void;
 }
 
 export function QuickPopupView(props: QuickPopupViewProps) {
@@ -52,6 +53,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
     previewLines,
     onWakeNode,
     onSendBossMessage,
+    onError,
   } = props;
 
   const [pinned, setPinned] = useState(true);
@@ -72,8 +74,8 @@ export function QuickPopupView(props: QuickPopupViewProps) {
     try {
       const draft = await readFileAsScreenshotDraft(file);
       setScreenshots((prev) => [...prev, draft]);
-    } catch {
-      // Ignore unreadable clipboard image.
+    } catch (error) {
+      onError(`Pasted screenshot is unreadable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -83,9 +85,10 @@ export function QuickPopupView(props: QuickPopupViewProps) {
     if (!text && screenshots.length === 0) return;
     setSending(true);
     try {
-      await onSendBossMessage(node, text || '[Screenshot attached from Quick Popup]', screenshots);
-      setMessage('');
-      setScreenshots([]);
+      if (await onSendBossMessage(node, text || '[Screenshot attached from Quick Popup]', screenshots)) {
+        setMessage('');
+        setScreenshots([]);
+      }
     } finally {
       setSending(false);
     }
@@ -183,6 +186,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
             webglPool={webglPool}
             visible
             previewLines={previewLines}
+            onError={onError}
           />
         </div>
       </div>

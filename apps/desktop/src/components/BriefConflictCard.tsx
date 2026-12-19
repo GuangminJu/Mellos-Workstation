@@ -27,14 +27,15 @@ export interface BriefConflictCardProps {
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onApproveWaiver: (
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onTrackInWatchlist: (thought: Thought, note: string) => Promise<void>;
   readonly onToggleSplitTerminal: () => void;
+  readonly onError: (text: string) => void;
 }
 
 export function BriefConflictCard(props: BriefConflictCardProps) {
@@ -45,6 +46,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
     onApproveWaiver,
     onTrackInWatchlist,
     onToggleSplitTerminal,
+    onError,
   } = props;
 
   const [collapsed, setCollapsed] = useState(false);
@@ -62,8 +64,8 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
     try {
       const draft = await readFileAsScreenshotDraft(imageFile);
       setScreenshots((prev) => [...prev, draft]);
-    } catch {
-      // Ignore unreadable clipboard binary.
+    } catch (error) {
+      onError(`Pasted screenshot is unreadable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -74,9 +76,10 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
     if (!text) return;
     setSubmitting(true);
     try {
-      await onRuleAndNotifyBoth(thought, text, screenshots);
-      setRulingText('');
-      setScreenshots([]);
+      if (await onRuleAndNotifyBoth(thought, text, screenshots)) {
+        setRulingText('');
+        setScreenshots([]);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -86,9 +89,10 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
     const text = rulingText.trim() || `Temporary BOSS waiver granted for ${thought.category}`;
     setSubmitting(true);
     try {
-      await onApproveWaiver(thought, text, screenshots);
-      setRulingText('');
-      setScreenshots([]);
+      if (await onApproveWaiver(thought, text, screenshots)) {
+        setRulingText('');
+        setScreenshots([]);
+      }
     } finally {
       setSubmitting(false);
     }

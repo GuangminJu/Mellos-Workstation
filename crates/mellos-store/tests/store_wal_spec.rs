@@ -167,6 +167,7 @@ fn seed_pre_crash_battlefield(path: &std::path::Path, ws_id: &WorkspaceId, t1: T
             agent: AgentKind::Agy,
             session_id: Some(NonEmptyText::parse("conv_main_01").unwrap()),
             last_seen_commit: Some(NonEmptyText::parse("abc1234").unwrap()),
+            base_commit: Some(NonEmptyText::parse("abc1234").unwrap()),
             handoff_summary: Some(NonEmptyText::parse("Objective: extract modifier table").unwrap()),
             runtime_state: NodeRuntimeState::Working,
             gate_state: NodeGateState::SoftPaused {
@@ -188,6 +189,7 @@ fn seed_pre_crash_battlefield(path: &std::path::Path, ws_id: &WorkspaceId, t1: T
             agent: AgentKind::Codex,
             session_id: Some(NonEmptyText::parse("codex_feat_99").unwrap()),
             last_seen_commit: Some(NonEmptyText::parse("def5678").unwrap()),
+            base_commit: None,
             handoff_summary: None,
             runtime_state: NodeRuntimeState::Dormant,
             gate_state: NodeGateState::Open,

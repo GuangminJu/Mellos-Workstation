@@ -127,6 +127,8 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
       if (!dependencyEdges.ok) return dependencyEdges;
       const topologyError = readNullableString(rec.value, 'topology_error', path);
       if (!topologyError.ok) return topologyError;
+      const diskConfigPending = readNullableString(rec.value, 'disk_config_pending', path);
+      if (!diskConfigPending.ok) return diskConfigPending;
       return ok({
         type: 'TreeUpdated',
         root_node_id: rootNodeId.value,
@@ -134,6 +136,7 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
         unmanaged_dirs: unmanagedDirs.value,
         dependency_edges: dependencyEdges.value,
         topology_error: topologyError.value,
+        disk_config_pending: diskConfigPending.value,
       });
     }
     case 'PulseChanged': {

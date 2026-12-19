@@ -182,6 +182,7 @@ pub struct PtySession {
     exit_tx: watch::Sender<Option<PtyExitInfo>>,
     exit_rx: watch::Receiver<Option<PtyExitInfo>>,
     shutdown_requested: Arc<AtomicBool>,
+    last_input_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl fmt::Debug for PtySession {
@@ -231,6 +232,7 @@ impl PtySession {
             exit_tx,
             exit_rx,
             shutdown_requested: Arc::clone(&shutdown_requested),
+            last_input_at: Mutex::new(None),
         });
 
         spawn_writer_thread(spawned.writer, writer_rx)?;
@@ -318,6 +320,10 @@ impl PtySession {
         if bytes.is_empty() {
             return Ok(());
         }
+        *self
+            .last_input_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
         let send_result = self
             .gate
             .with_running(|handles| handles.writer_tx.try_send(bytes))
@@ -335,6 +341,15 @@ impl PtySession {
             Err(mpsc::TrySendError::Full(_)) => Err(PtySessionError::WriteQueueFull),
             Err(mpsc::TrySendError::Disconnected(_)) => Err(PtySessionError::WriteChannelClosed),
         }
+    }
+
+    /// When input was last written to the terminal, by a person or by Mellos.
+    #[must_use]
+    pub fn last_input_at(&self) -> Option<std::time::Instant> {
+        *self
+            .last_input_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Resizes the active ConPTY grid to validated `PtyDimensions`.

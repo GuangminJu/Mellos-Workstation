@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createHttpDaemonClient, type DaemonClient } from '../api/daemonClient';
 import { DaemonEventsSocket } from '../api/eventsSocket';
-import { formatApiError } from '../api/httpTransport';
+import { formatApiError, type ApiError } from '../api/httpTransport';
 import {
+  bindPttShortcut,
   resolveDaemonConnection,
   subscribeFocusTargetBridge,
   subscribePttBridge,
@@ -15,12 +16,14 @@ import {
   type NodeId,
   type WorkspaceId,
 } from '../domain/identifiers';
+import { err, ok, type Result } from '../domain/result';
 import type { TreeNode } from '../domain/topology';
 import type { ParticipationMode, VoiceAnnouncePolicy } from '../domain/workspace';
 import type { AppLaunchRoute } from '../rules/launchMode';
 import type { PastedScreenshotDraft } from '../rules/screenshotClipboard';
 import {
   createInitialWorkstationState,
+  enterWorkspace,
   projectServerEvent,
   type WorkstationState,
 } from '../state/workstationState';
@@ -30,10 +33,13 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
   const clientRef = useRef<DaemonClient | null>(null);
   const eventsSocketRef = useRef<DaemonEventsSocket | null>(null);
   const activeWorkspaceIdRef = useRef<WorkspaceId | null>(null);
+  const selectedNodeIdRef = useRef<NodeId | null>(null);
+  const openGenerationRef = useRef(0);
   const [connectNonce, setConnectNonce] = useState(0);
   const [state, setState] = useState<WorkstationState>(() => createInitialWorkstationState(false));
 
   activeWorkspaceIdRef.current = state.activeWorkspaceId;
+  selectedNodeIdRef.current = state.selectedNodeId;
 
   const refreshNodeTelemetry = useCallback(
     async (client: DaemonClient, workspaceId: WorkspaceId, nodeId: NodeId) => {
@@ -60,12 +66,13 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     [],
   );
 
-  const hydrateWorkspace = useCallback(
+  /** Returns whether the workspace tree loaded. */
+  const loadWorkspaceSnapshot = useCallback(
     async (
       client: DaemonClient,
       workspaceId: WorkspaceId,
       preferredNodeId: NodeId | null,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const [treeRes, thoughtsRes, ordersRes, waiversRes, deletesRes, timelineRes, metricsRes] =
         await Promise.all([
           client.getTree(workspaceId),
@@ -78,13 +85,30 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         ]);
 
       if (!treeRes.ok) {
-        setState((prev) => ({
-          ...prev,
-          connectionPhase: 'offline',
-          connectionDetail: formatApiError(treeRes.error),
-        }));
-        return;
+        setState((prev) =>
+          prev.activeWorkspaceId !== workspaceId
+            ? prev
+            : {
+                ...enterWorkspace(prev, workspaceId),
+                connectionPhase: 'offline',
+                connectionDetail: `Workspace ${workspaceId} tree failed to load: ${formatApiError(treeRes.error)}`,
+              },
+        );
+        return false;
       }
+
+      const failures: string[] = [];
+      function settle<T>(label: string, res: Result<T, ApiError>, empty: T): T {
+        if (res.ok) return res.value;
+        failures.push(`${label} (${formatApiError(res.error)})`);
+        return empty;
+      }
+      const thoughts = settle('thoughts', thoughtsRes, []);
+      const orders = settle('orders', ordersRes, { orders: [], groups: [] });
+      const waivers = settle('waivers', waiversRes, []);
+      const deleteApprovals = settle('delete approvals', deletesRes, []);
+      const timeline = settle('timeline', timelineRes, []);
+      const metrics = settle('metrics', metricsRes, null);
 
       const tree = treeRes.value;
       const chosenNode =
@@ -94,27 +118,54 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
             tree.nodes.find((n) => n.own_pulse === 'yellow')?.id ??
             tree.root_node_id) ?? null;
 
-      setState((prev) => ({
-        ...prev,
-        connectionPhase: 'connected',
-        connectionDetail: null,
-        activeWorkspaceId: workspaceId,
-        tree,
-        selectedNodeId: chosenNode,
-        thoughts: thoughtsRes.ok ? thoughtsRes.value : prev.thoughts,
-        orders: ordersRes.ok ? ordersRes.value.orders : prev.orders,
-        orderGroups: ordersRes.ok ? ordersRes.value.groups : prev.orderGroups,
-        waivers: waiversRes.ok ? waiversRes.value : prev.waivers,
-        deleteApprovals: deletesRes.ok ? deletesRes.value : prev.deleteApprovals,
-        timeline: timelineRes.ok ? timelineRes.value : prev.timeline,
-        metrics: metricsRes.ok ? metricsRes.value : prev.metrics,
-      }));
+      setState((prev) =>
+        prev.activeWorkspaceId !== workspaceId
+          ? prev
+          : {
+              ...prev,
+              connectionPhase: 'connected',
+              connectionDetail: null,
+              tree,
+              selectedNodeId: chosenNode,
+              thoughts,
+              orders: orders.orders,
+              orderGroups: orders.groups,
+              waivers,
+              deleteApprovals,
+              timeline,
+              metrics,
+              lastNotice:
+                failures.length > 0
+                  ? {
+                      kind: 'error',
+                      text: `Workspace ${workspaceId} failed to load: ${failures.join('; ')}`,
+                    }
+                  : prev.lastNotice,
+            },
+      );
 
       if (chosenNode) {
         void refreshNodeTelemetry(client, workspaceId, chosenNode);
       }
+      return true;
+    },
+    [refreshNodeTelemetry],
+  );
 
+  const openWorkspace = useCallback(
+    async (
+      client: DaemonClient,
+      workspaceId: WorkspaceId,
+      preferredNodeId: NodeId | null,
+    ): Promise<void> => {
+      const generation = ++openGenerationRef.current;
       eventsSocketRef.current?.dispose();
+      eventsSocketRef.current = null;
+      setState((prev) => enterWorkspace(prev, workspaceId));
+
+      const loaded = await loadWorkspaceSnapshot(client, workspaceId, preferredNodeId);
+      if (!loaded || generation !== openGenerationRef.current) return;
+
       const ws = new DaemonEventsSocket(client, workspaceId, {
         onStatusChanged(wsStatus, detail) {
           setState((prev) => ({
@@ -141,11 +192,14 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
             },
           }));
         },
+        onReconnected() {
+          void loadWorkspaceSnapshot(client, workspaceId, selectedNodeIdRef.current);
+        },
       });
       eventsSocketRef.current = ws;
       ws.start();
     },
-    [refreshNodeTelemetry],
+    [loadWorkspaceSnapshot],
   );
 
   useEffect(() => {
@@ -156,8 +210,17 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         connectionPhase: 'connecting',
         connectionDetail: 'Connecting to local mellosd control plane (127.0.0.1)…',
       }));
-      const config = await resolveDaemonConnection();
+      const resolved = await resolveDaemonConnection();
       if (cancelled) return;
+      if (!resolved.ok) {
+        setState((prev) => ({
+          ...prev,
+          connectionPhase: 'offline',
+          connectionDetail: resolved.error,
+        }));
+        return;
+      }
+      const config = resolved.value;
 
       const client = createHttpDaemonClient({
         baseUrl: config.baseUrl,
@@ -198,7 +261,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const targetNodeId = route.kind === 'popup' ? route.nodeId : route.initialNodeId;
 
       if (targetWorkspaceId) {
-        await hydrateWorkspace(client, targetWorkspaceId, targetNodeId);
+        await openWorkspace(client, targetWorkspaceId, targetNodeId);
       } else {
         setState((prev) => ({
           ...prev,
@@ -214,7 +277,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       eventsSocketRef.current?.dispose();
       eventsSocketRef.current = null;
     };
-  }, [connectNonce, hydrateWorkspace, route]);
+  }, [connectNonce, openWorkspace, route]);
 
   useEffect(() => {
     let cleanupPtt: (() => void) | null = null;
@@ -237,7 +300,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const targetNodeId = parsedNode?.ok ? parsedNode.value : null;
 
       if (targetWsId && targetWsId !== activeWorkspaceIdRef.current && clientRef.current) {
-        void hydrateWorkspace(clientRef.current, targetWsId, targetNodeId);
+        void openWorkspace(clientRef.current, targetWsId, targetNodeId);
         return;
       }
       if (targetNodeId) {
@@ -254,40 +317,32 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       cleanupPtt?.();
       cleanupFocus?.();
     };
-  }, [hydrateWorkspace, refreshNodeTelemetry]);
+  }, [openWorkspace, refreshNodeTelemetry]);
 
-  async function uploadDraftScreenshots(
-    workspaceId: WorkspaceId,
-    nodeId: NodeId,
-    drafts: readonly PastedScreenshotDraft[],
-  ): Promise<readonly AttachmentId[]> {
-    const client = clientRef.current;
-    if (!client || drafts.length === 0) return [];
-    const ids: AttachmentId[] = [];
-    for (const draft of drafts) {
-      if (draft.uploadedAttachmentId) {
-        ids.push(draft.uploadedAttachmentId);
-        continue;
-      }
-      const res = await client.uploadScreenshot(workspaceId, nodeId, {
-        mime_type: draft.mimeType,
-        data_base64: draft.base64Body,
-        filename_hint: draft.filename,
-      });
-      if (res.ok) {
-        ids.push(res.value.attachment_id);
-      }
-    }
-    return ids;
-  }
+  const pttHotkey = state.tree?.workspace.voice_config.ptt_hotkey ?? null;
+  useEffect(() => {
+    if (route.kind !== 'main' || pttHotkey === null) return;
+    let cancelled = false;
+    void bindPttShortcut(pttHotkey).then((bound) => {
+      if (cancelled) return;
+      setState((prev) =>
+        bound.ok
+          ? { ...prev, pttShortcut: bound.value?.shortcut ?? null }
+          : { ...prev, pttShortcut: null, lastNotice: { kind: 'error', text: bound.error } },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [route.kind, pttHotkey]);
 
   const selectWorkspace = useCallback(
     async (workspaceId: WorkspaceId) => {
       if (clientRef.current) {
-        await hydrateWorkspace(clientRef.current, workspaceId, null);
+        await openWorkspace(clientRef.current, workspaceId, null);
       }
     },
-    [hydrateWorkspace],
+    [openWorkspace],
   );
 
   const selectNode = useCallback(
@@ -397,6 +452,16 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     }
   }, [state.tree?.workspace.emergency_brake_active]);
 
+  const applyDiskGovernance = useCallback(async () => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.reloadTopology(wsId);
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
   const wakeNode = useCallback(async (nodeId: NodeId) => {
     const wsId = activeWorkspaceIdRef.current;
     const client = clientRef.current;
@@ -434,8 +499,16 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     ) => {
       const wsId = activeWorkspaceIdRef.current;
       const client = clientRef.current;
-      if (!wsId || !client) return;
-      const attachmentIds = await uploadDraftScreenshots(wsId, thought.node_id, screenshots);
+      if (!wsId || !client) return false;
+      const uploaded = await uploadDraftScreenshots(client, wsId, thought.node_id, screenshots);
+      if (!uploaded.ok) {
+        setState((prev) => ({
+          ...prev,
+          lastNotice: { kind: 'error', text: `${uploaded.error}; ruling not sent.` },
+        }));
+        return false;
+      }
+      const attachmentIds = uploaded.value;
       if (thought.conflict_context) {
         const res = await client.ruleConflict(wsId, thought.id, {
           ruling: rulingText,
@@ -456,7 +529,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         } else {
           setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
         }
-        return;
+        return res.ok;
       }
       const res = await client.replyThought(wsId, thought.id, {
         message: rulingText,
@@ -473,6 +546,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
       }
+      return res.ok;
     },
     [],
   );
@@ -485,9 +559,17 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     ) => {
       const wsId = activeWorkspaceIdRef.current;
       const client = clientRef.current;
-      if (!wsId || !client) return;
+      if (!wsId || !client) return false;
       const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
-      const attachmentIds = await uploadDraftScreenshots(wsId, thought.node_id, screenshots);
+      const uploaded = await uploadDraftScreenshots(client, wsId, thought.node_id, screenshots);
+      if (!uploaded.ok) {
+        setState((prev) => ({
+          ...prev,
+          lastNotice: { kind: 'error', text: `${uploaded.error}; waiver not sent.` },
+        }));
+        return false;
+      }
+      const attachmentIds = uploaded.value;
       const res = await client.ruleConflict(wsId, thought.id, {
         ruling: rulingText,
         action: 'grant_waiver',
@@ -512,6 +594,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
       }
+      return res.ok;
     },
     [],
   );
@@ -543,8 +626,16 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     ) => {
       const wsId = activeWorkspaceIdRef.current;
       const client = clientRef.current;
-      if (!wsId || !client) return;
-      const attachmentIds = await uploadDraftScreenshots(wsId, node.id, screenshots);
+      if (!wsId || !client) return false;
+      const uploaded = await uploadDraftScreenshots(client, wsId, node.id, screenshots);
+      if (!uploaded.ok) {
+        setState((prev) => ({
+          ...prev,
+          lastNotice: { kind: 'error', text: `${uploaded.error}; message not sent.` },
+        }));
+        return false;
+      }
+      const attachmentIds = uploaded.value;
       const res = await client.sendBossMessage(wsId, node.id, {
         message,
         trigger: 'direct_terminal',
@@ -563,6 +654,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
       }
+      return res.ok;
     },
     [],
   );
@@ -581,12 +673,12 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         non_goals: payload.nonGoals,
       });
       if (res.ok) {
-        await hydrateWorkspace(client, wsId, res.value.id);
+        await loadWorkspaceSnapshot(client, wsId, res.value.id);
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
       }
     },
-    [hydrateWorkspace],
+    [loadWorkspaceSnapshot],
   );
 
   const designateMode: WorkstationSession['designateMode'] = useCallback(
@@ -603,12 +695,12 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         mission: payload.mission,
       });
       if (res.ok) {
-        await hydrateWorkspace(client, wsId, res.value.node.id);
+        await loadWorkspaceSnapshot(client, wsId, res.value.node.id);
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
       }
     },
-    [hydrateWorkspace],
+    [loadWorkspaceSnapshot],
   );
 
   const promoteLeaf: WorkstationSession['promoteLeaf'] = useCallback(
@@ -629,12 +721,12 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         ],
       });
       if (res.ok) {
-        await hydrateWorkspace(client, wsId, res.value.parent.id);
+        await loadWorkspaceSnapshot(client, wsId, res.value.parent.id);
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
       }
     },
-    [hydrateWorkspace],
+    [loadWorkspaceSnapshot],
   );
 
   const switchAgent: WorkstationSession['switchAgent'] = useCallback(async (payload) => {
@@ -846,6 +938,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     setParticipationMode,
     setVoicePolicy,
     toggleEmergencyBrake,
+    applyDiskGovernance,
     wakeNode,
     ruleConflictAndNotifyBoth,
     approveWaiverFromConflict,
@@ -864,6 +957,32 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     rejectWaiver,
     runBuildTest,
     sendPttTranscript,
+    reportError: (text) => setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text } })),
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };
+}
+
+async function uploadDraftScreenshots(
+  client: DaemonClient,
+  workspaceId: WorkspaceId,
+  nodeId: NodeId,
+  drafts: readonly PastedScreenshotDraft[],
+): Promise<Result<readonly AttachmentId[], string>> {
+  const ids: AttachmentId[] = [];
+  for (const draft of drafts) {
+    if (draft.uploadedAttachmentId) {
+      ids.push(draft.uploadedAttachmentId);
+      continue;
+    }
+    const res = await client.uploadScreenshot(workspaceId, nodeId, {
+      mime_type: draft.mimeType,
+      data_base64: draft.base64Body,
+      filename_hint: draft.filename,
+    });
+    if (!res.ok) {
+      return err(`Screenshot ${draft.filename} failed to upload (${formatApiError(res.error)})`);
+    }
+    ids.push(res.value.attachment_id);
+  }
+  return ok(ids);
 }

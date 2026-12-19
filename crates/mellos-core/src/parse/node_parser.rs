@@ -90,6 +90,8 @@ struct RawNodeFile {
     git_mode: String,
     #[serde(default)]
     watch_voice: bool,
+    #[serde(default)]
+    agent_sandbox: bool,
     own_writable_globs: Option<Vec<String>>,
     allowed_deps: Option<Vec<String>>,
     public_api_globs: Option<Vec<String>>,
@@ -129,7 +131,8 @@ fn parse_globs(raw: Option<Vec<String>>, field: &'static str) -> Result<Vec<RelG
     Ok(out)
 }
 
-fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore), NodeParseError> {
+/// Parses the mode and its mode-specific fields, taking them out of `raw`.
+fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
     let mode = match raw.mode.trim() {
         "manager" => {
             reject_if_some(raw.allowed_deps.as_ref(), "manager", "allowed_deps")?;
@@ -137,7 +140,7 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
             reject_if_some(raw.allowed_readers.as_ref(), "manager", "allowed_readers")?;
             reject_if_some(raw.approver.as_ref(), "manager", "approver")?;
             reject_if_some(raw.expires_at.as_ref(), "manager", "expires_at")?;
-            let own_writable_globs = parse_globs(raw.own_writable_globs, "own_writable_globs")?;
+            let own_writable_globs = parse_globs(raw.own_writable_globs.take(), "own_writable_globs")?;
             DirectoryMode::Manager { own_writable_globs }
         }
         "leaf" => {
@@ -146,7 +149,7 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
             reject_if_some(raw.approver.as_ref(), "leaf", "approver")?;
             reject_if_some(raw.expires_at.as_ref(), "leaf", "expires_at")?;
             let mut allowed_deps = Vec::new();
-            if let Some(raw_deps) = raw.allowed_deps {
+            if let Some(raw_deps) = raw.allowed_deps.take() {
                 for dep in raw_deps {
                     let dep_id = NodeId::parse(&dep).map_err(|source| {
                         NodeParseError::InvalidAllowedDep { value: dep, source }
@@ -154,7 +157,7 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
                     allowed_deps.push(dep_id);
                 }
             }
-            let public_api_globs = parse_globs(raw.public_api_globs, "public_api_globs")?;
+            let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
             DirectoryMode::Leaf {
                 allowed_deps,
                 public_api_globs,
@@ -165,7 +168,7 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
             reject_if_some(raw.allowed_deps.as_ref(), "contract", "allowed_deps")?;
             reject_if_some(raw.expires_at.as_ref(), "contract", "expires_at")?;
             let mut allowed_readers = Vec::new();
-            if let Some(raw_readers) = raw.allowed_readers {
+            if let Some(raw_readers) = raw.allowed_readers.take() {
                 for reader in raw_readers {
                     let reader_id = NodeId::parse(&reader).map_err(|source| {
                         NodeParseError::InvalidAllowedReader {
@@ -176,12 +179,12 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
                     allowed_readers.push(reader_id);
                 }
             }
-            let approver = match raw.approver {
+            let approver = match raw.approver.take() {
                 Some(value) => ContractApprover::parse(&value)
                     .ok_or(NodeParseError::InvalidContractApprover { value })?,
                 None => ContractApprover::Parent,
             };
-            let public_api_globs = parse_globs(raw.public_api_globs, "public_api_globs")?;
+            let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
             DirectoryMode::Contract {
                 allowed_readers,
                 approver,
@@ -203,7 +206,7 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
             reject_if_some(raw.public_api_globs.as_ref(), "sandbox", "public_api_globs")?;
             reject_if_some(raw.allowed_readers.as_ref(), "sandbox", "allowed_readers")?;
             reject_if_some(raw.approver.as_ref(), "sandbox", "approver")?;
-            let expires_at = match raw.expires_at {
+            let expires_at = match raw.expires_at.take() {
                 Some(ts) => Some(
                     ts.parse()
                         .map_err(|source| NodeParseError::InvalidSandboxExpiry { source })?,
@@ -219,28 +222,7 @@ fn parse_directory_mode(raw: RawNodeFile) -> Result<(DirectoryMode, RawNodeCore)
         }
     };
 
-    Ok((
-        mode,
-        RawNodeCore {
-            schema_version: raw.schema_version,
-            id: raw.id,
-            display_name: raw.display_name,
-            agent: raw.agent,
-            fallback_agents: raw.fallback_agents,
-            git_mode: raw.git_mode,
-            watch_voice: raw.watch_voice,
-        },
-    ))
-}
-
-struct RawNodeCore {
-    schema_version: u32,
-    id: String,
-    display_name: String,
-    agent: Option<String>,
-    fallback_agents: Vec<String>,
-    git_mode: String,
-    watch_voice: bool,
+    Ok(mode)
 }
 
 /// Parses `<dir>/.mellos/node.toml` once at the boundary into a valid-by-construction `ManagedNode`.
@@ -255,8 +237,9 @@ pub fn parse_node_toml(dir: RelDirPath, text: &str) -> Result<ManagedNode, NodeP
         },
     )?;
 
-    let (mode, core) = parse_directory_mode(raw)?;
-    let _ = core.schema_version;
+    let mut raw = raw;
+    let mode = parse_directory_mode(&mut raw)?;
+    let core = raw;
 
     let id = NodeId::parse(&core.id).map_err(|source| NodeParseError::InvalidNodeId { source })?;
     let display_name = NonEmptyText::parse(&core.display_name)
@@ -288,6 +271,7 @@ pub fn parse_node_toml(dir: RelDirPath, text: &str) -> Result<ManagedNode, NodeP
         fallback_agents,
         git_mode,
         watch_voice: core.watch_voice,
+        agent_sandbox: core.agent_sandbox,
     })?;
 
     Ok(node)

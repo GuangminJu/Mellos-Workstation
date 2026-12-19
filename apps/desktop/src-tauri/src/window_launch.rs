@@ -101,17 +101,21 @@ where
     }
 }
 
+/// Hex keeps the label injective within Tauri's label alphabet; `-` never occurs inside a hex run.
 pub fn build_popup_label(workspace: &NonEmptyId, node: &NonEmptyId) -> String {
-    let raw = format!("popup-{}-{}", workspace.as_str(), node.as_str());
-    let mut sanitized = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            sanitized.push(ch);
-        } else {
-            sanitized.push('_');
-        }
+    format!(
+        "popup-{}-{}",
+        hex_encode(workspace.as_str()),
+        hex_encode(node.as_str())
+    )
+}
+
+fn hex_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for byte in input.bytes() {
+        out.push_str(&format!("{byte:02x}"));
     }
-    sanitized
+    out
 }
 
 pub fn build_popup_relative_url(
@@ -177,6 +181,20 @@ mod tests {
             build_popup_relative_url(&ws, &node, Some(&clicked)),
             "index.html?mode=popup&workspace=ws_agame&node=source%2Fgame-core&clicked_path=Source%2FGameCore%2FCombat"
         );
-        assert_eq!(build_popup_label(&ws, &node), "popup-ws_agame-source_game-core");
+        assert_eq!(
+            build_popup_label(&ws, &node),
+            "popup-77735f6167616d65-736f757263652f67616d652d636f7265"
+        );
+    }
+
+    #[test]
+    fn popup_labels_differ_for_ids_that_sanitising_would_merge() {
+        let ws = NonEmptyId::parse("ws").unwrap();
+        let slash = NonEmptyId::parse("a/b").unwrap();
+        let underscore = NonEmptyId::parse("a_b").unwrap();
+        let cjk_one = NonEmptyId::parse("战斗").unwrap();
+        let cjk_two = NonEmptyId::parse("系统").unwrap();
+        assert_ne!(build_popup_label(&ws, &slash), build_popup_label(&ws, &underscore));
+        assert_ne!(build_popup_label(&ws, &cjk_one), build_popup_label(&ws, &cjk_two));
     }
 }

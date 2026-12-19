@@ -117,6 +117,7 @@ describe('Boundary Parsing & Security Invariants', () => {
         unmanaged_dirs: [],
         dependency_edges: [],
         topology_error: null,
+        disk_config_pending: null,
       },
       'tree',
     );
@@ -303,16 +304,19 @@ describe('Boundary Parsing & Security Invariants', () => {
         onBinaryOutput: vi.fn(),
         onControlFrame: vi.fn(),
         onStatusChanged: (status) => ptyStatuses.push(status),
+        onProtocolError: vi.fn(),
       });
       await ptySocket.connect();
       expect(wsConstructor).not.toHaveBeenCalled();
       expect(ptyStatuses).toContain('offline');
+      ptySocket.dispose();
 
       const eventStatuses: string[] = [];
       const eventsSocket = new DaemonEventsSocket(failingClient, null, {
         onStatusChanged: (status) => eventStatuses.push(status),
         onEnvelope: vi.fn(),
         onDecodeError: vi.fn(),
+        onReconnected: vi.fn(),
       });
       eventsSocket.start();
       await Promise.resolve();

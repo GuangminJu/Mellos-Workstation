@@ -40,6 +40,7 @@ fn make_node(
         fallback_agents: vec![],
         git_mode: GitMode::Inherit,
         watch_voice: false,
+        agent_sandbox: false,
     })
     .unwrap()
 }

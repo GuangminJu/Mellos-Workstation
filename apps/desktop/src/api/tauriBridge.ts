@@ -1,14 +1,12 @@
 import { DaemonKey } from '../domain/identifiers';
-import { asRecord, readNullableString, readString } from './decodePrimitives';
-
-export const DEFAULT_DAEMON_BASE_URL = 'http://127.0.0.1:47890';
-export const DEFAULT_DAEMON_WS_URL = 'ws://127.0.0.1:47890';
+import { err, ok, type Result } from '../domain/result';
+import { asRecord, readBoolean, readNullableString, readString } from './decodePrimitives';
 
 export interface DaemonConnectionConfig {
   readonly baseUrl: string;
   readonly wsBaseUrl: string;
+  /** Null only in browser mode, where the daemon key file is out of reach. */
   readonly daemonKey: DaemonKey | null;
-  readonly keyStatus: string;
   readonly isTauriRuntime: boolean;
 }
 
@@ -27,7 +25,11 @@ function detectTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function readBrowserFallbackConfig(): DaemonConnectionConfig {
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function readBrowserConfig(): DaemonConnectionConfig {
   const params =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const portParam = params?.get('daemon_port');
@@ -40,39 +42,83 @@ function readBrowserFallbackConfig(): DaemonConnectionConfig {
     baseUrl: `http://127.0.0.1:${validPort}`,
     wsBaseUrl: `ws://127.0.0.1:${validPort}`,
     daemonKey: null,
-    keyStatus: 'browser_mode',
     isTauriRuntime: false,
   };
 }
 
-export async function resolveDaemonConnection(): Promise<DaemonConnectionConfig> {
+function decodeTauriConnection(raw: unknown): Result<DaemonConnectionConfig, string> {
+  const path = 'tauri.read_daemon_connection';
+  const rec = asRecord(raw, path);
+  if (!rec.ok) return err(`Desktop shell sent malformed connection info at ${rec.error.path}`);
+  const baseUrl = readString(rec.value, 'baseUrl', path);
+  if (!baseUrl.ok) return err(`Desktop shell sent malformed connection info at ${baseUrl.error.path}`);
+  const wsBaseUrl = readString(rec.value, 'wsBaseUrl', path);
+  if (!wsBaseUrl.ok) return err(`Desktop shell sent malformed connection info at ${wsBaseUrl.error.path}`);
+  const keyStatus = readString(rec.value, 'keyStatus', path);
+  if (!keyStatus.ok) return err(`Desktop shell sent malformed connection info at ${keyStatus.error.path}`);
+  if (keyStatus.value !== 'loaded') {
+    return err(`mellosd daemon key could not be loaded (${keyStatus.value})`);
+  }
+  const rawKey = readNullableString(rec.value, 'daemonKey', path);
+  if (!rawKey.ok || rawKey.value === null) {
+    return err('Desktop shell reported the daemon key as loaded but sent no key');
+  }
+  const daemonKey = DaemonKey.parse(rawKey.value);
+  if (!daemonKey.ok) {
+    return err(`mellosd daemon key is invalid (${daemonKey.error.kind})`);
+  }
+  return ok({
+    baseUrl: baseUrl.value,
+    wsBaseUrl: wsBaseUrl.value,
+    daemonKey: daemonKey.value,
+    isTauriRuntime: true,
+  });
+}
+
+export async function resolveDaemonConnection(): Promise<Result<DaemonConnectionConfig, string>> {
   if (!detectTauriRuntime()) {
-    return readBrowserFallbackConfig();
+    return ok(readBrowserConfig());
   }
 
+  const { invoke } = await import('@tauri-apps/api/core');
+  let raw: unknown;
   try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<unknown>('read_daemon_connection');
-    const rec = asRecord(raw, 'tauri.read_daemon_connection');
-    if (!rec.ok) {
-      return readBrowserFallbackConfig();
-    }
-    const baseUrl = readString(rec.value, 'baseUrl', 'tauri.read_daemon_connection');
-    const wsBaseUrl = readString(rec.value, 'wsBaseUrl', 'tauri.read_daemon_connection');
-    const rawKey = readNullableString(rec.value, 'daemonKey', 'tauri.read_daemon_connection');
-    const keyStatus = readString(rec.value, 'keyStatus', 'tauri.read_daemon_connection');
-
-    const parsedKey = rawKey.ok && rawKey.value ? DaemonKey.parse(rawKey.value) : null;
-    return {
-      baseUrl: baseUrl.ok ? baseUrl.value : DEFAULT_DAEMON_BASE_URL,
-      wsBaseUrl: wsBaseUrl.ok ? wsBaseUrl.value : DEFAULT_DAEMON_WS_URL,
-      daemonKey: parsedKey && parsedKey.ok ? parsedKey.value : null,
-      keyStatus: keyStatus.ok ? keyStatus.value : 'unknown',
-      isTauriRuntime: true,
-    };
-  } catch {
-    return readBrowserFallbackConfig();
+    raw = await invoke<unknown>('read_daemon_connection');
+  } catch (error) {
+    return err(`Desktop shell failed to read daemon connection: ${describeError(error)}`);
   }
+  return decodeTauriConnection(raw);
+}
+
+export interface PttBinding {
+  readonly shortcut: string;
+}
+
+/** Browser mode has no global shortcut host, so there is nothing to bind: ok(null). */
+export async function bindPttShortcut(shortcut: string): Promise<Result<PttBinding | null, string>> {
+  if (!detectTauriRuntime()) {
+    return ok(null);
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  let raw: unknown;
+  try {
+    raw = await invoke<unknown>('bind_ptt_shortcut', { shortcut });
+  } catch (error) {
+    return err(`PTT hotkey "${shortcut}" bind call failed: ${describeError(error)}`);
+  }
+  const path = 'tauri.bind_ptt_shortcut';
+  const rec = asRecord(raw, path);
+  if (!rec.ok) return err(`PTT hotkey bind returned malformed data at ${rec.error.path}`);
+  const bound = readBoolean(rec.value, 'bound', path);
+  if (!bound.ok) return err(`PTT hotkey bind returned malformed data at ${bound.error.path}`);
+  const boundShortcut = readString(rec.value, 'shortcut', path);
+  if (!boundShortcut.ok) return err(`PTT hotkey bind returned malformed data at ${boundShortcut.error.path}`);
+  if (!bound.value) {
+    const reason = readNullableString(rec.value, 'reason', path);
+    const detail = reason.ok && reason.value ? reason.value : 'no reason given';
+    return err(`PTT hotkey "${shortcut}" could not be registered: ${detail}`);
+  }
+  return ok({ shortcut: boundShortcut.value });
 }
 
 export async function openQuickPopupWindow(

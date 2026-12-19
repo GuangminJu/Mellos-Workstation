@@ -21,6 +21,7 @@ pub struct SessionRecord {
     pub agent: AgentKind,
     pub session_id: Option<NonEmptyText>,
     pub last_seen_commit: Option<NonEmptyText>,
+    pub base_commit: Option<NonEmptyText>,
     pub handoff_summary: Option<NonEmptyText>,
     pub runtime_state: NodeRuntimeState,
     pub gate_state: NodeGateState,
@@ -45,12 +46,13 @@ impl<'conn> SessionRepository<'conn> {
             "INSERT INTO sessions (
                 workspace_id, branch, node_id, agent, session_id, last_seen_commit,
                 handoff_summary, runtime_state, gate_state_kind, gate_thought_id,
-                gate_reason, crash_recovery_pending, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                gate_reason, crash_recovery_pending, updated_at_ms, base_commit
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(workspace_id, branch, node_id) DO UPDATE SET
                 agent = excluded.agent,
                 session_id = excluded.session_id,
                 last_seen_commit = excluded.last_seen_commit,
+                base_commit = excluded.base_commit,
                 handoff_summary = excluded.handoff_summary,
                 runtime_state = excluded.runtime_state,
                 gate_state_kind = excluded.gate_state_kind,
@@ -72,6 +74,7 @@ impl<'conn> SessionRepository<'conn> {
                 gate_reason,
                 i64::from(record.crash_recovery_pending),
                 StoreError::encode_timestamp(record.updated_at, "sessions", "updated_at_ms")?,
+                record.base_commit.as_ref().map(NonEmptyText::as_str),
             ],
         )?;
         Ok(())
@@ -81,7 +84,7 @@ impl<'conn> SessionRepository<'conn> {
         let mut stmt = self.conn.prepare(
             "SELECT workspace_id, branch, node_id, agent, session_id, last_seen_commit,
                     handoff_summary, runtime_state, gate_state_kind, gate_thought_id,
-                    gate_reason, crash_recovery_pending, updated_at_ms
+                    gate_reason, crash_recovery_pending, updated_at_ms, base_commit
              FROM sessions
              WHERE workspace_id = ?1 AND branch = ?2 AND node_id = ?3",
         )?;
@@ -102,7 +105,7 @@ impl<'conn> SessionRepository<'conn> {
         let mut stmt = self.conn.prepare(
             "SELECT workspace_id, branch, node_id, agent, session_id, last_seen_commit,
                     handoff_summary, runtime_state, gate_state_kind, gate_thought_id,
-                    gate_reason, crash_recovery_pending, updated_at_ms
+                    gate_reason, crash_recovery_pending, updated_at_ms, base_commit
              FROM sessions
              WHERE workspace_id = ?1 AND branch = ?2
              ORDER BY node_id ASC",
@@ -219,6 +222,7 @@ fn parse_session_row(row: &Row<'_>) -> rusqlite::Result<Result<SessionRecord, St
     let raw_gate_reason: Option<String> = row.get(10)?;
     let raw_recovery: i64 = row.get(11)?;
     let updated_ms: i64 = row.get(12)?;
+    let raw_base: Option<String> = row.get(13)?;
 
     let parsed = (|| -> Result<SessionRecord, StoreError> {
         let workspace_id = WorkspaceId::parse(&raw_ws).map_err(|e| StoreError::CorruptRecord {
@@ -296,6 +300,7 @@ fn parse_session_row(row: &Row<'_>) -> rusqlite::Result<Result<SessionRecord, St
             agent,
             session_id: parse_optional_text(raw_session_id, "session_id")?,
             last_seen_commit: parse_optional_text(raw_commit, "last_seen_commit")?,
+            base_commit: parse_optional_text(raw_base, "base_commit")?,
             handoff_summary: parse_optional_text(raw_handoff, "handoff_summary")?,
             runtime_state,
             gate_state,

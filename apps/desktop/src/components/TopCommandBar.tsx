@@ -24,7 +24,7 @@ export interface TopCommandBarProps {
   readonly activeView: MainViewKind;
   readonly pendingBossDecisions: number;
   readonly pttActive: boolean;
-  readonly pttShortcut: string;
+  readonly pttShortcut: string | null;
   readonly activeUtterance: ActiveVoiceUtterance | null;
   readonly onSelectWorkspace: (workspaceId: WorkspaceId) => void;
   readonly onSelectView: (view: MainViewKind) => void;
@@ -194,7 +194,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
         <button
           type="button"
           className={`ptt-pill ${pttActive ? 'live' : isSpeaking ? 'speaking' : ''}`}
-          title={`Push-to-Talk (${pttShortcut} or Windows Win+H). Click to dictate or test routing.`}
+          title={`Push-to-Talk (${pttShortcut ?? 'no hotkey bound'} or Windows Win+H). Click to dictate or test routing.`}
           onClick={onTogglePttModal}
         >
           <Mic size={12} />
@@ -203,7 +203,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
               ? 'PTT Live'
               : isSpeaking
                 ? `${activeUtterance.nodeDisplayName}`
-                : `PTT · ${pttShortcut}`}
+                : `PTT · ${pttShortcut ?? 'unbound'}`}
           </span>
           <span className="waveform" aria-hidden="true">
             <span className="waveform-bar" />

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use mellos_adapters::adapter::resolve_adapter;
 use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_core::data::identity::BossTrigger;
 use mellos_core::data::node::{AgentKind, BoundaryLevel, ManagedNode, NodeId};
@@ -74,6 +73,9 @@ pub struct NodeLiveState {
     pub active_pty_id: Option<PtyId>,
     pub session_id: Option<mellos_core::data::text::NonEmptyText>,
     pub last_seen_commit: Option<mellos_core::data::text::NonEmptyText>,
+    /// Full hash of the commit the current session started from in the node's git root,
+    /// advanced only by Scope Gate commits; the gate judges every change since it.
+    pub base_commit: Option<mellos_core::data::text::NonEmptyText>,
     pub handoff_summary: Option<mellos_core::data::text::NonEmptyText>,
     pub last_active_at: TimestampMs,
     pub crash_recovery_pending: bool,
@@ -90,6 +92,7 @@ impl NodeLiveState {
             active_pty_id: None,
             session_id: None,
             last_seen_commit: None,
+            base_commit: None,
             handoff_summary: None,
             last_active_at: now,
             crash_recovery_pending: false,
@@ -105,6 +108,9 @@ pub struct WorkspaceContext {
     pub branch: mellos_core::data::text::NonEmptyText,
     pub config: LoadedWorkspaceConfig,
     pub topology_error: Option<String>,
+    /// Set when governance files on disk differ from the applied configuration. Disk edits
+    /// take effect only when the BOSS applies them, so an agent cannot widen its own scope.
+    pub disk_config_pending: Option<String>,
     pub participation_mode: ParticipationMode,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<mellos_core::data::text::NonEmptyText>,
@@ -125,6 +131,7 @@ pub struct TreeSnapshotResponse {
     pub unmanaged_dirs: Vec<UnmanagedDirDto>,
     pub dependency_edges: Vec<DependencyEdgeDto>,
     pub topology_error: Option<String>,
+    pub disk_config_pending: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -147,6 +154,7 @@ pub struct Orchestrator {
     pub(crate) auth: Arc<DaemonAuth>,
     pub(crate) store: Arc<Mutex<StoreConnection>>,
     pub(crate) pty_registry: Arc<PtyRegistry>,
+    pub(crate) terminal_mailboxes: Arc<crate::terminal_delivery::TerminalMailboxes>,
     pub(crate) events: Arc<EventHub>,
     pub(crate) build_runner: BuildRunner,
     pub(crate) subtree_locks: Mutex<BTreeMap<WorkspaceId, Arc<SubtreeWriteLock>>>,
@@ -181,6 +189,7 @@ impl Orchestrator {
             auth: init.auth,
             store: init.store,
             pty_registry: init.pty_registry,
+            terminal_mailboxes: Arc::default(),
             events: init.events,
             build_runner,
             subtree_locks: Mutex::new(BTreeMap::new()),
@@ -315,8 +324,6 @@ impl Orchestrator {
         let mut nodes_runtime = build_hydrated_node_states(
             &loaded,
             &persisted_sessions,
-            persisted_ws.emergency_brake_active,
-            persisted_ws.emergency_brake_reason.as_ref(),
             now,
         );
 
@@ -343,6 +350,7 @@ impl Orchestrator {
                 branch,
                 config: loaded,
                 topology_error: None,
+                disk_config_pending: None,
                 participation_mode: persisted_ws.participation_mode,
                 emergency_brake_active: persisted_ws.emergency_brake_active,
                 emergency_brake_reason: persisted_ws.emergency_brake_reason,
@@ -430,6 +438,7 @@ impl Orchestrator {
                 let (node_count, tree_event) = self.with_workspace_mut(workspace_id, |ws| {
                     ws.config = next_config;
                     ws.topology_error = None;
+                    ws.disk_config_pending = None;
                     sync_node_runtime_map(ws, now);
                     let node_count = ws.config.topology.nodes().count();
                     let snap = self.build_tree_snapshot_locked(ws)?;
@@ -455,6 +464,30 @@ impl Orchestrator {
                 ))
             }
         }
+    }
+
+    /// Records whether governance files on disk now differ from the applied configuration,
+    /// without applying them.
+    pub fn note_disk_config_change(&self, workspace_id: &WorkspaceId) -> Result<(), ApiError> {
+        let repo_root = self.with_workspace(workspace_id, |ws| Ok(ws.repo_root.clone()))?;
+        let on_disk = load_workspace_from_disk(&repo_root);
+        let evt = self.with_workspace_mut(workspace_id, |ws| {
+            let pending = match &on_disk {
+                Ok(cfg) if cfg.governance_digest == ws.config.governance_digest => None,
+                Ok(_) => Some("Governance files changed on disk; they apply only when the BOSS reloads them.".to_owned()),
+                Err(err) => Some(format!("Governance files on disk are invalid and were not applied: {err}")),
+            };
+            if pending == ws.disk_config_pending {
+                return Ok(None);
+            }
+            ws.disk_config_pending = pending;
+            let snap = self.build_tree_snapshot_locked(ws)?;
+            Ok(Some(tree_updated_event(&snap)))
+        })?;
+        if let Some(evt) = evt {
+            let _ = self.events.publish(workspace_id.clone(), evt);
+        }
+        Ok(())
     }
 
     /// Handles `.git/HEAD` changes: detects branch switch, suspends active PTYs, re-keys sessions,
@@ -496,6 +529,7 @@ impl Orchestrator {
             if let Some(cfg) = next_config {
                 ws.config = cfg;
                 ws.topology_error = None;
+                ws.disk_config_pending = None;
             }
             ws.branch = next_branch.clone();
 
@@ -517,8 +551,6 @@ impl Orchestrator {
             ws.nodes_runtime = build_hydrated_node_states(
                 &ws.config,
                 &persisted_sessions,
-                ws.emergency_brake_active,
-                ws.emergency_brake_reason.as_ref(),
                 now,
             );
 
@@ -603,34 +635,17 @@ impl Orchestrator {
         true
     }
 
-    /// Computes active waivers combining disk `.mellos/waivers.toml` and SQLite approved waivers.
+    /// Active waivers. SQLite is their only authority; `.mellos/waivers.toml` is an export.
     pub(crate) fn collect_active_waivers(
         &self,
         ws: &WorkspaceContext,
         now: TimestampMs,
     ) -> Result<Vec<Waiver>, ApiError> {
-        let mut waivers: Vec<Waiver> = ws
-            .config
-            .disk_waivers
-            .iter()
-            .filter(|w| !w.expires_at().is_expired_at(now))
-            .cloned()
-            .collect();
-
-        let db_waivers = {
-            let conn = self
-                .store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ApprovalRepository::new(conn.conn()).list_active_waivers(&ws.id, now)?
-        };
-
-        for w in db_waivers {
-            if !waivers.iter().any(|existing| existing.id() == w.id()) {
-                waivers.push(w);
-            }
-        }
-        Ok(waivers)
+        let conn = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(ApprovalRepository::new(conn.conn()).list_active_waivers(&ws.id, now)?)
     }
 
     /// Publishes a `PulseChanged` event for `node_id` and all its ancestors.
@@ -695,6 +710,7 @@ impl Orchestrator {
             agent,
             session_id: live.session_id.clone(),
             last_seen_commit: live.last_seen_commit.clone(),
+            base_commit: live.base_commit.clone(),
             handoff_summary: live.handoff_summary.clone(),
             runtime_state: live.runtime_state,
             gate_state: live.gate_state.clone(),
@@ -788,7 +804,7 @@ impl Orchestrator {
 
         let mut nodes = Vec::with_capacity(ws.config.topology.nodes().count());
         for node in ws.config.topology.nodes() {
-            let dto = self.build_node_dto(ws, node, &pulses, &unread_counts);
+            let dto = Self::build_node_dto(ws, node, &pulses, &unread_counts);
             nodes.push(dto);
         }
 
@@ -802,11 +818,11 @@ impl Orchestrator {
             unmanaged_dirs: ws.config.unmanaged_dirs.clone(),
             dependency_edges,
             topology_error: ws.topology_error.clone(),
+            disk_config_pending: ws.disk_config_pending.clone(),
         })
     }
 
     pub(crate) fn build_node_dto(
-        &self,
         ws: &WorkspaceContext,
         node: &ManagedNode,
         pulses: &BTreeMap<NodeId, NodePulse>,
@@ -817,7 +833,7 @@ impl Orchestrator {
         let active_agent = live
             .and_then(|l| l.active_agent.clone())
             .or_else(|| node.agent().cloned());
-        let boundary_level = compute_boundary_level(active_agent.as_ref(), eff_git, &self.custom_agents);
+        let boundary_level = BoundaryLevel::of(eff_git, node.agent_sandbox());
         let default_pulse = NodePulse {
             own_color: mellos_core::data::thought::PulseColor::Green,
             effective_color: mellos_core::data::thought::PulseColor::Green,
@@ -842,7 +858,11 @@ impl Orchestrator {
             effective_git_mode: eff_git,
             boundary_level,
             runtime_state: live.map_or(NodeRuntimeState::Dormant, |l| l.runtime_state),
-            gate_state: live.map_or(NodeGateState::Open, |l| l.gate_state.clone()),
+            gate_state: effective_gate_state(
+                ws.emergency_brake_active,
+                ws.emergency_brake_reason.as_ref(),
+                live.map_or(&NodeGateState::Open, |l| &l.gate_state),
+            ),
             pulse,
             unread_thoughts: unread_counts.get(node.id()).copied().unwrap_or(0),
             active_pty_id: live.and_then(|l| l.active_pty_id.as_ref().map(|p| p.as_str().to_owned())),
@@ -895,21 +915,6 @@ impl Orchestrator {
 }
 
 #[must_use]
-pub fn compute_boundary_level(
-    agent: Option<&AgentKind>,
-    eff_git: mellos_core::data::node::GitMode,
-    custom_agents: &CustomAgentRegistry,
-) -> BoundaryLevel {
-    let Some(kind) = agent else {
-        return BoundaryLevel::Strict;
-    };
-    match resolve_adapter(kind, custom_agents) {
-        Ok(adapter) => adapter.capabilities().effective_boundary_level(eff_git),
-        Err(_) => BoundaryLevel::Audited,
-    }
-}
-
-#[must_use]
 pub fn tree_updated_event(snap: &TreeSnapshotResponse) -> ServerEvent {
     ServerEvent::TreeUpdated {
         root_node_id: snap.root_node_id.clone(),
@@ -917,6 +922,7 @@ pub fn tree_updated_event(snap: &TreeSnapshotResponse) -> ServerEvent {
         unmanaged_dirs: snap.unmanaged_dirs.clone(),
         dependency_edges: snap.dependency_edges.clone(),
         topology_error: snap.topology_error.clone(),
+        disk_config_pending: snap.disk_config_pending.clone(),
     }
 }
 
@@ -957,8 +963,6 @@ fn preserve_live_sessions(
 fn build_hydrated_node_states(
     loaded: &LoadedWorkspaceConfig,
     persisted_sessions: &[SessionRecord],
-    emergency_brake_active: bool,
-    emergency_brake_reason: Option<&mellos_core::data::text::NonEmptyText>,
     now: TimestampMs,
 ) -> BTreeMap<NodeId, NodeLiveState> {
     let mut map = BTreeMap::new();
@@ -971,20 +975,36 @@ fn build_hydrated_node_states(
             live.active_agent = Some(sess.agent.clone());
             live.session_id.clone_from(&sess.session_id);
             live.last_seen_commit.clone_from(&sess.last_seen_commit);
+            live.base_commit.clone_from(&sess.base_commit);
             live.handoff_summary.clone_from(&sess.handoff_summary);
             live.runtime_state = sess.runtime_state;
-            live.gate_state = sess.gate_state.clone();
+            // The brake belongs to the workspace record; a node keeps only its own soft-pause.
+            live.gate_state = match &sess.gate_state {
+                NodeGateState::EmergencyBrake { .. } => NodeGateState::Open,
+                own => own.clone(),
+            };
             live.crash_recovery_pending = sess.crash_recovery_pending;
             live.last_active_at = sess.updated_at;
-        }
-        if emergency_brake_active {
-            live.gate_state = NodeGateState::EmergencyBrake {
-                reason: emergency_brake_reason.cloned(),
-            };
         }
         map.insert(node.id().clone(), live);
     }
     map
+}
+
+/// The gate a node is under: the workspace brake, when engaged, overrides the node's own state.
+#[must_use]
+pub(crate) fn effective_gate_state(
+    brake_active: bool,
+    brake_reason: Option<&mellos_core::data::text::NonEmptyText>,
+    own: &NodeGateState,
+) -> NodeGateState {
+    if brake_active {
+        NodeGateState::EmergencyBrake {
+            reason: brake_reason.cloned(),
+        }
+    } else {
+        own.clone()
+    }
 }
 
 pub(crate) fn sync_node_runtime_map(ws: &mut WorkspaceContext, now: TimestampMs) {
@@ -992,14 +1012,8 @@ pub(crate) fn sync_node_runtime_map(ws: &mut WorkspaceContext, now: TimestampMs)
         ws.config.topology.nodes().map(|n| n.id().clone()).collect();
     ws.nodes_runtime.retain(|id, _| valid_ids.contains(id));
     for node in ws.config.topology.nodes() {
-        ws.nodes_runtime.entry(node.id().clone()).or_insert_with(|| {
-            let mut live = NodeLiveState::dormant_for(node, now);
-            if ws.emergency_brake_active {
-                live.gate_state = NodeGateState::EmergencyBrake {
-                    reason: ws.emergency_brake_reason.clone(),
-                };
-            }
-            live
-        });
+        ws.nodes_runtime
+            .entry(node.id().clone())
+            .or_insert_with(|| NodeLiveState::dormant_for(node, now));
     }
 }

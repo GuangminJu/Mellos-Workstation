@@ -1,8 +1,7 @@
 //! Mellos Workstation single-binary CLI (`mellos`):
 //! - Right-click / IDE open router & direct binary WS terminal attach
-//! - Zero-pollution agent hook bridge (`agy`, `codex`, `claude`, `generic`)
-//! - JSON-RPC 2.0 stdio MCP server exposing all 12+1 isomorphic governance tools
-//! - Typed CLI subcommands for every governance tool, Windows Explorer HKCU shell setup, and workspace init
+//! - Typed subcommands for every governance tool: the one channel a managed agent reports through
+//! - Windows Explorer HKCU shell setup and workspace init
 
 #![forbid(unsafe_code)]
 
@@ -10,15 +9,12 @@ pub mod attach_cmd;
 pub mod credentials;
 pub mod daemon_bootstrap;
 pub mod daemon_client;
-pub mod hook_cmd;
 pub mod init_cmd;
-pub mod mcp_catalog;
-pub mod mcp_server;
+pub mod tool_catalog;
 pub mod open_cmd;
 pub mod shell_cmds;
 pub mod tool_cmds;
 
-use std::io::{self, Read};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -30,9 +26,7 @@ use crate::daemon_bootstrap::{
     DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status,
 };
 use crate::daemon_client::AgentDaemonClient;
-use crate::hook_cmd::run_hook_command;
 use crate::init_cmd::{InitOptions, run_init_command};
-use crate::mcp_server::run_mcp_stdio_loop;
 use crate::open_cmd::{OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
@@ -46,7 +40,7 @@ use crate::tool_cmds::{
 #[command(
     name = "mellos",
     version,
-    about = "Mellos Workstation CLI: right-click attach, hook bridge, MCP server, and governance tools"
+    about = "Mellos Workstation CLI: right-click attach and governance tools"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -67,15 +61,8 @@ pub enum CliCommand {
     },
     /// Attach the local terminal directly to a live PTY session over binary WebSocket.
     Attach { pty_id: String },
-    /// Native agent hook bridge (zero-pollution fast allow when MELLOS_TOKEN is absent).
-    Hook {
-        #[arg(long)]
-        agent: String,
-        #[arg(long)]
-        event: Option<String>,
-    },
-    /// Run the stdio JSON-RPC 2.0 MCP server exposing all 13 governance tools.
-    Mcp,
+    /// Print every governance tool with the JSON schema of its payload.
+    Tools,
     /// Invoke any governance tool directly by canonical name and JSON payload.
     Tool {
         name: String,
@@ -190,7 +177,7 @@ fn print_json<T: serde::Serialize>(value: &T) {
     }
 }
 
-/// Executes a parsed `Cli` command and returns the process exit code (preserving exit code 2 for hooks).
+/// Executes a parsed `Cli` command and returns the process exit code.
 #[allow(clippy::too_many_lines)]
 pub async fn run_cli(cli: Cli) -> i32 {
     let paths = match DaemonRuntimePaths::default_for_current_user() {
@@ -203,35 +190,6 @@ pub async fn run_cli(cli: Cli) -> i32 {
     let cli_exe = current_cli_exe();
 
     match cli.command {
-        CliCommand::Hook { agent, event } => {
-            let token_env = std::env::var("MELLOS_TOKEN").ok();
-            // Fast path: skip reading stdin entirely on bare runs when MELLOS_TOKEN is absent.
-            let stdin_raw = if token_env.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-                let mut buf = String::new();
-                let _ = io::stdin().read_to_string(&mut buf);
-                buf
-            } else {
-                String::new()
-            };
-            let daemon_url = std::env::var("MELLOS_DAEMON_URL").ok();
-            let rendered = run_hook_command(
-                &agent,
-                event.as_deref(),
-                &stdin_raw,
-                token_env.as_deref(),
-                daemon_url.as_deref(),
-                &paths,
-            )
-            .await;
-            if !rendered.stdout.is_empty() {
-                println!("{}", rendered.stdout);
-            }
-            if !rendered.stderr.is_empty() {
-                eprintln!("{}", rendered.stderr);
-            }
-            rendered.exit_code
-        }
-
         CliCommand::Open {
             path,
             popup,
@@ -289,23 +247,9 @@ pub async fn run_cli(cli: Cli) -> i32 {
             }
         }
 
-        CliCommand::Mcp => {
-            let client = match load_agent_client(&paths) {
-                Ok(c) => c,
-                Err(msg) => {
-                    eprintln!("mellos mcp: {msg}");
-                    return 1;
-                }
-            };
-            let stdin = tokio::io::BufReader::new(tokio::io::stdin());
-            let stdout = tokio::io::stdout();
-            match run_mcp_stdio_loop(stdin, stdout, &client).await {
-                Ok(()) => 0,
-                Err(err) => {
-                    eprintln!("mellos mcp: {err}");
-                    1
-                }
-            }
+        CliCommand::Tools => {
+            print_json(&crate::tool_catalog::all_tools());
+            0
         }
 
         CliCommand::Tool { name, json_payload } => {

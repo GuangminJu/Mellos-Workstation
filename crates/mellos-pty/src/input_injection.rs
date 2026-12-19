@@ -1,0 +1,96 @@
+//! Typing a message into a hosted terminal the way a person pastes one.
+//!
+//! The terminal program announces bracketed-paste support by printing `ESC[?2004h` and
+//! withdraws it with `ESC[?2004l`. Inside a bracketed paste, line breaks stay part of the
+//! text instead of submitting it, so a multi-line message arrives whole and the final `\r`
+//! submits it. Without that mode a message would be cut into one submission per line, so
+//! injection waits until the program has enabled it.
+
+use std::time::{Duration, Instant};
+
+const PASTE_ON: &[u8] = b"\x1b[?2004h";
+const PASTE_OFF: &[u8] = b"\x1b[?2004l";
+const PASTE_BEGIN: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// What the injector has learned about a terminal from its output and its keyboard input.
+#[derive(Debug, Clone)]
+pub struct TerminalInputState {
+    bracketed_paste: bool,
+    last_activity: Instant,
+    /// The end of the previous output chunk, so a mode switch split across chunks is seen.
+    tail: Vec<u8>,
+}
+
+impl TerminalInputState {
+    #[must_use]
+    pub fn new(now: Instant) -> Self {
+        Self {
+            bracketed_paste: false,
+            last_activity: now,
+            tail: Vec::new(),
+        }
+    }
+
+    /// Records terminal output: the program is active, and may have switched paste mode.
+    pub fn observe_output(&mut self, bytes: &[u8], now: Instant) {
+        self.last_activity = now;
+        let mut scan = std::mem::take(&mut self.tail);
+        scan.extend_from_slice(bytes);
+        if let Some(mode) = last_paste_mode_switch(&scan) {
+            self.bracketed_paste = mode;
+        }
+        let keep = scan.len().saturating_sub(PASTE_ON.len() - 1);
+        self.tail = scan.split_off(keep);
+    }
+
+    /// Records input written to the terminal at `at`; a message must not interleave with typing.
+    pub fn observe_input(&mut self, at: Instant) {
+        self.last_activity = self.last_activity.max(at);
+    }
+
+    /// The terminal accepts a whole message when it has enabled bracketed paste and neither
+    /// the program nor the person has done anything for `quiet`.
+    #[must_use]
+    pub fn accepts_message(&self, now: Instant, quiet: Duration) -> bool {
+        self.bracketed_paste && now.duration_since(self.last_activity) >= quiet
+    }
+
+    #[must_use]
+    pub const fn bracketed_paste(&self) -> bool {
+        self.bracketed_paste
+    }
+}
+
+fn last_paste_mode_switch(bytes: &[u8]) -> Option<bool> {
+    let on = rfind(bytes, PASTE_ON);
+    let off = rfind(bytes, PASTE_OFF);
+    match (on, off) {
+        (Some(a), Some(b)) => Some(a > b),
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
+    }
+}
+
+fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+/// Encodes `text` as one bracketed paste followed by Enter. Line breaks become `\r`, as a
+/// terminal sends them, and any paste delimiters inside the text are removed so the text
+/// cannot end the paste early.
+#[must_use]
+pub fn encode_pasted_message(text: &str) -> Vec<u8> {
+    let cleaned = text
+        .replace("\x1b[200~", "")
+        .replace("\x1b[201~", "")
+        .replace("\r\n", "\n")
+        .replace('\n', "\r");
+    let mut out = Vec::with_capacity(cleaned.len() + PASTE_BEGIN.len() + PASTE_END.len() + 1);
+    out.extend_from_slice(PASTE_BEGIN);
+    out.extend_from_slice(cleaned.as_bytes());
+    out.extend_from_slice(PASTE_END);
+    out.push(b'\r');
+    out
+}

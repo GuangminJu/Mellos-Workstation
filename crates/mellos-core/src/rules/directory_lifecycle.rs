@@ -94,6 +94,7 @@ pub fn plan_create_dir(
         fallback_agents: spec.fallback_agents,
         git_mode: spec.git_mode,
         watch_voice: spec.watch_voice,
+        agent_sandbox: parent.agent_sandbox(),
     }) {
         Ok(node) => node,
         Err(err) => {
@@ -390,6 +391,7 @@ pub fn plan_promote_leaf(
         fallback_agents: target.fallback_agents().to_vec(),
         git_mode: target.git_mode(),
         watch_voice: target.watch_voice(),
+        agent_sandbox: target.agent_sandbox(),
     }) {
         Ok(node) => node,
         Err(err) => {
@@ -421,6 +423,7 @@ pub fn plan_promote_leaf(
             fallback_agents: spec.fallback_agents,
             git_mode: spec.git_mode,
             watch_voice: spec.watch_voice,
+            agent_sandbox: target.agent_sandbox(),
         }) {
             Ok(node) => node,
             Err(err) => {

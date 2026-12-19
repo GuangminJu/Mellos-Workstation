@@ -119,20 +119,24 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
       ) ?? null;
 
     return (
-      <QuickPopupView
-        client={session.client}
-        webglPool={webglPool}
-        workspaceId={route.workspaceId}
-        nodeId={route.nodeId}
-        clickedPath={route.clickedPath}
-        node={popupNode}
-        activeAlert={popupAlert}
-        previewLines={session.previewTranscripts?.get(route.nodeId) ?? null}
-        onWakeNode={session.wakeNode}
-        onSendBossMessage={(node, msg, shots) =>
-          session.sendBossMessage(node, msg, shots, route.clickedPath)
-        }
-      />
+      <div className="app-shell">
+        <NoticeBanner session={session} />
+        <QuickPopupView
+          client={session.client}
+          webglPool={webglPool}
+          workspaceId={route.workspaceId}
+          nodeId={route.nodeId}
+          clickedPath={route.clickedPath}
+          node={popupNode}
+          activeAlert={popupAlert}
+          previewLines={session.previewTranscripts?.get(route.nodeId) ?? null}
+          onWakeNode={session.wakeNode}
+          onSendBossMessage={(node, msg, shots) =>
+            session.sendBossMessage(node, msg, shots, route.clickedPath)
+          }
+          onError={session.reportError}
+        />
+      </div>
     );
   }
 
@@ -301,21 +305,8 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         </div>
       )}
 
-      {state.lastNotice && (
-        <div
-          className={`connection-banner ${state.lastNotice.kind === 'error' ? 'offline' : 'preview'}`}
-        >
-          <span>{state.lastNotice.text}</span>
-          <button
-            type="button"
-            className="btn icon-only sm"
-            onClick={session.clearNotice}
-            aria-label="Dismiss notification"
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
+      <GovernanceBanner session={session} />
+      <NoticeBanner session={session} />
 
       <div className="workspace-body">
         {activeView === 'studio' && (
@@ -364,6 +355,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
               onApproveWaiver={session.approveWaiverFromConflict}
               onTrackInWatchlist={session.trackInWatchlist}
               onSendBossMessage={(node, msg, shots) => session.sendBossMessage(node, msg, shots)}
+              onError={session.reportError}
             />
 
             <RightInspectorPanel
@@ -422,6 +414,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             onRejectDelete={session.rejectDelete}
             onApproveWaiver={session.approveWaiver}
             onRejectWaiver={session.rejectWaiver}
+            onError={session.reportError}
           />
         )}
       </div>
@@ -449,6 +442,46 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           onSendPttTranscript={session.sendPttTranscript}
         />
       )}
+    </div>
+  );
+}
+
+function GovernanceBanner({ session }: { readonly session: WorkstationSession }) {
+  const tree = session.state.tree;
+  if (!tree) return null;
+  return (
+    <>
+      {tree.topology_error && (
+        <div className="connection-banner offline">
+          <span>{tree.topology_error}</span>
+        </div>
+      )}
+      {tree.disk_config_pending && (
+        <div className="connection-banner preview">
+          <span>{tree.disk_config_pending}</span>
+          <button type="button" className="btn sm" onClick={() => void session.applyDiskGovernance()}>
+            Apply
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function NoticeBanner({ session }: { readonly session: WorkstationSession }) {
+  const notice = session.state.lastNotice;
+  if (!notice) return null;
+  return (
+    <div className={`connection-banner ${notice.kind === 'error' ? 'offline' : 'preview'}`}>
+      <span>{notice.text}</span>
+      <button
+        type="button"
+        className="btn icon-only sm"
+        onClick={session.clearNotice}
+        aria-label="Dismiss notification"
+      >
+        <X size={12} />
+      </button>
     </div>
   );
 }

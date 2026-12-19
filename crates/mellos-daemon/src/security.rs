@@ -47,7 +47,8 @@ pub struct AgentPrincipal {
     pub workspace_id: WorkspaceId,
     pub branch: NonEmptyText,
     pub node_id: NodeId,
-    pub session_id: NonEmptyText,
+    /// Mellos's id for one agent process launch; unrelated to the agent's own conversation id.
+    pub launch_id: NonEmptyText,
 }
 
 /// Single-use WebSocket ticket returned to callers once at issuance time.
@@ -485,7 +486,7 @@ mod tests {
             workspace_id: WorkspaceId::parse("ws_test_1234").expect("ws"),
             branch: NonEmptyText::parse("main").expect("branch"),
             node_id: NodeId::parse("source/game-core").expect("node"),
-            session_id: NonEmptyText::parse("sess_1").expect("sess"),
+            launch_id: NonEmptyText::parse("sess_1").expect("sess"),
         };
         let agent_token = auth
             .agent_tokens()

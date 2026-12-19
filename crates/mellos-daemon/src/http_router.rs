@@ -15,7 +15,6 @@ use mellos_store::workspaces::WorkspaceId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_bridge::AgentHookRequest;
 use crate::api_error::ApiError;
 use crate::approval_governance::{
     ApprovalsQuery, ApproveDeleteRequest, ApproveWaiverRequest, DeleteDirBossRequest,
@@ -96,7 +95,6 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
         .route("/api/v1/workspaces/{id}/voice-config", put(voice_config_handler))
         .route("/api/v1/workspaces/{id}/voice/ptt-transcript", post(ptt_transcript_handler))
         // §3.9 Agent Internal Bridge
-        .route("/api/v1/agent/hook", post(agent_hook_handler))
         .route("/api/v1/agent/tool/{name}", post(agent_tool_handler))
         // §4 WebSockets
         .route("/ws/events", get(ws_events_handler))
@@ -742,16 +740,6 @@ async fn ptt_transcript_handler(
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
     let resp = orch.deliver_ptt_transcript(&ws_id, &body)?;
-    Ok(Json(json!(resp)))
-}
-
-async fn agent_hook_handler(
-    State(orch): State<Arc<Orchestrator>>,
-    headers: HeaderMap,
-    Json(body): Json<AgentHookRequest>,
-) -> Result<Json<Value>, ApiError> {
-    let principal = orch.auth().authenticate_agent(&headers)?;
-    let resp = orch.evaluate_agent_hook(&principal, &body)?;
     Ok(Json(json!(resp)))
 }
 

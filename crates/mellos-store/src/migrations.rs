@@ -2,7 +2,9 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+const MIGRATION_V2_SQL: &str = "ALTER TABLE sessions ADD COLUMN base_commit TEXT;";
 
 const MIGRATION_V1_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -276,6 +278,16 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, strftime('%s', 'now') * 1000)",
             [1_u32],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V2_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, strftime('%s', 'now') * 1000)",
+            [2_u32],
         )?;
         tx.commit()?;
     }

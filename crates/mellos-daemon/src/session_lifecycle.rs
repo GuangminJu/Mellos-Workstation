@@ -7,16 +7,14 @@ use mellos_adapters::adapter::{
 use mellos_adapters::handoff::{
     FailoverTrigger, HandoffContext, HandoffDocument, plan_failover_hotswap,
 };
-use mellos_adapters::session_launcher::{
-    format_envelope_image_attachments, materialize_runtime_files, runtime_dir_for_session,
-    write_handoff_file,
-};
-use mellos_core::data::identity::Envelope;
+use mellos_adapters::session_launcher::write_handoff_file;
+use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemEventKind};
 use mellos_core::data::node::{AgentKind, GitMode, NodeId};
 use mellos_core::data::paths::{RelDirPath, RepoRoot};
 use mellos_core::data::project::WakePolicy;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::NodeRuntimeState;
+use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::rules::charter_compiler::{CharterInput, compile_charter_brief};
 use mellos_core::rules::path_ownership::resolve_dir_owner;
 use mellos_pty::protocol::PtyId;
@@ -31,7 +29,7 @@ use serde_json::json;
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::dto::effective_git_mode;
 use crate::events::ServerEvent;
-use crate::git_ops::{cold_start_diff_summary, ensure_node_worktree};
+use crate::git_ops::{cold_start_diff_summary, ensure_node_worktree, head_commit_full, resolve_node_git_root};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext};
 use crate::security::AgentPrincipal;
@@ -103,7 +101,8 @@ pub struct WakeNodeResponse {
     pub node_id: NodeId,
     pub branch: String,
     pub pty_id: String,
-    pub session_id: String,
+    /// The agent's own conversation id, once one of its hooks has reported it.
+    pub session_id: Option<String>,
     pub agent: AgentKind,
     pub runtime_state: NodeRuntimeState,
     pub cold_start_diff_injected: bool,
@@ -145,7 +144,7 @@ pub struct SwitchAgentResponse {
     pub previous_agent: Option<AgentKind>,
     pub active_agent: AgentKind,
     pub pty_id: String,
-    pub session_id: String,
+    pub session_id: Option<String>,
     pub handoff_injected: bool,
 }
 
@@ -232,7 +231,7 @@ impl Orchestrator {
             clicked_rel_path: clicked_rel_display,
             agent: Some(final_agent),
             pty_id: Some(final_pty_id),
-            session_id: Some(final_session_id),
+            session_id: final_session_id,
             popup_url: Some(popup_url),
         })
     }
@@ -243,9 +242,9 @@ impl Orchestrator {
         node_id: &NodeId,
         active_agent: AgentKind,
         pty_id: String,
-        session_id: String,
+        session_id: Option<String>,
         requested: Option<AgentKind>,
-    ) -> Result<(AgentKind, String, String), ApiError> {
+    ) -> Result<(AgentKind, String, Option<String>), ApiError> {
         match requested {
             Some(target_agent) if target_agent != active_agent => {
                 let switched = self.switch_agent(
@@ -304,10 +303,7 @@ impl Orchestrator {
                     node_id: node_id.clone(),
                     branch: ws.branch.as_str().to_owned(),
                     pty_id: pty_id.as_str().to_owned(),
-                    session_id: live
-                        .session_id
-                        .as_ref()
-                        .map_or_else(|| "sess_live".to_owned(), |s| s.as_str().to_owned()),
+                    session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
                     agent,
                     runtime_state: live.runtime_state,
                     cold_start_diff_injected: false,
@@ -397,7 +393,7 @@ impl Orchestrator {
                     force_fresh_session: true,
                 },
             )?;
-            (Some(woken.pty_id), Some(woken.session_id))
+            (Some(woken.pty_id), woken.session_id)
         } else {
             (None, None)
         };
@@ -441,7 +437,7 @@ impl Orchestrator {
             self.prepare_agent_switch(workspace_id, node_id, &target_agent, req, now)?;
 
         if req.persist_to_node_toml {
-            self.commit_disk_reload_after_mutation(workspace_id)?;
+            self.reload_workspace(workspace_id)?;
         }
 
         self.auth
@@ -524,6 +520,7 @@ impl Orchestrator {
                         fallback_agents: node.fallback_agents().to_vec(),
                         git_mode: node.git_mode(),
                         watch_voice: node.watch_voice(),
+                        agent_sandbox: node.agent_sandbox(),
                     },
                 )
                 .map_err(|err| ApiError::invalid_request(err.to_string()))?;
@@ -536,7 +533,8 @@ impl Orchestrator {
         })
     }
 
-    /// Writes a rendered 4-level identity `Envelope` into a node's active ConPTY stdin (if live).
+    /// Queues `envelope` for typing into the node's live terminal; returns that terminal's id,
+    /// or `None` when the node has no live terminal.
     pub(crate) fn deliver_envelope_to_live_pty(
         &self,
         workspace_id: &WorkspaceId,
@@ -552,12 +550,9 @@ impl Orchestrator {
             })
             .ok()
             .flatten()?;
-
-        let session = self.pty_registry.get(&pty_id)?;
-        let mut rendered = envelope.format_rendered();
-        rendered.push('\n');
-        let _ = session.write_input(rendered.into_bytes());
-        Some(pty_id.as_str().to_owned())
+        self.terminal_mailboxes
+            .post(&pty_id, envelope.format_rendered())
+            .then(|| pty_id.as_str().to_owned())
     }
 
     fn enforce_concurrency_cap(
@@ -624,7 +619,7 @@ impl Orchestrator {
         evicted_node_id: Option<NodeId>,
     ) -> Result<WakeNodeResponse, ApiError> {
         let now = now_timestamp_ms();
-        let prep = self.prepare_launch(workspace_id, node_id, req)?;
+        let mut prep = self.prepare_launch(workspace_id, node_id, req)?;
 
         let mut spawn_spec = SpawnSpec::new(&prep.launch_spec.program.display().to_string())
             .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
@@ -652,6 +647,8 @@ impl Orchestrator {
         })?;
 
         let pty_id = session.id().clone();
+        self.terminal_mailboxes
+            .open(Arc::clone(&session), std::mem::take(&mut prep.first_messages));
         let runtime_event = self.with_workspace_mut(workspace_id, |ws| {
             let branch_str = ws.branch.as_str().to_owned();
             let evt = {
@@ -664,7 +661,8 @@ impl Orchestrator {
                     });
                 live.active_agent = Some(prep.agent.clone());
                 live.active_pty_id = Some(pty_id.clone());
-                live.session_id = Some(prep.session_id.clone());
+                live.session_id = Some(prep.launch_id.clone());
+                live.base_commit = Some(prep.base_commit.clone());
                 live.runtime_state = NodeRuntimeState::Working;
                 live.last_seen_commit.clone_from(&prep.head_commit);
                 live.last_active_at = now;
@@ -673,10 +671,14 @@ impl Orchestrator {
                     node_id: node_id.clone(),
                     branch: branch_str,
                     runtime_state: live.runtime_state,
-                    gate_state: live.gate_state.clone(),
+                    gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                     agent: live.active_agent.clone(),
                     active_pty_id: Some(pty_id.as_str().to_owned()),
-                    session_id: Some(prep.session_id.as_str().to_owned()),
+                    session_id: Some(prep.launch_id.as_str().to_owned()),
                     failover_recommended: false,
                     error_reason: None,
                 }
@@ -699,7 +701,7 @@ impl Orchestrator {
             node_id: node_id.clone(),
             branch: prep.branch.as_str().to_owned(),
             pty_id: pty_id.as_str().to_owned(),
-            session_id: prep.session_id.as_str().to_owned(),
+            session_id: Some(prep.launch_id.as_str().to_owned()),
             agent: prep.agent,
             runtime_state: NodeRuntimeState::Working,
             cold_start_diff_injected: prep.cold_start_diff_injected,
@@ -731,9 +733,33 @@ impl Orchestrator {
             )
         })?;
 
-        let (session_id, start_mode) = select_session_start(snap.prior_session_id, req.force_fresh_session);
-        let runtime_dir = runtime_dir_for_session(&self.paths.data_dir, &session_id)
-            .map_err(|err| ApiError::internal(format!("invalid runtime dir: {err}")))?;
+        let base_commit = if let Some(base) = snap.base_commit {
+            base
+        } else {
+            let git_root = resolve_node_git_root(
+                &snap.repo_root,
+                &self.paths.worktrees_dir,
+                workspace_id,
+                &snap.branch,
+                node_id,
+                snap.eff_git,
+            )
+            .map_err(|err| ApiError::internal(format!("cannot locate node git root: {err}")))?;
+            head_commit_full(&git_root).map_err(|err| {
+                ApiError::internal(format!(
+                    "cannot record the Scope Gate base commit (the repository needs at least one commit): {err}"
+                ))
+            })?
+        };
+        let continues = snap.has_prior_launch
+            && !req.force_fresh_session
+            && adapter.capabilities().continue_last_in_dir;
+        let start_mode = if continues {
+            SessionStartMode::ContinueLastInDir
+        } else {
+            SessionStartMode::Fresh
+        };
+        let launch_id = generate_non_empty_id("launch");
         let daemon_url = LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", self.daemon_port))
             .map_err(|err| ApiError::internal(format!("invalid loopback daemon url: {err}")))?;
         let raw_token = self
@@ -743,7 +769,7 @@ impl Orchestrator {
                 workspace_id: workspace_id.clone(),
                 branch: snap.branch.clone(),
                 node_id: node_id.clone(),
-                session_id: session_id.clone(),
+                launch_id: launch_id.clone(),
             })
             .map_err(|err| ApiError::internal(format!("failed issuing MELLOS_TOKEN: {err}")))?;
         let secret_token = SecretEnvVar::new("MELLOS_TOKEN", &raw_token)
@@ -751,25 +777,15 @@ impl Orchestrator {
 
         let launch_req = LaunchRequest {
             node_id: node_id.clone(),
-            mellos_session_id: session_id.clone(),
+            launch_id: launch_id.clone(),
             working_dir,
             daemon_url,
-            mellos_bin: self.mellos_bin.clone(),
-            runtime_dir: runtime_dir.clone(),
             start_mode,
-            system_prompt_appendix: Some(snap.compiled_brief),
-            initial_prompt: merge_clicked_path_prompt(
-                req.clicked_rel_path.as_deref(),
-                req.initial_prompt.clone(),
-            ),
             additional_dirs: Vec::new(),
-            image_attachments: snap.image_paths,
             model_override: None,
-            use_native_sandbox: false,
-            bypass_hook_trust: false,
+            sandbox: snap.sandbox,
         };
-
-        let mut launch_spec = adapter
+        let launch_spec = adapter
             .build_interactive_launch(&launch_req, secret_token)
             .map_err(|err| {
                 ApiError::unprocessable(
@@ -779,20 +795,23 @@ impl Orchestrator {
                 )
             })?;
 
-        if !launch_spec.image_attachments_via_envelope.is_empty() {
-            let note = format_envelope_image_attachments(&launch_spec.image_attachments_via_envelope);
-            launch_spec.env.insert("MELLOS_INITIAL_IMAGES".to_owned(), note);
-        }
-
-        let _ = materialize_runtime_files(&runtime_dir, &launch_spec)
-            .map_err(|err| ApiError::internal(format!("failed writing runtime config: {err}")))?;
+        let first_messages = session_opening_messages(
+            node_id,
+            snap.compiled_brief,
+            req.initial_prompt.as_deref(),
+            snap.focus_path,
+            snap.image_paths,
+            now_timestamp_ms(),
+        );
 
         Ok(PreparedNodeLaunch {
             branch: snap.branch,
             agent: snap.agent,
-            session_id,
+            launch_id,
+            base_commit,
             head_commit: Self::current_head_commit(&snap.repo_root),
             launch_spec,
+            first_messages,
             cold_start_diff_injected: snap.cold_start_diff_injected,
         })
     }
@@ -826,12 +845,27 @@ impl Orchestrator {
                 .and_then(|l| l.last_seen_commit.as_ref())
                 .and_then(|c| cold_start_diff_summary(&ws.repo_root, c.as_str(), node.dir()));
             let cold_start_diff_injected = diff_summary.is_some();
-            let compiled_brief = compile_node_session_brief(ws, node_id, diff_summary)?;
+            let compiled_brief =
+                compile_node_session_brief(ws, node_id, diff_summary, &self.mellos_bin)?;
             let image_paths = req
                 .attachment_ids
                 .iter()
-                .filter_map(|id| ws.attachments.get(id).map(|a| a.file_path.clone()))
-                .collect();
+                .map(|id| {
+                    ws.attachments
+                        .get(id)
+                        .and_then(|a| NonEmptyText::parse(&a.file_path.display().to_string()).ok())
+                        .ok_or_else(|| ApiError::invalid_request(format!("unknown attachment '{id}'")))
+                })
+                .collect::<Result<_, _>>()?;
+            let focus_path = req
+                .clicked_rel_path
+                .as_deref()
+                .map(|p| {
+                    RelDirPath::parse(p).map_err(|err| {
+                        ApiError::invalid_request(format!("invalid clicked path '{p}': {err}"))
+                    })
+                })
+                .transpose()?;
 
             Ok(LaunchContextSnapshot {
                 repo_root: ws.repo_root.clone(),
@@ -839,8 +873,11 @@ impl Orchestrator {
                 agent,
                 eff_git: effective_git_mode(node, &ws.config.project),
                 node_dir: node.dir().clone(),
-                prior_session_id: live.and_then(|l| l.session_id.clone()),
+                has_prior_launch: live.is_some_and(|l| l.session_id.is_some()),
+                sandbox: node.agent_sandbox(),
+                base_commit: live.and_then(|l| l.base_commit.clone()),
                 compiled_brief,
+                focus_path,
                 cold_start_diff_injected,
                 image_paths,
             })
@@ -904,18 +941,24 @@ struct LaunchContextSnapshot {
     agent: AgentKind,
     eff_git: GitMode,
     node_dir: RelDirPath,
-    prior_session_id: Option<NonEmptyText>,
-    compiled_brief: String,
+    has_prior_launch: bool,
+    sandbox: bool,
+    base_commit: Option<NonEmptyText>,
+    compiled_brief: NonEmptyText,
+    focus_path: Option<RelDirPath>,
     cold_start_diff_injected: bool,
-    image_paths: Vec<std::path::PathBuf>,
+    image_paths: Vec<NonEmptyText>,
 }
 
 struct PreparedNodeLaunch {
     branch: NonEmptyText,
     agent: AgentKind,
-    session_id: NonEmptyText,
+    launch_id: NonEmptyText,
+    base_commit: NonEmptyText,
     head_commit: Option<NonEmptyText>,
     launch_spec: LaunchSpec,
+    /// Rendered envelopes typed into the terminal once it is ready: the brief first.
+    first_messages: Vec<String>,
     cold_start_diff_injected: bool,
 }
 
@@ -982,33 +1025,53 @@ fn resolve_working_dir(
     }
 }
 
-fn select_session_start(
-    prior: Option<NonEmptyText>,
-    force_fresh: bool,
-) -> (NonEmptyText, SessionStartMode) {
-    if force_fresh {
-        (generate_non_empty_id("sess"), SessionStartMode::Fresh)
-    } else if let Some(prev) = prior {
-        (prev.clone(), SessionStartMode::ResumeById(prev))
-    } else {
-        (generate_non_empty_id("sess"), SessionStartMode::Fresh)
-    }
-}
-
-fn merge_clicked_path_prompt(
-    clicked_rel_path: Option<&str>,
-    initial_prompt: Option<String>,
-) -> Option<String> {
-    match clicked_rel_path {
-        Some(clicked) => {
-            let prefix = format!("[MELLOS FOCUS PATH: {clicked}]");
-            Some(match initial_prompt {
-                Some(p) => format!("{prefix}\n{p}"),
-                None => prefix,
-            })
+/// The envelopes a new session opens with: the brief, then what the BOSS opened it with.
+fn session_opening_messages(
+    node_id: &NodeId,
+    brief: NonEmptyText,
+    initial_prompt: Option<&str>,
+    focus_path: Option<RelDirPath>,
+    image_paths: Vec<NonEmptyText>,
+    now: TimestampMs,
+) -> Vec<String> {
+    let mut messages = vec![
+        Envelope {
+            sender: SenderIdentity::system(SystemEventKind::SessionBrief),
+            recipient: node_id.clone(),
+            body: brief,
+            active_order_id: None,
+            image_attachments: Vec::new(),
+            created_at: now,
         }
-        None => initial_prompt,
+        .format_rendered(),
+    ];
+    let boss_body = initial_prompt
+        .and_then(|p| NonEmptyText::parse(p).ok())
+        .or_else(|| {
+            focus_path.as_ref().map(|path| {
+                NonEmptyText::parse(&format!("I opened this terminal from `{path}`."))
+                    .expect("non-empty literal")
+            })
+        });
+    if let Some(body) = boss_body {
+        let trigger = if focus_path.is_some() {
+            BossTrigger::RightClickOpen
+        } else {
+            BossTrigger::DirectTerminal
+        };
+        messages.push(
+            Envelope {
+                sender: SenderIdentity::boss(trigger, focus_path),
+                recipient: node_id.clone(),
+                body,
+                active_order_id: None,
+                image_attachments: image_paths,
+                created_at: now,
+            }
+            .format_rendered(),
+        );
     }
+    messages
 }
 
 fn spawn_pty_exit_monitor(
@@ -1052,7 +1115,11 @@ fn spawn_pty_exit_monitor(
                         node_id: node_id.clone(),
                         branch: branch_str,
                         runtime_state: live.runtime_state,
-                        gate_state: live.gate_state.clone(),
+                        gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                         agent: live.active_agent.clone(),
                         active_pty_id: None,
                         session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
@@ -1080,7 +1147,8 @@ fn compile_node_session_brief(
     ws: &WorkspaceContext,
     node_id: &NodeId,
     external_git_diff_summary: Option<String>,
-) -> Result<String, ApiError> {
+    mellos_bin: &Path,
+) -> Result<NonEmptyText, ApiError> {
     let mut ancestor_ids = ws.config.topology.ancestors_of(node_id);
     ancestor_ids.reverse();
     let ancestor_charters = ancestor_ids
@@ -1117,13 +1185,14 @@ fn compile_node_session_brief(
         node_charter,
         recent_decisions,
         handoff_summary,
-        inbox_envelopes: Vec::new(),
         external_git_diff_summary,
+        mellos_command: format!("\"{}\"", mellos_bin.display()),
     };
 
-    compile_charter_brief(&ws.config.topology, &input)
-        .map(|b| b.markdown)
-        .map_err(|err| ApiError::internal(format!("charter compile failed: {err}")))
+    let brief = compile_charter_brief(&ws.config.topology, &input)
+        .map_err(|err| ApiError::internal(format!("charter compile failed: {err}")))?;
+    NonEmptyText::parse(&brief.markdown)
+        .map_err(|err| ApiError::internal(format!("charter brief is empty: {err}")))
 }
 
 fn build_handoff_doc(

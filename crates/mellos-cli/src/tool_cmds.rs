@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 
 use crate::daemon_client::{AgentDaemonClient, AgentToolResponse, DaemonClientError};
-use crate::mcp_catalog::is_known_governance_tool;
+use crate::tool_catalog::is_known_governance_tool;
 
 #[derive(Debug, Error)]
 pub enum ToolCommandError {

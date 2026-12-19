@@ -6,8 +6,8 @@ use mellos_core::data::text::NonEmptyText;
 use crate::adapter::{AdapterError, LaunchSpec};
 use crate::handoff::HandoffDocument;
 
-/// Computes the isolated runtime directory `<local_app_data>/mellos/runtime/<session_id>`
-/// so ephemeral hook/MCP configs never pollute the managed Git repository.
+/// Computes the runtime directory `<local_app_data>/mellos/runtime/<run_id>` that holds a
+/// headless review's ephemeral files outside the managed Git repository.
 pub fn runtime_dir_for_session(
     local_app_data_root: &Path,
     session_id: &NonEmptyText,
@@ -29,11 +29,9 @@ pub fn runtime_dir_for_session(
 pub struct MaterializedRuntime {
     pub runtime_dir: PathBuf,
     pub written_files: Vec<PathBuf>,
-    pub copied_auth_seed: Option<PathBuf>,
 }
 
-/// Materializes ephemeral runtime configs for `spec` into `runtime_dir` (outside the Git repo).
-/// For Codex isolated `CODEX_HOME`, safely copies only `auth.json` if `MELLOS_CODEX_AUTH_SEED` exists.
+/// Writes the ephemeral files of `spec` into `runtime_dir` (outside the Git repo).
 pub fn materialize_runtime_files(
     runtime_dir: &Path,
     spec: &LaunchSpec,
@@ -59,31 +57,9 @@ pub fn materialize_runtime_files(
         written_files.push(dest);
     }
 
-    let mut copied_auth_seed = None;
-    if let (Some(codex_home), Some(seed_path)) = (
-        spec.env.get("CODEX_HOME"),
-        spec.env.get("MELLOS_CODEX_AUTH_SEED"),
-    ) {
-        let src = PathBuf::from(seed_path);
-        if src.is_file() {
-            let dest_dir = PathBuf::from(codex_home);
-            fs::create_dir_all(&dest_dir).map_err(|err| AdapterError::Io {
-                path: dest_dir.display().to_string(),
-                detail: err.to_string(),
-            })?;
-            let dest = dest_dir.join("auth.json");
-            fs::copy(&src, &dest).map_err(|err| AdapterError::Io {
-                path: dest.display().to_string(),
-                detail: err.to_string(),
-            })?;
-            copied_auth_seed = Some(dest);
-        }
-    }
-
     Ok(MaterializedRuntime {
         runtime_dir: runtime_dir.to_path_buf(),
         written_files,
-        copied_auth_seed,
     })
 }
 
@@ -103,15 +79,4 @@ pub fn write_handoff_file(
         detail: err.to_string(),
     })?;
     Ok(target)
-}
-
-/// Formats `[IMAGE_ATTACHMENT: <path>]` lines appended to a BOSS envelope when an adapter
-/// does not accept a native CLI image flag (or when delivering to an already-live session).
-#[must_use]
-pub fn format_envelope_image_attachments(attachments: &[PathBuf]) -> String {
-    attachments
-        .iter()
-        .map(|p| format!("[IMAGE_ATTACHMENT: {}]", p.display()))
-        .collect::<Vec<_>>()
-        .join("\n")
 }

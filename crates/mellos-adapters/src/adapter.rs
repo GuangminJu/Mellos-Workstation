@@ -9,7 +9,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::agy::AgyAdapter;
-use crate::capabilities::{AdapterCapabilities, HookDecisionFormat};
+use crate::capabilities::AdapterCapabilities;
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
 use crate::generic::{CustomAgentRegistry, GenericAdapter};
@@ -29,6 +29,10 @@ pub enum AdapterError {
     InvalidSessionToken,
     #[error("io failure while preparing runtime files at '{path}': {detail}")]
     Io { path: String, detail: String },
+    #[error("agent '{agent}' has no sandbox mode; turn the node's sandbox off or pick another agent")]
+    SandboxUnsupported { agent: AgentKind },
+    #[error("agent '{agent}' cannot continue its last session; start it fresh")]
+    ContinueUnsupported { agent: AgentKind },
 }
 
 /// Validated loopback-only daemon base URL (enforcing security baseline `127.0.0.1`).
@@ -119,31 +123,29 @@ pub struct EphemeralFile {
     pub content: String,
 }
 
-/// Strategy for starting or resuming an agent session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How an interactive agent session starts. Every node runs in its own directory, and each
+/// supported CLI resumes "the most recent conversation in this directory", so Mellos never
+/// needs the agent's own session id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStartMode {
     Fresh,
-    ResumeById(NonEmptyText),
-    ResumeLast,
+    ContinueLastInDir,
 }
 
-/// Request passed to an `AgentAdapter` to construct an interactive ConPTY launch specification.
+/// Request passed to an `AgentAdapter` to construct an interactive ConPTY launch.
+/// Mellos talks to the agent only through its terminal; the launch adds no hooks or config.
 #[derive(Debug)]
 pub struct LaunchRequest {
     pub node_id: NodeId,
-    pub mellos_session_id: NonEmptyText,
+    pub launch_id: NonEmptyText,
     pub working_dir: PathBuf,
-    pub runtime_dir: PathBuf,
-    pub mellos_bin: PathBuf,
     pub daemon_url: LoopbackDaemonUrl,
     pub start_mode: SessionStartMode,
-    pub initial_prompt: Option<String>,
-    pub system_prompt_appendix: Option<String>,
     pub additional_dirs: Vec<PathBuf>,
-    pub image_attachments: Vec<PathBuf>,
     pub model_override: Option<NonEmptyText>,
-    pub use_native_sandbox: bool,
-    pub bypass_hook_trust: bool,
+    /// Run inside the agent's own OS sandbox. Off by default: agents run without permission
+    /// prompts, so Mellos can type into an idle terminal without answering a prompt.
+    pub sandbox: bool,
 }
 
 /// Request passed to an `AgentAdapter` for headless, strictly read-only review execution (e.g. Track-B Anti-Demo).
@@ -165,26 +167,26 @@ pub struct LaunchSpec {
     pub working_dir: PathBuf,
     pub env: BTreeMap<String, String>,
     pub secret_env: Vec<SecretEnvVar>,
+    /// Files written under the runtime directory before spawning; only headless reviews use them.
     pub ephemeral_files: Vec<EphemeralFile>,
-    pub image_attachments_via_envelope: Vec<PathBuf>,
 }
 
 impl LaunchSpec {
-    /// Attaches the mandatory Mellos control-plane environment variables (`MELLOS_MODULE_ID`,
-    /// `MELLOS_SESSION_ID`, `MELLOS_DAEMON_URL`, and redacted `MELLOS_TOKEN`).
+    /// Attaches the environment `mellos tool` reads when the agent reports back:
+    /// `MELLOS_MODULE_ID`, `MELLOS_LAUNCH_ID`, `MELLOS_DAEMON_URL` and the redacted `MELLOS_TOKEN`.
     #[must_use]
     pub fn with_mellos_env(
         mut self,
         node_id: &NodeId,
-        session_id: &NonEmptyText,
+        launch_id: &NonEmptyText,
         daemon_url: &LoopbackDaemonUrl,
         session_token: SecretEnvVar,
     ) -> Self {
         self.env
             .insert("MELLOS_MODULE_ID".to_owned(), node_id.as_str().to_owned());
         self.env.insert(
-            "MELLOS_SESSION_ID".to_owned(),
-            session_id.as_str().to_owned(),
+            "MELLOS_LAUNCH_ID".to_owned(),
+            launch_id.as_str().to_owned(),
         );
         self.env.insert(
             "MELLOS_DAEMON_URL".to_owned(),
@@ -192,127 +194,6 @@ impl LaunchSpec {
         );
         self.secret_env.push(session_token);
         self
-    }
-}
-
-/// Outcome returned by `mellosd`'s hook evaluation endpoint, translated per adapter's `HookDecisionFormat`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookVerdict {
-    Allow {
-        prompt_prefix: Option<String>,
-    },
-    Deny {
-        reason: NonEmptyText,
-        suggested_tool: Option<NonEmptyText>,
-        suggested_to_node: Option<NodeId>,
-    },
-}
-
-/// Exact exit code and stdout/stderr payload `mellos.exe hook` must emit for a given adapter CLI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenderedHookOutput {
-    pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-/// Formats an allow/deny hook verdict according to the target CLI's verified hook protocol.
-#[must_use]
-pub fn render_hook_output(
-    format: HookDecisionFormat,
-    verdict: &HookVerdict,
-) -> RenderedHookOutput {
-    match verdict {
-        HookVerdict::Allow { prompt_prefix } => {
-            if let Some(prefix) = prompt_prefix {
-                let payload = serde_json::json!({
-                    "decision": "allow",
-                    "prompt_prefix": prefix,
-                });
-                RenderedHookOutput {
-                    exit_code: 0,
-                    stdout: payload.to_string(),
-                    stderr: String::new(),
-                }
-            } else {
-                RenderedHookOutput {
-                    exit_code: 0,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                }
-            }
-        }
-        HookVerdict::Deny {
-            reason,
-            suggested_tool,
-            suggested_to_node,
-        } => {
-            let mut body = serde_json::Map::new();
-            body.insert(
-                "decision".to_owned(),
-                serde_json::Value::String("deny".to_owned()),
-            );
-            body.insert(
-                "reason".to_owned(),
-                serde_json::Value::String(reason.as_str().to_owned()),
-            );
-            if let Some(tool) = suggested_tool {
-                let mut action = serde_json::Map::new();
-                action.insert(
-                    "tool".to_owned(),
-                    serde_json::Value::String(tool.as_str().to_owned()),
-                );
-                if let Some(target) = suggested_to_node {
-                    action.insert(
-                        "to_node".to_owned(),
-                        serde_json::Value::String(target.as_str().to_owned()),
-                    );
-                }
-                body.insert(
-                    "suggested_action".to_owned(),
-                    serde_json::Value::Object(action),
-                );
-            }
-            let rendered = serde_json::Value::Object(body).to_string();
-
-            match format {
-                // Verified: agy 1.6.0 PreToolUse is fail-open; non-zero exit does NOT block.
-                HookDecisionFormat::AgyExit0Json => RenderedHookOutput {
-                    exit_code: 0,
-                    stdout: rendered,
-                    stderr: String::new(),
-                },
-                HookDecisionFormat::Exit2OrJson => RenderedHookOutput {
-                    exit_code: 2,
-                    stdout: rendered,
-                    stderr: reason.as_str().to_owned(),
-                },
-                HookDecisionFormat::Unsupported => RenderedHookOutput {
-                    exit_code: 0,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                },
-            }
-        }
-    }
-}
-
-/// Zero-pollution bare-run pass-through: if `MELLOS_TOKEN` is absent in the environment,
-/// `mellos hook` MUST immediately allow without contacting `mellosd`.
-#[must_use]
-pub fn evaluate_bare_run_passthrough(mellos_token_env: Option<&str>) -> Option<RenderedHookOutput> {
-    match mellos_token_env {
-        None => Some(RenderedHookOutput {
-            exit_code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-        }),
-        Some(raw) if raw.trim().is_empty() => Some(RenderedHookOutput {
-            exit_code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-        }),
-        Some(_) => None,
     }
 }
 

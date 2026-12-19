@@ -98,32 +98,6 @@ describe('WebGL Context Pool & Terminal Input Policy', () => {
     expect(fake.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('guards against synchronous WebGL context loss fired during terminal.loadAddon', () => {
-    const pool = new WebglContextPool(4);
-    const fake = makeFakeWebglAddon();
-    const terminal = {
-      loadAddon: vi.fn(() => {
-        fake.triggerContextLoss();
-      }),
-    } as unknown as Terminal;
-    let mode: RendererMode = 'webgl';
-
-    const outcome = pool.acquire(
-      'slot-sync-loss',
-      terminal,
-      () => fake.addon,
-      (next) => {
-        mode = next;
-      },
-    );
-
-    expect(outcome.kind).toBe('fallback');
-    expect(mode).toBe('dom-fallback');
-    expect(pool.activeCount()).toBe(0);
-    expect(pool.hasActiveSlot('slot-sync-loss')).toBe(false);
-    expect(fake.dispose).toHaveBeenCalledTimes(1);
-  });
-
   it('preserves Windows IME composition and handles Shift+Enter & smart Ctrl+C/V', () => {
     expect(
       decideTerminalKeyAction({

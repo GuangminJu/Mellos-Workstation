@@ -45,18 +45,19 @@ export interface FocusBenchProps {
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onApproveWaiver: (
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onTrackInWatchlist: (thought: Thought, note: string) => Promise<void>;
+  readonly onError: (text: string) => void;
   readonly onSendBossMessage: (
     node: TreeNode,
     message: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }
 
 function boundaryPillClass(level: BoundaryLevel): string {
@@ -99,6 +100,7 @@ export function FocusBench(props: FocusBenchProps) {
     onApproveWaiver,
     onTrackInWatchlist,
     onSendBossMessage,
+    onError,
   } = props;
 
   const [bossMessage, setBossMessage] = useState('');
@@ -113,20 +115,15 @@ export function FocusBench(props: FocusBenchProps) {
     const file = extractClipboardImageFile(event.clipboardData);
     if (!file) return;
     event.preventDefault();
-    try {
-      const draft = await readFileAsScreenshotDraft(file);
-      setBossScreenshots((prev) => [...prev, draft]);
-    } catch {
-      // Ignore unreadable clipboard image.
-    }
+    await addScreenshotDraft(file);
   }
 
-  async function handleTerminalImagePaste(file: File) {
+  async function addScreenshotDraft(file: File) {
     try {
       const draft = await readFileAsScreenshotDraft(file);
       setBossScreenshots((prev) => [...prev, draft]);
-    } catch {
-      // Ignore unreadable clipboard image.
+    } catch (error) {
+      onError(`Pasted screenshot is unreadable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -136,13 +133,15 @@ export function FocusBench(props: FocusBenchProps) {
     if (!trimmed && bossScreenshots.length === 0) return;
     setSendingBoss(true);
     try {
-      await onSendBossMessage(
+      const delivered = await onSendBossMessage(
         selectedNode,
         trimmed || '[Screenshot attached by BOSS]',
         bossScreenshots,
       );
-      setBossMessage('');
-      setBossScreenshots([]);
+      if (delivered) {
+        setBossMessage('');
+        setBossScreenshots([]);
+      }
     } finally {
       setSendingBoss(false);
     }
@@ -172,6 +171,7 @@ export function FocusBench(props: FocusBenchProps) {
           onApproveWaiver={onApproveWaiver}
           onTrackInWatchlist={onTrackInWatchlist}
           onToggleSplitTerminal={onToggleSplit}
+          onError={onError}
         />
       )}
 
@@ -240,8 +240,9 @@ export function FocusBench(props: FocusBenchProps) {
             webglPool={webglPool}
             visible
             previewLines={previewTranscripts?.get(selectedNode.id) ?? null}
-            onScreenshotPaste={(file) => void handleTerminalImagePaste(file)}
+            onScreenshotPaste={(file) => void addScreenshotDraft(file)}
             onStatusChange={(stream, renderer) => setPrimaryStatus({ stream, renderer })}
+            onError={onError}
           />
         </div>
 
@@ -265,6 +266,7 @@ export function FocusBench(props: FocusBenchProps) {
               webglPool={webglPool}
               visible
               previewLines={previewTranscripts?.get(secondaryNode.id) ?? null}
+              onError={onError}
             />
           </div>
         )}

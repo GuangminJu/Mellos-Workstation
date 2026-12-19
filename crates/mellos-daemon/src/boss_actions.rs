@@ -1,22 +1,17 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use mellos_adapters::adapter::resolve_adapter;
-use mellos_adapters::capabilities::ImageDeliveryMode;
 use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemEventKind};
 use mellos_core::data::node::{
     AgentKind, DirectoryMode, GitMode, ManagedNode, ManagedNodeParams, NodeId,
 };
 use mellos_core::data::paths::{DirSegment, RelDirPath, RelGlob};
 use mellos_core::data::text::NonEmptyText;
-use mellos_core::data::thought::{NodeGateState, ParticipationMode, ThoughtLevel};
+use mellos_core::data::thought::{ParticipationMode, ThoughtLevel};
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::rules::directory_lifecycle::{
     CreateDirPlan, CreateDirSpec, PromoteChildSpec, PromoteLeafPlan, plan_create_dir,
     plan_promote_leaf,
 };
-use mellos_core::rules::scope_gate::{ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate};
-use mellos_metrics::cpp_plugin::audit_cpp_includes;
 use mellos_store::thoughts::ThoughtRepository;
 use mellos_store::timeline::{
     DecisionTimelineEntry, TimelineEntryId, TimelineEventKind, TimelineRepository,
@@ -30,18 +25,15 @@ use serde_json::json;
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::dto::{
     AntiDemoFindingDto, DirectoryModeDto, TimelineEntryDto, TreeNodeDto, VoiceConfigDto,
-    effective_git_mode,
 };
 use crate::events::ServerEvent;
-use crate::git_ops::{list_working_tree_changed_files, resolve_node_git_root};
 use crate::id_gen::{generate_non_empty_id, generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::{
-    BossInboxEvent, Orchestrator, StoredScreenshot, WorkspaceContext, sync_node_runtime_map,
-    tree_updated_event,
+    BossInboxEvent, Orchestrator, StoredScreenshot, WorkspaceContext,
 };
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::workspace_loader::{
-    load_workspace_from_disk, node_abs_dir, write_charter_md, write_node_toml, write_project_toml,
+    node_abs_dir, write_charter_md, write_node_toml, write_project_toml,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -139,7 +131,6 @@ pub struct ScreenshotResponse {
     pub file_path: String,
     pub mime_type: String,
     pub size_bytes: usize,
-    pub multimodal_delivery: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -243,6 +234,7 @@ impl Orchestrator {
             );
             let git_mode = existing.map_or(GitMode::Inherit, ManagedNode::git_mode);
             let watch_voice = existing.is_some_and(ManagedNode::watch_voice);
+            let agent_sandbox = existing.is_some_and(ManagedNode::agent_sandbox);
 
             let candidate = ManagedNode::new(ManagedNodeParams {
                 id: node_id.clone(),
@@ -253,6 +245,7 @@ impl Orchestrator {
                 fallback_agents: fallback_agents.clone(),
                 git_mode,
                 watch_voice,
+                agent_sandbox,
             })
             .map_err(|err| {
                 ApiError::unprocessable(
@@ -482,6 +475,7 @@ impl Orchestrator {
                 fallback_agents: node.fallback_agents().to_vec(),
                 git_mode: node.git_mode(),
                 watch_voice,
+                agent_sandbox: node.agent_sandbox(),
             })
             .map_err(|err| ApiError::internal(err.to_string()))?;
             Ok((ws.repo_root.clone(), updated))
@@ -688,26 +682,12 @@ impl Orchestrator {
         mime_type: &str,
         bytes: &[u8],
     ) -> Result<ScreenshotResponse, ApiError> {
-        let delivery = self.with_workspace(workspace_id, |ws| {
-            let node = ws.config.topology.get(node_id).ok_or_else(|| {
+        self.with_workspace(workspace_id, |ws| {
+            ws.config.topology.get(node_id).map(|_| ()).ok_or_else(|| {
                 ApiError::not_found(
                     ApiErrorCode::NodeNotFound,
                     format!("node '{node_id}' not found"),
                 )
-            })?;
-            let agent = ws
-                .nodes_runtime
-                .get(node_id)
-                .and_then(|l| l.active_agent.as_ref())
-                .or_else(|| node.agent());
-            let mode = agent
-                .and_then(|a| resolve_adapter(a, &self.custom_agents).ok())
-                .map_or(ImageDeliveryMode::EnvelopePathReference, |ad| {
-                    ad.capabilities().image_delivery_mode()
-                });
-            Ok(match mode {
-                ImageDeliveryMode::CliImageFlag => "cli_image_flag",
-                ImageDeliveryMode::EnvelopePathReference => "envelope_path_reference",
             })
         })?;
 
@@ -737,7 +717,6 @@ impl Orchestrator {
             file_path: saved_path.to_string_lossy().replace('\\', "/"),
             mime_type: mime_type.to_owned(),
             size_bytes,
-            multimodal_delivery: delivery,
         })
     }
 
@@ -797,95 +776,18 @@ impl Orchestrator {
         node_id: &NodeId,
     ) -> Result<NodeDiffGateResponse, ApiError> {
         let now = now_timestamp_ms();
-        let (git_root, tree, gate_state, waivers, findings) =
-            self.with_workspace(workspace_id, |ws| {
-                let node = ws.config.topology.get(node_id).ok_or_else(|| {
-                    ApiError::not_found(
-                        ApiErrorCode::NodeNotFound,
-                        format!("node '{node_id}' not found"),
-                    )
-                })?;
-                let eff_git = effective_git_mode(node, &ws.config.project);
-                let git_root = resolve_node_git_root(
-                    &ws.repo_root,
-                    &self.paths.worktrees_dir,
-                    workspace_id,
-                    &ws.branch,
-                    node_id,
-                    eff_git,
-                );
-                let gate = ws
-                    .nodes_runtime
-                    .get(node_id)
-                    .map_or(NodeGateState::Open, |l| l.gate_state.clone());
-                let waivers = self.collect_active_waivers(ws, now)?;
-                let findings = ws
-                    .last_anti_demo_findings
-                    .get(node_id)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok((
-                    git_root,
-                    ws.config.topology.clone(),
-                    gate,
-                    waivers,
-                    findings,
-                ))
-            })?;
-
-        let changed = list_working_tree_changed_files(&git_root);
-        let root_path = PathBuf::from(git_root.as_str());
-        let cpp_files: Vec<mellos_core::data::paths::RelFilePath> = changed
-            .iter()
-            .filter(|f| crate::metrics_collector::is_cpp_source_file(f))
-            .cloned()
-            .collect();
-        let cpp_audit =
-            audit_cpp_includes(&root_path, &tree, &cpp_files, &[]).unwrap_or_default();
-
-        let refs: Vec<mellos_core::rules::scope_gate::FileReference> = cpp_audit
-            .sandbox_violations
-            .iter()
-            .map(|sv| mellos_core::rules::scope_gate::FileReference {
-                source_file: sv.source_file.clone(),
-                referenced_path: sv.referenced_path.clone(),
-            })
-            .collect();
-
-        let outcome = evaluate_full_scope_gate(&tree, node_id, &changed, &refs, &gate_state, &waivers, now);
-        let (scope_gate_passed, violations, sandbox_violations) = match outcome {
-            ScopeGateOutcome::Passed { .. } => (true, Vec::new(), Vec::new()),
-            ScopeGateOutcome::Blocked { violations: items } => {
-                let mut write_viols = Vec::new();
-                let mut sb_viols = Vec::new();
-                for item in items {
-                    match item {
-                        ScopeViolation::WriteDenied { file, .. } => {
-                            write_viols.push(file.as_str().to_owned());
-                        }
-                        ScopeViolation::SandboxReferenceForbidden {
-                            source_file,
-                            referenced_path,
-                            ..
-                        } => {
-                            sb_viols.push(format!(
-                                "{} -> {}",
-                                source_file.as_str(),
-                                referenced_path.as_str()
-                            ));
-                        }
-                    }
-                }
-                (false, write_viols, sb_viols)
-            }
-        };
+        let inputs = self.snapshot_scope_gate_inputs(workspace_id, node_id, now)?;
+        let findings = self.with_workspace(workspace_id, |ws| {
+            Ok(ws.last_anti_demo_findings.get(node_id).cloned().unwrap_or_default())
+        })?;
+        let report = self.run_scope_gate(workspace_id, node_id, &inputs, now)?;
 
         Ok(NodeDiffGateResponse {
             node_id: node_id.clone(),
-            changed_files: changed.iter().map(|p| p.as_str().to_owned()).collect(),
-            scope_gate_passed,
-            violations,
-            sandbox_violations,
+            scope_gate_passed: report.passed(),
+            changed_files: report.changed_paths,
+            violations: report.violating_paths,
+            sandbox_violations: report.sandbox_violations,
             anti_demo_findings: findings.iter().map(AntiDemoFindingDto::from).collect(),
         })
     }
@@ -984,18 +886,17 @@ impl Orchestrator {
                 for nid in node_ids {
                     if let Some(live) = ws.nodes_runtime.get_mut(&nid) {
                         if req.active {
-                            live.gate_state = NodeGateState::EmergencyBrake {
-                                reason: reason.clone(),
-                            };
                             paused_node_count += 1;
-                        } else if matches!(live.gate_state, NodeGateState::EmergencyBrake { .. }) {
-                            live.gate_state = NodeGateState::Open;
                         }
                         events.push(ServerEvent::NodeRuntimeChanged {
                             node_id: nid.clone(),
                             branch: ws.branch.as_str().to_owned(),
                             runtime_state: live.runtime_state,
-                            gate_state: live.gate_state.clone(),
+                            gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                             agent: live.active_agent.clone(),
                             active_pty_id: live
                                 .active_pty_id
@@ -1175,30 +1076,6 @@ impl Orchestrator {
             entries: filtered,
             next_cursor: None,
         })
-    }
-
-    pub(crate) fn commit_disk_reload_after_mutation(
-        &self,
-        workspace_id: &WorkspaceId,
-    ) -> Result<(), ApiError> {
-        let now = now_timestamp_ms();
-        let repo_root = self.with_workspace(workspace_id, |ws| Ok(ws.repo_root.clone()))?;
-        let next = load_workspace_from_disk(&repo_root).map_err(|err| {
-            ApiError::unprocessable(
-                ApiErrorCode::TopologyValidationFailed,
-                err.to_string(),
-                json!({}),
-            )
-        })?;
-        let evt = self.with_workspace_mut(workspace_id, |ws| {
-            ws.config = next;
-            ws.topology_error = None;
-            sync_node_runtime_map(ws, now);
-            let snap = self.build_tree_snapshot_locked(ws)?;
-            Ok(tree_updated_event(&snap))
-        })?;
-        let _ = self.events.publish(workspace_id.clone(), evt);
-        Ok(())
     }
 }
 

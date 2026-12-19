@@ -331,7 +331,6 @@ impl Orchestrator {
         let soft_pause_lifted = self.with_workspace_mut(&principal.workspace_id, |ws| {
             let mut lifted = false;
             if !requires_boss_confirm
-                && !ws.emergency_brake_active
                 && let Some(live) = ws.nodes_runtime.get_mut(thought.node_id())
                 && matches!(&live.gate_state, NodeGateState::SoftPaused { thought_id, .. } if thought_id == &tid)
             {
@@ -394,7 +393,11 @@ impl Orchestrator {
                 node_id: principal.node_id.clone(),
                 branch: ws.branch.as_str().to_owned(),
                 runtime_state: live.runtime_state,
-                gate_state: live.gate_state.clone(),
+                gate_state: crate::orchestrator::effective_gate_state(
+                    ws.emergency_brake_active,
+                    ws.emergency_brake_reason.as_ref(),
+                    &live.gate_state,
+                ),
                 agent: live.active_agent.clone(),
                 active_pty_id: live.active_pty_id.as_ref().map(|p| p.as_str().to_owned()),
                 session_id: live.session_id.as_ref().map(|s| s.as_str().to_owned()),
@@ -484,7 +487,7 @@ impl Orchestrator {
         )
         .map_err(|err| ApiError::internal(err.to_string()))?;
 
-        self.commit_disk_reload_after_mutation(&principal.workspace_id)?;
+        self.reload_workspace(&principal.workspace_id)?;
 
         Ok(json!({
             "created_node_id": new_node.id(),
@@ -538,7 +541,7 @@ impl Orchestrator {
                     std::fs::remove_dir(&abs)
                         .map_err(|err| ApiError::internal(format!("failed deleting empty dir: {err}")))?;
                 }
-                let _ = self.commit_disk_reload_after_mutation(&principal.workspace_id);
+                self.reload_workspace(&principal.workspace_id)?;
                 Ok(json!({
                     "status": "deleted",
                     "approval_id": null,

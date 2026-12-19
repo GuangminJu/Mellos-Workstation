@@ -192,12 +192,28 @@ impl GitMode {
     }
 }
 
+/// How a node's writes are kept inside its directory. The Scope Gate audits every level;
+/// the levels differ in what stops a write before the gate sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryLevel {
+    /// The node works in its own worktree; other nodes' files are not there to write.
     Strict,
+    /// Shared worktree, but the agent's OS sandbox confines writes to its working directory.
     Guarded,
+    /// Shared worktree, unconfined agent: only the Scope Gate catches a stray write.
     Audited,
+}
+
+impl BoundaryLevel {
+    #[must_use]
+    pub const fn of(effective_git_mode: GitMode, agent_sandbox: bool) -> Self {
+        match (effective_git_mode, agent_sandbox) {
+            (GitMode::PerNodeWorktree, _) => Self::Strict,
+            (GitMode::SingleWorktree | GitMode::Inherit, true) => Self::Guarded,
+            (GitMode::SingleWorktree | GitMode::Inherit, false) => Self::Audited,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -300,6 +316,7 @@ pub struct ManagedNode {
     fallback_agents: Vec<AgentKind>,
     git_mode: GitMode,
     watch_voice: bool,
+    agent_sandbox: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +329,8 @@ pub struct ManagedNodeParams {
     pub fallback_agents: Vec<AgentKind>,
     pub git_mode: GitMode,
     pub watch_voice: bool,
+    /// Run the node's agent inside the agent's own OS sandbox.
+    pub agent_sandbox: bool,
 }
 
 impl ManagedNode {
@@ -373,6 +392,7 @@ impl ManagedNode {
             fallback_agents: params.fallback_agents,
             git_mode: params.git_mode,
             watch_voice: params.watch_voice,
+            agent_sandbox: params.agent_sandbox,
         })
     }
 
@@ -414,5 +434,10 @@ impl ManagedNode {
     #[must_use]
     pub const fn watch_voice(&self) -> bool {
         self.watch_voice
+    }
+
+    #[must_use]
+    pub const fn agent_sandbox(&self) -> bool {
+        self.agent_sandbox
     }
 }

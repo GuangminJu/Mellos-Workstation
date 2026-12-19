@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::data::node::NodeId;
-use crate::data::paths::RelFilePath;
+use crate::data::paths::{PathError, RelFilePath};
 use crate::data::thought::NodeGateState;
 use crate::data::timestamp::TimestampMs;
 use crate::data::tree::TreeTopology;
@@ -15,12 +15,36 @@ pub struct FileReference {
     pub referenced_path: RelFilePath,
 }
 
+/// One repository path reported as changed since a session's base commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangedPath {
+    File(RelFilePath),
+    Protected { raw: String, error: PathError },
+}
+
+impl ChangedPath {
+    #[must_use]
+    pub fn classify(raw: &str) -> Self {
+        match RelFilePath::parse(raw) {
+            Ok(file) => Self::File(file),
+            Err(error) => Self::Protected {
+                raw: raw.to_owned(),
+                error,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "violation", rename_all = "snake_case")]
 pub enum ScopeViolation {
     WriteDenied {
         file: RelFilePath,
         decision: WriteAccessDecision,
+    },
+    ProtectedPathChanged {
+        path: String,
+        reason: String,
     },
     SandboxReferenceForbidden {
         source_node: NodeId,
@@ -49,12 +73,13 @@ impl ScopeGateOutcome {
     }
 }
 
-/// Evaluates whether a set of changed files passes the non-bypassable Scope Gate for `actor`.
+/// Evaluates whether every path changed since the actor's base commit lies within its write scope.
+/// Governance metadata and any path that is not an ordinary repository file always block.
 #[must_use]
 pub fn evaluate_scope_gate(
     tree: &TreeTopology,
     actor: &NodeId,
-    changed_files: &[RelFilePath],
+    changed_paths: &[ChangedPath],
     gate_state: &NodeGateState,
     waivers: &[Waiver],
     now: TimestampMs,
@@ -62,7 +87,17 @@ pub fn evaluate_scope_gate(
     let mut violations = Vec::new();
     let mut waived_files = Vec::new();
 
-    for file in changed_files {
+    for changed in changed_paths {
+        let file = match changed {
+            ChangedPath::File(file) => file,
+            ChangedPath::Protected { raw, error } => {
+                violations.push(ScopeViolation::ProtectedPathChanged {
+                    path: raw.clone(),
+                    reason: error.to_string(),
+                });
+                continue;
+            }
+        };
         let decision = evaluate_write_access(tree, actor, file, gate_state, waivers, now);
         match decision {
             WriteAccessDecision::Allowed => {}
@@ -80,7 +115,7 @@ pub fn evaluate_scope_gate(
 
     if violations.is_empty() {
         ScopeGateOutcome::Passed {
-            verified_files: changed_files.len(),
+            verified_files: changed_paths.len(),
             waived_files,
         }
     } else {
@@ -125,7 +160,7 @@ pub fn evaluate_sandbox_references(
 pub fn evaluate_full_scope_gate(
     tree: &TreeTopology,
     actor: &NodeId,
-    changed_files: &[RelFilePath],
+    changed_paths: &[ChangedPath],
     references: &[FileReference],
     gate_state: &NodeGateState,
     waivers: &[Waiver],
@@ -134,7 +169,7 @@ pub fn evaluate_full_scope_gate(
     let mut violations = Vec::new();
     let mut waived_files = Vec::new();
 
-    match evaluate_scope_gate(tree, actor, changed_files, gate_state, waivers, now) {
+    match evaluate_scope_gate(tree, actor, changed_paths, gate_state, waivers, now) {
         ScopeGateOutcome::Passed {
             waived_files: wf, ..
         } => {
@@ -149,7 +184,7 @@ pub fn evaluate_full_scope_gate(
 
     if violations.is_empty() {
         ScopeGateOutcome::Passed {
-            verified_files: changed_files.len(),
+            verified_files: changed_paths.len(),
             waived_files,
         }
     } else {

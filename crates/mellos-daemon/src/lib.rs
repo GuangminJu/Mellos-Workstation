@@ -15,6 +15,8 @@ pub mod id_gen;
 pub mod metrics_collector;
 pub mod orchestrator;
 pub mod runtime_files;
+mod scope_gate_run;
+mod terminal_delivery;
 pub mod security;
 pub mod server;
 pub mod session_lifecycle;

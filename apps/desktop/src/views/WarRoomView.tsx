@@ -21,17 +21,18 @@ export interface WarRoomViewProps {
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onApproveWaiverFromConflict: (
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onTrackInWatchlist: (thought: Thought, note: string) => Promise<void>;
   readonly onApproveDelete: (approval: DirectoryDeleteApproval, note: string) => Promise<void>;
   readonly onRejectDelete: (approval: DirectoryDeleteApproval, reason: string) => Promise<void>;
   readonly onApproveWaiver: (waiver: Waiver, note: string) => Promise<void>;
   readonly onRejectWaiver: (waiver: Waiver, reason: string) => Promise<void>;
+  readonly onError: (text: string) => void;
 }
 
 const FILTER_LABELS: readonly { readonly id: 'all' | TriageCategory; readonly label: string }[] = [
@@ -72,6 +73,7 @@ export function WarRoomView(props: WarRoomViewProps) {
     onRejectDelete,
     onApproveWaiver,
     onRejectWaiver,
+    onError,
   } = props;
 
   const [filter, setFilter] = useState<'all' | TriageCategory>('all');
@@ -203,6 +205,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                   onApproveWaiver={onApproveWaiverFromConflict}
                   onTrackInWatchlist={onTrackInWatchlist}
                   onToggleSplitTerminal={() => onJumpToStudio(selectedItem.nodeId)}
+                  onError={onError}
                 />
               </div>
             )}

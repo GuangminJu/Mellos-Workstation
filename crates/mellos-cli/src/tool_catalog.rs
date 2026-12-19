@@ -19,7 +19,7 @@ pub const GOVERNANCE_TOOL_NAMES: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct McpToolDescriptor {
+pub struct ToolDescriptor {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
@@ -29,12 +29,12 @@ pub fn is_known_governance_tool(name: &str) -> bool {
     GOVERNANCE_TOOL_NAMES.contains(&name)
 }
 
-/// Returns the complete catalog of 12 core governance tools + `run_build_test` matching
-/// `docs/plans/wire-protocol.md` §5.
+/// The governance tools an agent calls with `mellos tool <name> --json '<payload>'`, each with
+/// the JSON schema of its payload.
 #[allow(clippy::too_many_lines)]
-pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
+pub fn all_tools() -> Vec<ToolDescriptor> {
     vec![
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "share_thought",
             description: "Share a concise human-prose note, yellow hesitation, or red alert (<= 140 chars) with file evidence; linking related_order_id on red opens the Conflict Comparison Card.",
             input_schema: json!({
@@ -76,7 +76,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["level", "category", "summary", "evidence"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "resolve_thought",
             description: "Resolve an open thought after the concern has been addressed or ruled on.",
             input_schema: json!({
@@ -88,7 +88,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["thought_id", "resolution"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "report_status",
             description: "Report a brief status update (<= 200 chars) and runtime state hint.",
             input_schema: json!({
@@ -103,7 +103,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["summary", "state_hint"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "create_directory_unit",
             description: "Manager-only: create a managed subdirectory declaring one of the five directory modes (manager, leaf, contract, frozen, sandbox).",
             input_schema: json!({
@@ -125,7 +125,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["parent_node", "name", "mode", "mission", "non_goals"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "request_delete_directory",
             description: "Manager-only: request deletion of a subdirectory. Empty unmanaged directories delete immediately; non-empty or managed directories always require BOSS approval.",
             input_schema: json!({
@@ -137,7 +137,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["target_rel_path", "reason"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "promote_leaf_to_manager",
             description: "Parent Manager-only: atomically promote a Leaf node into a Manager and designate child subdirectories as Leaf units.",
             input_schema: json!({
@@ -163,7 +163,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["target_node", "own_writable_globs", "child_specs"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "open_work_order",
             description: "Open a structured work order to a child or peer directory unit (optionally linked via group_id).",
             input_schema: json!({
@@ -182,7 +182,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["to_node", "title", "intent", "acceptance_criteria"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "respond_work_order",
             description: "Accept, counter, or formally reject a work order (reject requires non-empty violated_rule, alternative, and tradeoff).",
             input_schema: json!({
@@ -198,7 +198,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["order_id", "action", "reason"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "list_inbox",
             description: "List assigned work orders, BOSS events, and conflict rulings for this directory unit.",
             input_schema: json!({
@@ -212,7 +212,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": []
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "complete_work_order",
             description: "Submit a completed work order for Scope Gate + Sandbox isolation verification.",
             input_schema: json!({
@@ -225,7 +225,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["order_id", "summary", "verification_notes"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "request_waiver",
             description: "Request a time-bounded rule waiver requiring explicit BOSS approval.",
             input_schema: json!({
@@ -243,7 +243,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["rule", "reason", "expires_at", "scope_files"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "get_tree_topology",
             description: "Inspect the current branch directory organization tree, five-mode boundaries, and active alerts.",
             input_schema: json!({
@@ -254,7 +254,7 @@ pub fn all_mcp_tools() -> Vec<McpToolDescriptor> {
                 "required": ["scope"]
             }),
         },
-        McpToolDescriptor {
+        ToolDescriptor {
             name: "run_build_test",
             description: "Submit a build/test run through mellosd's serialized singleflight runner with resolve_owner error attribution.",
             input_schema: json!({

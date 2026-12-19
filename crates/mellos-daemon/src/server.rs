@@ -173,7 +173,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
                     orch_for_watcher.handle_branch_check(&workspace_id);
                 }
                 WorkspaceWatchSignal::ConfigChanged { workspace_id } => {
-                    let _ = orch_for_watcher.reload_workspace(&workspace_id);
+                    if let Err(err) = orch_for_watcher.note_disk_config_change(&workspace_id) {
+                        eprintln!("mellosd: cannot compare governance files for {}: {}", workspace_id.as_str(), err.message);
+                    }
                 }
             }
         }

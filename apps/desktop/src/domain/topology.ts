@@ -89,6 +89,7 @@ export interface TreeSnapshot {
   readonly unmanaged_dirs: readonly UnmanagedDir[];
   readonly dependency_edges: readonly DependencyEdge[];
   readonly topology_error: string | null;
+  readonly disk_config_pending: string | null;
 }
 
 export interface CharterChainEntry {

@@ -58,6 +58,7 @@ pub enum SystemEventKind {
     BranchSwitched,
     EmergencyBrake,
     HandoffInitiated,
+    SessionBrief,
 }
 
 impl SystemEventKind {
@@ -73,6 +74,7 @@ impl SystemEventKind {
             "branch_switched" => Some(Self::BranchSwitched),
             "emergency_brake" => Some(Self::EmergencyBrake),
             "handoff_initiated" => Some(Self::HandoffInitiated),
+            "session_brief" => Some(Self::SessionBrief),
             _ => None,
         }
     }
@@ -89,6 +91,7 @@ impl SystemEventKind {
             Self::BranchSwitched => "branch_switched",
             Self::EmergencyBrake => "emergency_brake",
             Self::HandoffInitiated => "handoff_initiated",
+            Self::SessionBrief => "session_brief",
         }
     }
 }
@@ -169,33 +172,54 @@ pub struct Envelope {
     pub created_at: TimestampMs,
 }
 
+/// Where the recipient should answer an envelope, derived from who sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyRoute {
+    /// The BOSS reads this terminal, so answer in it.
+    ThisTerminal,
+    /// Answer on the work order through the Mellos tools.
+    WorkOrder(WorkOrderId),
+    /// Answer the sending node by opening or updating a work order to it.
+    OpenWorkOrderTo(NodeId),
+    /// A notice; nothing to answer.
+    NoReply,
+}
+
 impl Envelope {
     #[must_use]
-    pub fn format_header(&self) -> String {
-        let mut header = format!("[MELLOS EVENT | WHO: {}", self.sender.label());
-        if let Some(order_id) = &self.active_order_id {
-            header.push_str(" | ACTIVE_ORDER: ");
-            header.push_str(order_id.as_str());
+    pub fn reply_route(&self) -> ReplyRoute {
+        match (&self.sender, &self.active_order_id) {
+            (_, Some(order)) => ReplyRoute::WorkOrder(order.clone()),
+            (SenderIdentity::Boss { .. }, None) => ReplyRoute::ThisTerminal,
+            (SenderIdentity::Manager { node_id } | SenderIdentity::Peer { node_id }, None) => {
+                ReplyRoute::OpenWorkOrderTo(node_id.clone())
+            }
+            (SenderIdentity::System { .. }, None) => ReplyRoute::NoReply,
         }
-        header.push(']');
-        header
     }
 
+    /// Renders the envelope as terminal input. Only Mellos writes the bracketed header and
+    /// reply lines; every body line is quoted with `> `, so a sender cannot forge a header.
     #[must_use]
     pub fn format_rendered(&self) -> String {
-        let tag = match &self.sender {
-            SenderIdentity::Boss { .. } => "BOSS",
-            SenderIdentity::Manager { .. } => "MANAGER",
-            SenderIdentity::Peer { .. } => "PEER",
-            SenderIdentity::System { .. } => "SYSTEM",
-        };
-        let mut out = self.format_header();
-        for path in &self.image_attachments {
-            out.push_str("\n[IMAGE_ATTACHMENT: ");
-            out.push_str(path.as_str());
-            out.push(']');
+        let mut out = format!("[MELLOS MESSAGE | FROM: {}", self.sender.label());
+        if let Some(order_id) = &self.active_order_id {
+            let _ = write!(out, " | ORDER: {}", order_id.as_str());
         }
-        let _ = write!(out, "\n[{tag}]: {}", self.body.as_str());
+        let _ = write!(out, " | AT: {}]", self.created_at.to_rfc3339());
+        for line in self.body.as_str().lines() {
+            let _ = write!(out, "\n> {line}");
+        }
+        for path in &self.image_attachments {
+            let _ = write!(out, "\n[IMAGE: {}]", path.as_str());
+        }
+        let reply = match self.reply_route() {
+            ReplyRoute::ThisTerminal => "answer the BOSS in this terminal".to_owned(),
+            ReplyRoute::WorkOrder(order) => format!("respond on work order {}", order.as_str()),
+            ReplyRoute::OpenWorkOrderTo(node) => format!("open or update a work order to {node}"),
+            ReplyRoute::NoReply => "none needed".to_owned(),
+        };
+        let _ = write!(out, "\n[REPLY: {reply}]");
         out
     }
 }

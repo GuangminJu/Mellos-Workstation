@@ -3,6 +3,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod input_injection;
 pub mod job_object;
 pub mod protocol;
 pub mod registry;

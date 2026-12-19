@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
-use mellos_adapters::capabilities::HookDecisionFormat;
 use mellos_adapters::generic::{CustomAgentRegistry, CustomAgentSpec};
 use mellos_core::data::node::{CustomAgentName, NodeId};
 use mellos_core::data::paths::RepoRoot;
@@ -55,13 +54,9 @@ fn build_test_custom_agents() -> CustomAgentRegistry {
             name: CustomAgentName::parse(name).expect("valid custom agent"),
             program: program.clone(),
             start_args: start_args.clone(),
-            resume_args: None,
-            resume_last_args: None,
-            image_arg_flag: None,
+            continue_args: None,
+            sandbox_args: None,
             headless_args: None,
-            supports_hooks: true,
-            supports_mcp: true,
-            hook_format: HookDecisionFormat::Exit2OrJson,
             extra_env: BTreeMap::new(),
         });
     }
@@ -302,7 +297,7 @@ impl TestFixture {
                 workspace_id: WorkspaceId::parse(&self.workspace_id).expect("ws"),
                 branch: NonEmptyText::parse("main").expect("branch"),
                 node_id: NodeId::parse(node_id).expect("node"),
-                session_id: NonEmptyText::parse("sess_e2e").expect("sess"),
+                launch_id: NonEmptyText::parse("sess_e2e").expect("sess"),
             })
             .expect("issue agent token")
     }
@@ -548,21 +543,6 @@ async fn open_path_walkup_live_pty_reuse_and_direct_ws_pty_streaming() {
     fx.shutdown_daemon().await;
 }
 
-async fn call_write_hook(fx: &TestFixture, token: &str, agent: &str, rel_path: &str) -> Value {
-    call_hook(
-        fx,
-        token,
-        json!({
-            "agent": agent,
-            "event": "pre_tool_use",
-            "tool_name": "WriteFile",
-            "target_paths": [fx.repo_dir.join(rel_path).to_string_lossy()],
-            "command_line": null
-        }),
-    )
-    .await
-}
-
 async fn verify_non_empty_dir_delete_gate(fx: &TestFixture, source_mgr_tok: &str) {
     let del_req = call_agent_tool(
         fx,
@@ -598,87 +578,35 @@ async fn verify_non_empty_dir_delete_gate(fx: &TestFixture, source_mgr_tok: &str
 }
 
 #[tokio::test]
-async fn hooks_boundaries_soft_pause_emergency_brake_and_non_empty_dir_delete_gate() {
+async fn cross_boundary_write_fails_the_scope_gate_and_non_empty_dir_delete_needs_boss() {
     let mut fx = boot_fixture().await;
-    let game_tok = fx.issue_agent_token("source/game-core");
-    let render_tok = fx.issue_agent_token("source/rendering");
     let source_mgr_tok = fx.issue_agent_token("source");
 
-    // 1. Own subtree write allowed; cross-boundary write denied with suggested_action.
-    let own_ok = call_write_hook(&fx, &game_tok, "codex", "Source/GameCore/Combat/Hit.cpp").await;
-    assert_eq!(own_ok["decision"], "allow");
-
-    let cross_deny = call_write_hook(&fx, &game_tok, "codex", "Source/Rendering/Shader.cpp").await;
-    assert_eq!(cross_deny["decision"], "deny");
-    assert_eq!(cross_deny["suggested_action"]["tool"], "open_work_order");
-    assert_eq!(cross_deny["suggested_action"]["to_node"], "source/rendering");
-
-    // 2. Formal node cannot touch Sandbox; Manager cannot invade managed child subtree.
-    assert_eq!(
-        call_write_hook(&fx, &game_tok, "codex", "Prototypes/Test.cpp").await["decision"],
-        "deny"
-    );
-    assert_eq!(
-        call_write_hook(&fx, &source_mgr_tok, "agy", "Source/GameCore/Combat/Hit.cpp").await
-            ["decision"],
-        "deny"
-    );
-
-    // 3. Dangerous git push command denied.
-    let push_deny = call_hook(
-        &fx,
-        &game_tok,
-        json!({
-            "agent": "claude",
-            "event": "pre_tool_use",
-            "tool_name": "Bash",
-            "target_paths": [],
-            "command_line": "git push origin main"
-        }),
-    )
-    .await;
-    assert_eq!(push_deny["decision"], "deny");
-
-    // 4. Red thought triggers Soft-Pause blocking writes to GameCore's own files.
-    let red_res = call_agent_tool(
-        &fx,
-        &game_tok,
-        "share_thought",
-        json!({
-            "level": "red",
-            "category": "generality_erosion",
-            "summary": "Repeated item-slot special cases eroding combat formula generality.",
-            "evidence": ["Source/GameCore/Combat/Hit.cpp"]
-        }),
-    )
-    .await;
-    assert_eq!(red_res["result"]["soft_paused"], true);
-    assert_eq!(
-        call_write_hook(&fx, &game_tok, "codex", "Source/GameCore/Combat/Hit.cpp").await
-            ["decision"],
-        "deny"
-    );
-
-    // 5. Emergency Brake blocks writes across ALL nodes (including unaffected Rendering).
-    let brake_on = fx
+    fs::write(fx.repo_dir.join("Source/Rendering/Shader.cpp"), "// written from GameCore\n")
+        .expect("cross-boundary write");
+    let gate: Value = fx
         .client
-        .post(format!(
-            "{}/api/v1/workspaces/{}/emergency-brake",
+        .get(format!(
+            "{}/api/v1/workspaces/{}/nodes/source%2Fgame-core/diff-gate",
             fx.base_url(),
             fx.workspace_id
         ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
-        .json(&json!({ "active": true, "reason": "BOSS architecture audit", "scope": "workspace" }))
         .send()
         .await
-        .expect("brake on");
-    assert_eq!(brake_on.status(), StatusCode::OK);
-    assert_eq!(
-        call_write_hook(&fx, &render_tok, "codex", "Source/Rendering/Shader.cpp").await["decision"],
-        "deny"
+        .expect("diff gate")
+        .json()
+        .await
+        .expect("diff gate json");
+    assert_eq!(gate["scope_gate_passed"], false);
+    assert!(
+        gate["violations"]
+            .as_array()
+            .expect("violations")
+            .iter()
+            .any(|v| v.as_str().is_some_and(|v| v.contains("Source/Rendering/Shader.cpp")))
     );
 
-    // 6. Non-empty directory delete by Manager MUST require BOSS approval.
     verify_non_empty_dir_delete_gate(&fx, &source_mgr_tok).await;
     fx.shutdown_daemon().await;
 }
@@ -686,7 +614,6 @@ async fn hooks_boundaries_soft_pause_emergency_brake_and_non_empty_dir_delete_ga
 async fn verify_conflict_ruling_and_causal_timeline(
     fx: &TestFixture,
     source_tok: &str,
-    game_tok: &str,
     order_id: &str,
     thought_id: &str,
 ) {
@@ -733,11 +660,6 @@ async fn verify_conflict_ruling_and_causal_timeline(
     let parent_dec = fs::read_to_string(fx.repo_dir.join("Source/.mellos/DECISIONS.md"))
         .expect("parent DECISIONS.md");
     assert!(parent_dec.contains("ModifierTag"));
-
-    assert_eq!(
-        call_write_hook(fx, game_tok, "codex", "Source/GameCore/Combat/Hit.cpp").await["decision"],
-        "allow"
-    );
 
     let timeline: Value = fx
         .client
@@ -861,7 +783,7 @@ async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
     assert_eq!(source_node["effective_pulse"], "red");
     assert_eq!(source_node["bubbled_red_count"], 1);
 
-    verify_conflict_ruling_and_causal_timeline(&fx, &source_tok, &game_tok, &order_id, &thought_id)
+    verify_conflict_ruling_and_causal_timeline(&fx, &source_tok, &order_id, &thought_id)
         .await;
     let _ = ev_ws.close(None).await;
     fx.shutdown_daemon().await;
@@ -951,10 +873,6 @@ async fn verify_waiver_and_screenshot(fx: &TestFixture, game_tok: &str) {
         .await
         .expect("approve waiver");
     assert_eq!(approve_wvr.status(), StatusCode::OK);
-    assert_eq!(
-        call_write_hook(fx, game_tok, "codex", "Source/Rendering/Shader.cpp").await["decision"],
-        "allow"
-    );
 
     let png_stub = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nMELLOS");
     let shot_resp = fx
@@ -1067,7 +985,8 @@ async fn verify_sqlite_wal_reboot_recovery(fx: &mut TestFixture, game_tok: &str)
     assert_eq!(gc_after["own_pulse"], "red");
     assert_eq!(gc_after["runtime_state"], "Dormant");
     assert_eq!(gc_after["gate_state"]["kind"], "emergency_brake");
-    assert!(gc_after["session_id"].is_string());
+    // The last launch survives the reboot, so the next wake continues the node's conversation.
+    assert!(gc_after["session_id"].as_str().is_some_and(|id| id.starts_with("launch")));
 
     let root_after = nodes_after.iter().find(|n| n["id"] == "root").expect("root");
     assert_eq!(root_after["effective_pulse"], "red");
@@ -1095,109 +1014,6 @@ fn workstation_dogfooding_topology_loads_cleanly() {
     let loaded = load_workspace_from_disk(&repo_root).expect("load real workstation .mellos/");
     assert_eq!(loaded.topology.root_id().as_str(), "root");
     assert_eq!(loaded.topology.nodes().count(), 14);
-}
-
-#[tokio::test]
-async fn audit_hooks_read_only_sandbox_isolation_and_trailing_slash_empty_delete() {
-    let mut fx = boot_fixture().await;
-    let game_tok = fx.issue_agent_token("source/game-core");
-    let proto_tok = fx.issue_agent_token("prototypes");
-
-    // Upload a BOSS screenshot under paths.tmp_dir and create a Contract header + empty dir.
-    fs::write(fx.repo_dir.join("Source/Shared/Contract.h"), "struct Tag {};\n").expect("contract");
-    fs::create_dir_all(fx.repo_dir.join("Source/GameCore/EmptyTmp")).expect("empty tmp");
-    let png_stub = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nMELLOS");
-    let shot_json: Value = fx
-        .client
-        .post(format!(
-            "{}/api/v1/workspaces/{}/nodes/source%2Fgame-core/screenshot",
-            fx.base_url(),
-            fx.workspace_id
-        ))
-        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
-        .json(&json!({ "mime_type": "image/png", "data_base64": png_stub }))
-        .send()
-        .await
-        .expect("upload shot")
-        .json()
-        .await
-        .expect("shot json");
-    let shot_path = shot_json["file_path"].as_str().expect("shot path");
-
-    // Trigger Soft-Pause on GameCore.
-    let _ = call_agent_tool(
-        &fx,
-        &game_tok,
-        "share_thought",
-        json!({
-            "level": "red",
-            "category": "generality_erosion",
-            "summary": "Pause writes while still allowing read-only inspection.",
-            "evidence": ["Source/GameCore/Combat/Hit.cpp"]
-        }),
-    )
-    .await;
-
-    // Read-only tools succeed on Contract headers, .mellos/CHARTER.md, and BOSS screenshots even while Soft-Paused.
-    for (tool, target) in [
-        ("Read", fx.repo_dir.join("Source/Shared/Contract.h").to_string_lossy().into_owned()),
-        ("Read", fx.repo_dir.join("Source/GameCore/.mellos/CHARTER.md").to_string_lossy().into_owned()),
-        ("Read", shot_path.to_owned()),
-        ("Grep", fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp").to_string_lossy().into_owned()),
-    ] {
-        let res = call_hook(
-            &fx,
-            &game_tok,
-            json!({ "agent": "claude", "event": "pre_tool_use", "tool_name": tool, "target_paths": [target] }),
-        )
-        .await;
-        assert_eq!(res["decision"], "allow", "expected read tool {tool} on {target} allowed");
-    }
-
-    // Formal -> Sandbox read AND Sandbox -> Formal read MUST be denied.
-    let formal_read_sb = call_hook(
-        &fx,
-        &game_tok,
-        json!({
-            "agent": "claude",
-            "event": "pre_tool_use",
-            "tool_name": "Read",
-            "target_paths": [fx.repo_dir.join("Prototypes/Test.cpp").to_string_lossy()]
-        }),
-    )
-    .await;
-    assert_eq!(formal_read_sb["decision"], "deny");
-
-    let sb_read_formal = call_hook(
-        &fx,
-        &proto_tok,
-        json!({
-            "agent": "claude",
-            "event": "pre_tool_use",
-            "tool_name": "Read",
-            "target_paths": [fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp").to_string_lossy()]
-        }),
-    )
-    .await;
-    assert_eq!(sb_read_formal["decision"], "deny");
-
-    // Empty unmanaged directory delete with trailing slash is allowed when gate is open (Rendering).
-    let render_tok = fx.issue_agent_token("source/rendering");
-    fs::create_dir_all(fx.repo_dir.join("Source/Rendering/EmptyDir")).expect("render empty");
-    let trailing_del = call_hook(
-        &fx,
-        &render_tok,
-        json!({
-            "agent": "claude",
-            "event": "pre_tool_use",
-            "tool_name": "DeleteDirectory",
-            "target_paths": ["Source/Rendering/EmptyDir/"]
-        }),
-    )
-    .await;
-    assert_eq!(trailing_del["decision"], "allow");
-
-    fx.shutdown_daemon().await;
 }
 
 async fn open_second_workspace_in_daemon(fx: &TestFixture) -> String {
@@ -1448,19 +1264,6 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
     assert_eq!(approved_list["approvals"][0]["status"], "approved");
 
     fx.shutdown_daemon().await;
-}
-
-async fn call_hook(fx: &TestFixture, agent_token: &str, payload: Value) -> Value {
-    let resp = fx
-        .client
-        .post(format!("{}/api/v1/agent/hook", fx.base_url()))
-        .header("Authorization", format!("Bearer {agent_token}"))
-        .json(&payload)
-        .send()
-        .await
-        .expect("call hook");
-    assert_eq!(resp.status(), StatusCode::OK);
-    resp.json().await.expect("hook json")
 }
 
 async fn call_agent_tool(fx: &TestFixture, agent_token: &str, tool: &str, payload: Value) -> Value {

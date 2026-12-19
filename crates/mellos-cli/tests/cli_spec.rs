@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::Instant;
 
 use clap::Parser;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -14,16 +13,14 @@ use mellos_cli::attach_cmd::{
     AttachError, KeyAction, LocalInputEvent, attach_pty, drive_pty_ws_stream, encode_key_event,
 };
 use mellos_cli::credentials::{
-    DaemonRuntimePaths, RedactedDaemonKey, RedactedSessionToken, RedactedWsTicket,
+    RedactedDaemonKey, RedactedSessionToken, RedactedWsTicket,
 };
 use mellos_cli::daemon_client::{
     AgentDaemonClient, BossDaemonClient, DaemonClientError, DaemonDiscovery, OpenOutcomeKind,
     OpenPathResponse,
 };
-use mellos_cli::hook_cmd::{parse_hook_stdin_request, run_hook_command};
 use mellos_cli::init_cmd::{InitError, InitOptions, run_init_command};
-use mellos_cli::mcp_catalog::GOVERNANCE_TOOL_NAMES;
-use mellos_cli::mcp_server::run_mcp_stdio_loop;
+use mellos_cli::tool_catalog::{GOVERNANCE_TOOL_NAMES, all_tools};
 use mellos_cli::open_cmd::{
     OpenCommandOutcome, OpenOptions, build_desktop_launch_args, normalize_open_path,
     run_open_command,
@@ -31,7 +28,7 @@ use mellos_cli::open_cmd::{
 use mellos_cli::shell_cmds::{IdeTarget, run_ide_snippet};
 use mellos_cli::tool_cmds::{OrderAction, ToolCommandError, ToolInvocation, execute_tool_invocation};
 use mellos_cli::{Cli, CliCommand};
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -105,188 +102,16 @@ fn credentials_redacted_and_discovery_enforces_loopback() {
     assert_eq!(ok.pid, 42);
 }
 
-#[tokio::test]
-async fn bare_run_hook_without_mellos_token_allows_immediately_with_zero_network() {
-    let temp = tempdir().unwrap();
-    let paths = DaemonRuntimePaths::from_dir(temp.path());
-
-    let started = Instant::now();
-    let rendered = run_hook_command(
-        "agy",
-        Some("pre_tool_use"),
-        r#"{"tool_name":"WriteFile","tool_input":{"file_path":"C:/Projects/AGame/Source/Foo.cpp"}}"#,
-        None,
-        Some("http://127.0.0.1:1"),
-        &paths,
-    )
-    .await;
-    let elapsed = started.elapsed();
-
-    assert_eq!(rendered.exit_code, 0);
-    assert_eq!(rendered.stdout, "");
-    assert_eq!(rendered.stderr, "");
-    assert!(
-        elapsed.as_millis() < 200,
-        "bare-run passthrough should complete immediately without network; took {elapsed:?}"
-    );
-}
-
-#[tokio::test]
-async fn managed_hook_renders_agy_exit0_json_and_claude_exit2_against_mock_daemon() {
-    let temp = tempdir().unwrap();
-    let paths = DaemonRuntimePaths::from_dir(temp.path());
-    let deny_body = json!({
-        "decision": "deny",
-        "reason": "Path 'Source/Rendering/Shader.cpp' belongs to node 'source/rendering'.",
-        "suggested_action": {
-            "tool": "open_work_order",
-            "to_node": "source/rendering"
-        },
-        "prompt_prefix": null
-    })
-    .to_string();
-
-    // 1. agy 1.6.0 fail-open hook MUST exit 0 and print {"decision":"deny",...} on stdout.
-    let (agy_url, agy_srv) = spawn_one_shot_http_server("200 OK", deny_body.clone()).await;
-    let stdin_json = r#"{"tool_name":"WriteFile","tool_input":{"file_path":"C:/AGame/Source/Rendering/Shader.cpp"}}"#;
-    let agy_out = run_hook_command(
-        "agy",
-        Some("pre_tool_use"),
-        stdin_json,
-        Some("tok_agy_managed_123456"),
-        Some(&agy_url),
-        &paths,
-    )
-    .await;
-    let captured_agy = agy_srv.await.unwrap();
-    assert!(
-        captured_agy
-            .to_ascii_lowercase()
-            .contains("authorization: bearer tok_agy_managed_123456")
-    );
-    assert!(captured_agy.contains("POST /api/v1/agent/hook"));
-    assert!(captured_agy.contains("C:/AGame/Source/Rendering/Shader.cpp"));
-    assert_eq!(agy_out.exit_code, 0);
-    let agy_stdout_json: Value = serde_json::from_str(&agy_out.stdout).unwrap();
-    assert_eq!(agy_stdout_json["decision"], "deny");
+#[test]
+fn tool_catalog_lists_every_governance_tool_with_its_payload_schema() {
+    let catalog = all_tools();
+    let names: Vec<&str> = catalog.iter().map(|t| t.name).collect();
+    assert_eq!(names, GOVERNANCE_TOOL_NAMES);
+    let share = catalog.iter().find(|t| t.name == "share_thought").unwrap();
     assert_eq!(
-        agy_stdout_json["suggested_action"]["to_node"],
-        "source/rendering"
-    );
-
-    // 2. claude 2.1.312 hook MUST exit 2 with JSON on stdout and reason on stderr.
-    let (claude_url, claude_srv) = spawn_one_shot_http_server("200 OK", deny_body).await;
-    let claude_out = run_hook_command(
-        "claude",
-        None,
-        r#"{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"Source/Rendering/Shader.cpp"}}"#,
-        Some("tok_claude_managed_7890"),
-        Some(&claude_url),
-        &paths,
-    )
-    .await;
-    let _ = claude_srv.await.unwrap();
-    assert_eq!(claude_out.exit_code, 2);
-    assert!(claude_out.stderr.contains("source/rendering"));
-    let claude_stdout_json: Value = serde_json::from_str(&claude_out.stdout).unwrap();
-    assert_eq!(claude_stdout_json["decision"], "deny");
-
-    // 3. Verify parser extracts command_line and multiple paths cleanly.
-    let parsed = parse_hook_stdin_request(
-        "codex",
-        None,
-        r#"{"event":"PreToolUse","tool":"Bash","tool_input":{"command":"git reset --hard","paths":["a.rs","b.rs"]}}"#,
-    );
-    assert_eq!(parsed.event, "pre_tool_use");
-    assert_eq!(parsed.command_line.as_deref(), Some("git reset --hard"));
-    assert_eq!(parsed.target_paths, vec!["a.rs", "b.rs"]);
-}
-
-#[tokio::test]
-async fn mcp_server_handles_initialize_tools_list_all_13_and_tools_call_forwarding() {
-    let tool_reply = json!({
-        "ok": true,
-        "tool": "share_thought",
-        "result": {
-            "thought_id": "tht_01",
-            "pulse_color": "red",
-            "soft_paused": true,
-            "voice_queued": true
-        }
-    })
-    .to_string();
-    let (daemon_url, server_handle) = spawn_one_shot_http_server("200 OK", tool_reply).await;
-
-    let client = AgentDaemonClient::new(
-        LoopbackDaemonUrl::parse(&daemon_url).unwrap(),
-        RedactedSessionToken::parse("tok_mcp_bearer_secret").unwrap(),
-    )
-    .unwrap();
-
-    let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"share_thought","arguments":{"level":"red","category":"generality_erosion","summary":"Special-case branches piling up","evidence":["Source/GameCore/Combat.cpp"]}}}"#,
-        "\n",
-    );
-
-    let mut output_bytes = Vec::new();
-    run_mcp_stdio_loop(input.as_bytes(), &mut output_bytes, &client)
-        .await
-        .unwrap();
-
-    let captured_http = server_handle.await.unwrap();
-    assert!(captured_http.contains("POST /api/v1/agent/tool/share_thought"));
-    assert!(
-        captured_http
-            .to_ascii_lowercase()
-            .contains("authorization: bearer tok_mcp_bearer_secret")
-    );
-
-    let lines: Vec<Value> = String::from_utf8(output_bytes)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .collect();
-    // Notification emits no response, so exactly 4 responses for IDs 1, 2, 3, 4.
-    assert_eq!(lines.len(), 4);
-    assert_eq!(lines[0]["id"], 1);
-    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "mellos-mcp");
-    assert_eq!(lines[1]["id"], 2);
-
-    // tools/list must expose all 13 canonical governance tools with exact names and required fields.
-    let listed_tools = lines[2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed_tools.len(), 13);
-    let listed_names: Vec<&str> = listed_tools
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    for expected in GOVERNANCE_TOOL_NAMES {
-        assert!(
-            listed_names.contains(expected),
-            "missing expected MCP tool '{expected}'"
-        );
-    }
-    let share_schema = listed_tools
-        .iter()
-        .find(|t| t["name"] == "share_thought")
-        .unwrap();
-    assert_eq!(
-        share_schema["inputSchema"]["required"],
+        share.input_schema["required"],
         json!(["level", "category", "summary", "evidence"])
     );
-
-    // tools/call returned the daemon payload cleanly.
-    assert_eq!(lines[3]["id"], 4);
-    assert_eq!(lines[3]["result"]["isError"], false);
-    let content_text = lines[3]["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(content_text.contains("tht_01"));
 }
 
 #[tokio::test]

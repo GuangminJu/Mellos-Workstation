@@ -325,6 +325,7 @@ export function createPreviewWorkstationBundle(): PreviewHarnessBundle {
       },
     ],
     topology_error: null,
+    disk_config_pending: null,
   };
 
   const thoughts: readonly Thought[] = [
@@ -706,7 +707,7 @@ export function createPreviewWorkstationBundle(): PreviewHarnessBundle {
       N_GAMECORE,
       [
         '\x1b[38;5;39m[mellosd]\x1b[0m Attached live ConPTY stream \x1b[90m(ws://127.0.0.1:47890/ws/pty/pty_gamecore_04 · 512KB ring replayed)\x1b[0m',
-        '\x1b[38;5;114m[MELLOS EVENT | WHO: MANAGER (source) | ORDER: ord_012]\x1b[0m Ship Dual-Wield Offhand Crit Bonus for Milestone Build',
+        '\x1b[38;5;114m[MELLOS MESSAGE | FROM: MANAGER:source | ORDER: ord_012]\x1b[0m Ship Dual-Wield Offhand Crit Bonus for Milestone Build',
         '\x1b[90magy@1.6.0 (source/game-core) >\x1b[0m Inspecting Inventory/EquipSlot.cpp & Combat/DamagePipeline.cpp...',
         '\x1b[38;5;214m[analysis]\x1b[0m Found 2 existing special-case slot overrides (lines 74, 96). Adding a 3rd violates CHARTER §4.',
         '\x1b[38;5;203m[share_thought level=red category=generality_erosion]\x1b[0m Raised Red Alert tht_01red. High-risk file writes Soft-Paused pending BOSS ruling.',

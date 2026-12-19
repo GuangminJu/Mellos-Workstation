@@ -5,7 +5,7 @@ mod window_launch;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::daemon_config::DaemonConnectionPayload;
-use crate::ptt_bridge::{register_ptt_shortcut, ShortcutBindOutcome, DEFAULT_PTT_SHORTCUT};
+use crate::ptt_bridge::{register_ptt_shortcut, ShortcutBindOutcome};
 use crate::window_launch::{
     build_popup_label, build_popup_relative_url, parse_launch_args, FocusTargetEvent, LaunchIntent,
     NonEmptyId,
@@ -136,7 +136,6 @@ pub fn run() {
         }))
         .setup(|app| {
             let handle = app.handle();
-            let _ = register_ptt_shortcut(handle, DEFAULT_PTT_SHORTCUT);
             let initial_intent = parse_launch_args(std::env::args());
             if let LaunchIntent::OpenPopup {
                 workspace,

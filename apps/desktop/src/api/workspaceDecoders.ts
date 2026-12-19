@@ -373,6 +373,8 @@ export function decodeTreeSnapshot(raw: unknown, path: string): Result<TreeSnaps
   if (!dependencyEdges.ok) return dependencyEdges;
   const topologyError = readNullableString(rec.value, 'topology_error', path);
   if (!topologyError.ok) return topologyError;
+  const diskConfigPending = readNullableString(rec.value, 'disk_config_pending', path);
+  if (!diskConfigPending.ok) return diskConfigPending;
 
   return ok({
     workspace: workspace.value,
@@ -381,6 +383,7 @@ export function decodeTreeSnapshot(raw: unknown, path: string): Result<TreeSnaps
     unmanaged_dirs: unmanagedDirs.value,
     dependency_edges: dependencyEdges.value,
     topology_error: topologyError.value,
+    disk_config_pending: diskConfigPending.value,
   });
 }
 

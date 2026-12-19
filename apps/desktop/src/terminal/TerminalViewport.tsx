@@ -44,6 +44,7 @@ export interface TerminalViewportProps {
   readonly previewLines?: readonly string[] | null;
   readonly onScreenshotPaste?: (file: File) => void;
   readonly onStatusChange?: (status: PtyStreamStatus, renderer: RendererMode) => void;
+  readonly onError: (text: string) => void;
 }
 
 export function TerminalViewport(props: TerminalViewportProps) {
@@ -56,6 +57,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
     previewLines = null,
     onScreenshotPaste,
     onStatusChange,
+    onError,
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +74,8 @@ export function TerminalViewport(props: TerminalViewportProps) {
   onScreenshotPasteRef.current = onScreenshotPaste;
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
   const previewLinesRef = useRef(previewLines);
   previewLinesRef.current = previewLines;
 
@@ -135,14 +139,9 @@ export function TerminalViewport(props: TerminalViewportProps) {
         case 'paste-clipboard': {
           event.preventDefault();
           void handleSmartClipboardPaste(
-            (text) => {
-              if (socketRef.current) {
-                socketRef.current.sendInput(text);
-              } else {
-                term.write(text);
-              }
-            },
+            (text) => term.paste(text),
             (file) => onScreenshotPasteRef.current?.(file),
+            (text) => onErrorRef.current(text),
           );
           return false;
         }
@@ -186,8 +185,6 @@ export function TerminalViewport(props: TerminalViewportProps) {
       observer.disconnect();
       dataDisposable.dispose();
       webglPool.release(slotId);
-      socketRef.current?.dispose();
-      socketRef.current = null;
       term.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
@@ -217,12 +214,11 @@ export function TerminalViewport(props: TerminalViewportProps) {
     }
   }, [slotId, visible, webglPool]);
 
+  // slotId and webglPool recreate the terminal; listing them here re-attaches the stream to the new instance.
   useEffect(() => {
     const term = terminalRef.current;
     if (!term) return;
 
-    socketRef.current?.dispose();
-    socketRef.current = null;
     term.reset();
 
     if (previewLines && previewLines.length > 0) {
@@ -245,7 +241,9 @@ export function TerminalViewport(props: TerminalViewportProps) {
         term.write(decoder.decode(chunk, { stream: true }));
       },
       onControlFrame(frame) {
-        if (frame.type === 'ReplayEnd') {
+        if (frame.type === 'ReplayBegin') {
+          term.reset();
+        } else if (frame.type === 'ReplayEnd') {
           fitAddonRef.current?.fit();
           socket.sendResize(term.cols, term.rows);
         } else if (frame.type === 'PtyExited') {
@@ -256,8 +254,14 @@ export function TerminalViewport(props: TerminalViewportProps) {
           term.writeln(`\r\n\x1b[38;5;203m[mellos] PTY error (${frame.code}): ${frame.message}\x1b[0m`);
         }
       },
-      onStatusChanged(status) {
+      onStatusChanged(status, detail) {
         setStreamStatus(status);
+        if (status === 'offline' && detail) {
+          term.writeln(`\r\n\x1b[38;5;244m[mellos] ${detail}; reconnecting…\x1b[0m`);
+        }
+      },
+      onProtocolError(detail) {
+        onErrorRef.current(detail);
       },
     });
     socketRef.current = socket;
@@ -269,7 +273,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
         socketRef.current = null;
       }
     };
-  }, [client, ptyId, previewLines]);
+  }, [slotId, webglPool, client, ptyId, previewLines]);
 
   return <div ref={containerRef} className="terminal-canvas-host" data-slot={slotId} />;
 }
@@ -277,26 +281,28 @@ export function TerminalViewport(props: TerminalViewportProps) {
 async function handleSmartClipboardPaste(
   onText: (text: string) => void,
   onImage: (file: File) => void,
+  onFailure: (text: string) => void,
 ): Promise<void> {
-  if (!navigator.clipboard) return;
+  if (!navigator.clipboard) {
+    onFailure('Paste failed: clipboard API is unavailable in this window');
+    return;
+  }
   try {
-    if (typeof navigator.clipboard.read === 'function') {
-      const items = await navigator.clipboard.read();
-      for (const item of items) {
-        const imageType = item.types.find((type) => type.startsWith('image/'));
-        if (imageType) {
-          const blob = await item.getType(imageType);
-          const ext = imageType.split('/')[1] ?? 'png';
-          onImage(new File([blob], `clipboard.${ext}`, { type: imageType }));
-          return;
-        }
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const imageType = item.types.find((type) => type.startsWith('image/'));
+      if (imageType) {
+        const blob = await item.getType(imageType);
+        const ext = imageType.split('/')[1] ?? 'png';
+        onImage(new File([blob], `clipboard.${ext}`, { type: imageType }));
+        return;
       }
     }
     const text = await navigator.clipboard.readText();
     if (text.length > 0) {
       onText(text);
     }
-  } catch {
-    // Browser may restrict programmatic clipboard read without user grant.
+  } catch (error) {
+    onFailure(`Paste failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

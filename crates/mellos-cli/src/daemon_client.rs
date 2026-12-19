@@ -173,30 +173,6 @@ pub struct OpenPathResponse {
     pub popup_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AgentHookRequest {
-    pub agent: String,
-    pub event: String,
-    pub tool_name: Option<String>,
-    pub target_paths: Vec<String>,
-    pub command_line: Option<String>,
-    pub raw_payload: serde_json::Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct SuggestedHookAction {
-    pub tool: String,
-    pub to_node: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct AgentHookResponse {
-    pub decision: String,
-    pub reason: Option<String>,
-    pub suggested_action: Option<SuggestedHookAction>,
-    pub prompt_prefix: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AgentToolResponse {
     pub ok: bool,
@@ -398,24 +374,6 @@ impl AgentDaemonClient {
         };
         let token = RedactedSessionToken::parse(token_raw)?;
         Self::new(base_url, token)
-    }
-
-    pub async fn evaluate_hook(
-        &self,
-        request: &AgentHookRequest,
-    ) -> Result<AgentHookResponse, DaemonClientError> {
-        let url = format!("{}/api/v1/agent/hook", self.base_url.as_str());
-        let resp = self
-            .http
-            .post(&url)
-            .header(AUTHORIZATION, self.token.bearer_header_value()?)
-            .json(request)
-            .send()
-            .await
-            .map_err(|err| DaemonClientError::Transport {
-                detail: err.to_string(),
-            })?;
-        decode_json_or_api_error(resp).await
     }
 
     pub async fn call_tool(

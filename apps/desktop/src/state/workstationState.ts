@@ -48,7 +48,7 @@ export interface WorkstationState {
   readonly buildLogTail: string;
   readonly activeUtterance: ActiveVoiceUtterance | null;
   readonly pttActive: boolean;
-  readonly pttShortcut: string;
+  readonly pttShortcut: string | null;
   readonly lastNotice: { readonly kind: 'info' | 'error'; readonly text: string } | null;
 }
 
@@ -75,8 +75,30 @@ export function createInitialWorkstationState(isPreview: boolean): WorkstationSt
     buildLogTail: '',
     activeUtterance: null,
     pttActive: false,
-    pttShortcut: 'Alt+Space',
+    pttShortcut: null,
     lastNotice: null,
+  };
+}
+
+export function enterWorkspace(state: WorkstationState, workspaceId: WorkspaceId): WorkstationState {
+  return {
+    ...state,
+    activeWorkspaceId: workspaceId,
+    tree: null,
+    selectedNodeId: null,
+    splitSecondaryNodeId: null,
+    thoughts: [],
+    orders: [],
+    orderGroups: [],
+    waivers: [],
+    deleteApprovals: [],
+    timeline: [],
+    metrics: null,
+    charterByNode: new Map(),
+    diffGateByNode: new Map(),
+    latestBuildRun: null,
+    buildLogTail: '',
+    activeUtterance: null,
   };
 }
 
@@ -118,6 +140,7 @@ export function projectServerEvent(
           unmanaged_dirs: event.unmanaged_dirs,
           dependency_edges: event.dependency_edges,
           topology_error: event.topology_error,
+          disk_config_pending: event.disk_config_pending,
         },
       };
     }

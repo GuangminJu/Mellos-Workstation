@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,6 @@ use mellos_core::data::tree::TreeTopology;
 use mellos_core::data::waiver::Waiver;
 use mellos_core::parse::node_parser::parse_node_toml;
 use mellos_core::parse::project_parser::parse_project_toml;
-use mellos_core::parse::waiver_parser::parse_waivers_toml;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
 use thiserror::Error;
 
@@ -45,8 +45,6 @@ pub enum WorkspaceLoadError {
     },
     #[error("invalid .mellos/project.toml: {message}")]
     InvalidProjectToml { message: String },
-    #[error("invalid .mellos/waivers.toml: {message}")]
-    InvalidWaiversToml { message: String },
     #[error("invalid '{file}': {message}")]
     InvalidNodeToml { file: String, message: String },
     #[error("topology validation failed: {message}")]
@@ -67,7 +65,9 @@ pub struct LoadedWorkspaceConfig {
     pub project: ProjectConfig,
     pub topology: TreeTopology,
     pub standards_md: String,
-    pub disk_waivers: Vec<Waiver>,
+    /// Digest of every governance file read (`project.toml`, `STANDARDS.md`, each `node.toml`
+    /// and `CHARTER.md`), so on-disk edits can be told apart from the applied configuration.
+    pub governance_digest: u64,
     pub node_docs: BTreeMap<NodeId, NodeDocs>,
     pub unmanaged_dirs: Vec<UnmanagedDirDto>,
 }
@@ -86,7 +86,9 @@ pub fn load_workspace_from_disk(
         });
     }
 
+    let mut digest = DefaultHasher::new();
     let project_raw = read_text(&project_path)?;
+    project_raw.hash(&mut digest);
     let project = parse_project_toml(&project_raw).map_err(|err| {
         WorkspaceLoadError::InvalidProjectToml {
             message: err.to_string(),
@@ -94,21 +96,8 @@ pub fn load_workspace_from_disk(
     })?;
 
     let standards_path = root_path.join(".mellos").join("STANDARDS.md");
-    let standards_md = if standards_path.exists() {
-        read_text(&standards_path)?
-    } else {
-        String::new()
-    };
-
-    let waivers_path = root_path.join(".mellos").join("waivers.toml");
-    let disk_waivers = if waivers_path.exists() {
-        let raw = read_text(&waivers_path)?;
-        parse_waivers_toml(&raw).map_err(|err| WorkspaceLoadError::InvalidWaiversToml {
-            message: err.to_string(),
-        })?
-    } else {
-        Vec::new()
-    };
+    let standards_md = read_optional_text(&standards_path)?;
+    standards_md.hash(&mut digest);
 
     let mut nodes = Vec::new();
     let mut node_docs = BTreeMap::new();
@@ -120,6 +109,7 @@ pub fn load_workspace_from_disk(
         &mut nodes,
         &mut node_docs,
         &mut raw_unmanaged_dirs,
+        &mut digest,
     )?;
 
     let topology = TreeTopology::build(nodes).map_err(|err| WorkspaceLoadError::InvalidTopology {
@@ -140,7 +130,7 @@ pub fn load_workspace_from_disk(
         project,
         topology,
         standards_md,
-        disk_waivers,
+        governance_digest: digest.finish(),
         node_docs,
         unmanaged_dirs,
     })
@@ -152,12 +142,15 @@ fn scan_directory_recursive(
     nodes: &mut Vec<ManagedNode>,
     docs: &mut BTreeMap<NodeId, NodeDocs>,
     unmanaged_dirs: &mut Vec<RelDirPath>,
+    digest: &mut DefaultHasher,
 ) -> Result<(), WorkspaceLoadError> {
     let mellos_dir = abs_dir.join(".mellos");
     let node_toml_path = mellos_dir.join("node.toml");
 
     if node_toml_path.exists() {
         let raw = read_text(&node_toml_path)?;
+        rel_dir.as_str().hash(digest);
+        raw.hash(digest);
         let node = parse_node_toml(rel_dir.clone(), &raw).map_err(|err| {
             WorkspaceLoadError::InvalidNodeToml {
                 file: node_toml_path.display().to_string(),
@@ -165,19 +158,11 @@ fn scan_directory_recursive(
             }
         })?;
 
-        let charter_md = read_optional_text(&mellos_dir.join("CHARTER.md"));
-        let decisions_md = read_optional_text(&mellos_dir.join("DECISIONS.md"));
-        let handoff_path = mellos_dir.join("HANDOFF.md");
-        let handoff_md = if handoff_path.exists() {
-            let text = read_optional_text(&handoff_path);
-            if text.trim().is_empty() {
-                None
-            } else {
-                Some(text)
-            }
-        } else {
-            None
-        };
+        let charter_md = read_optional_text(&mellos_dir.join("CHARTER.md"))?;
+        charter_md.hash(digest);
+        let decisions_md = read_optional_text(&mellos_dir.join("DECISIONS.md"))?;
+        let handoff_text = read_optional_text(&mellos_dir.join("HANDOFF.md"))?;
+        let handoff_md = (!handoff_text.trim().is_empty()).then_some(handoff_text);
 
         docs.insert(
             node.id().clone(),
@@ -203,10 +188,15 @@ fn scan_directory_recursive(
     };
 
     let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
+    for entry in entries {
+        let entry = entry.map_err(|source| WorkspaceLoadError::ReadFailed {
+            path: abs_dir.display().to_string(),
+            source,
+        })?;
+        let ft = entry.file_type().map_err(|source| WorkspaceLoadError::ReadFailed {
+            path: entry.path().display().to_string(),
+            source,
+        })?;
         if !ft.is_dir() {
             continue;
         }
@@ -224,8 +214,10 @@ fn scan_directory_recursive(
         } else {
             format!("{}/{name}", rel_dir.as_str())
         };
+        // A directory whose name is not a valid repository path (e.g. contains `:`) cannot be
+        // a node, and nothing in it can be addressed by node scopes either.
         if let Ok(child_rel) = RelDirPath::parse(&child_rel_str) {
-            scan_directory_recursive(&child_abs, &child_rel, nodes, docs, unmanaged_dirs)?;
+            scan_directory_recursive(&child_abs, &child_rel, nodes, docs, unmanaged_dirs, digest)?;
         }
     }
 
@@ -239,8 +231,16 @@ fn read_text(path: &Path) -> Result<String, WorkspaceLoadError> {
     })
 }
 
-fn read_optional_text(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_default()
+/// Reads a governance file that may be absent; any other read failure is an error.
+fn read_optional_text(path: &Path) -> Result<String, WorkspaceLoadError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(source) => Err(WorkspaceLoadError::ReadFailed {
+            path: path.display().to_string(),
+            source,
+        }),
+    }
 }
 
 /// Initializes minimal `.mellos/` governance files at `repo_root` when opening a fresh repo.
@@ -344,6 +344,9 @@ pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), R
         let _ = writeln!(out, "fallback_agents = [{list}]");
     }
     let _ = writeln!(out, "git_mode = {}", toml_string(node.git_mode().as_str()));
+    if node.agent_sandbox() {
+        let _ = writeln!(out, "agent_sandbox = true");
+    }
     if node.watch_voice() {
         let _ = writeln!(out, "watch_voice = true");
     }

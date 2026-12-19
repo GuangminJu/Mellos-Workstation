@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,6 +15,10 @@ const MAX_COLD_START_DIFF_CHARS: usize = 2_000;
 pub enum GitOpError {
     #[error("git command failed: {message}")]
     CommandFailed { message: String },
+    #[error("HEAD no longer descends from session base commit {base}; history was rewritten")]
+    HistoryRewritten { base: String },
+    #[error("per-node worktree '{path}' does not exist", path = path.display())]
+    WorktreeMissing { path: PathBuf },
     #[error("failed to execute git: {source}")]
     SpawnFailed {
         #[source]
@@ -113,39 +118,92 @@ pub fn cold_start_diff_summary(
     }
 }
 
-/// Lists modified/untracked repository files (excluding `.mellos/` and `.git/` via `RelFilePath`).
-#[must_use]
-pub fn list_working_tree_changed_files(repo_root: &RepoRoot) -> Vec<RelFilePath> {
-    let root_path = PathBuf::from(repo_root.as_str());
-    let Ok(output) = git_command(&root_path)
-        .args(["status", "--porcelain=v1", "-uall"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+/// Paths changed in a working tree since a session's base commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingChanges {
+    /// Paths touched by any commit after the base that the Scope Gate did not make, by the
+    /// staged or unstaged tree, or as untracked files.
+    pub gate_paths: Vec<String>,
+    /// Paths that differ from `HEAD`, plus untracked files: what a gate commit now records.
+    pub commit_paths: Vec<String>,
+}
+
+/// Returns the full hash of `HEAD`.
+pub fn head_commit_full(repo_root: &RepoRoot) -> Result<NonEmptyText, GitOpError> {
+    let text = git_stdout(repo_root, &["rev-parse", "--verify", "HEAD"])?;
+    NonEmptyText::parse(text.trim()).map_err(|_| GitOpError::CommandFailed {
+        message: "git rev-parse HEAD returned no commit".to_owned(),
+    })
+}
+
+/// Lists every change since `base` that the Scope Gate has not already committed.
+/// Renames are reported as a deletion and an addition so both sides are judged.
+pub fn pending_changes(
+    repo_root: &RepoRoot,
+    base: &NonEmptyText,
+    gate_commits: &BTreeSet<String>,
+) -> Result<PendingChanges, GitOpError> {
+    let is_ancestor = git_command(&PathBuf::from(repo_root.as_str()))
+        .args(["merge-base", "--is-ancestor", base.as_str(), "HEAD"])
+        .status()
+        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    if !is_ancestor.success() {
+        return Err(GitOpError::HistoryRewritten {
+            base: base.as_str().to_owned(),
+        });
     }
 
-    let mut files = Vec::new();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let path_part = line[3..].trim();
-        let effective = path_part
-            .rsplit_once(" -> ")
-            .map_or(path_part, |(_, dst)| dst)
-            .trim_matches('"');
-        if let Ok(rel) = RelFilePath::parse(effective)
-            && !files.contains(&rel)
-        {
-            files.push(rel);
-        }
+    let range = format!("{}..HEAD", base.as_str());
+    let commits = git_stdout(repo_root, &["rev-list", &range])?;
+    let mut gate_paths = Vec::new();
+    for commit in commits.lines().filter(|c| !gate_commits.contains(*c)) {
+        gate_paths.extend(git_nul_paths(
+            repo_root,
+            &["diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--name-only", "-z", commit],
+        )?);
     }
-    files.sort();
-    files
+
+    let against_head = git_nul_paths(repo_root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
+    let untracked = git_nul_paths(repo_root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut commit_paths: Vec<String> = against_head.into_iter().chain(untracked).collect();
+    commit_paths.sort();
+    commit_paths.dedup();
+
+    gate_paths.extend(commit_paths.iter().cloned());
+    gate_paths.sort();
+    gate_paths.dedup();
+
+    Ok(PendingChanges {
+        gate_paths,
+        commit_paths,
+    })
+}
+
+fn git_stdout(repo_root: &RepoRoot, args: &[&str]) -> Result<String, GitOpError> {
+    let output = git_command(&PathBuf::from(repo_root.as_str()))
+        .args(args)
+        .output()
+        .map_err(|source| GitOpError::SpawnFailed { source })?;
+    if !output.status.success() {
+        return Err(GitOpError::CommandFailed {
+            message: format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        });
+    }
+    String::from_utf8(output.stdout).map_err(|_| GitOpError::CommandFailed {
+        message: format!("git {} printed a path that is not UTF-8", args.join(" ")),
+    })
+}
+
+fn git_nul_paths(repo_root: &RepoRoot, args: &[&str]) -> Result<Vec<String>, GitOpError> {
+    Ok(git_stdout(repo_root, args)?
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Computes the deterministic per-node worktree directory path under `worktrees_root`.
@@ -163,9 +221,8 @@ pub fn node_worktree_path(
         .join(format!("{safe_branch}__{safe_node}"))
 }
 
-/// Resolves the effective Git working directory for a node: if `per_node_worktree` is active and
-/// its worktree exists on disk, returns that worktree root; otherwise returns the main `repo_root`.
-#[must_use]
+/// Resolves the Git working directory a node writes in: its own worktree in
+/// `per_node_worktree` mode, otherwise the main repository.
 pub fn resolve_node_git_root(
     repo_root: &RepoRoot,
     worktrees_root: &Path,
@@ -173,16 +230,17 @@ pub fn resolve_node_git_root(
     branch: &NonEmptyText,
     node_id: &NodeId,
     effective_git_mode: GitMode,
-) -> RepoRoot {
-    if effective_git_mode == GitMode::PerNodeWorktree {
-        let wt = node_worktree_path(worktrees_root, workspace_id, branch, node_id);
-        if wt.join(".git").exists()
-            && let Ok(parsed) = RepoRoot::parse(&wt.display().to_string())
-        {
-            return parsed;
-        }
+) -> Result<RepoRoot, GitOpError> {
+    if effective_git_mode != GitMode::PerNodeWorktree {
+        return Ok(repo_root.clone());
     }
-    repo_root.clone()
+    let wt = node_worktree_path(worktrees_root, workspace_id, branch, node_id);
+    if !wt.join(".git").exists() {
+        return Err(GitOpError::WorktreeMissing { path: wt });
+    }
+    RepoRoot::parse(&wt.display().to_string()).map_err(|err| GitOpError::CommandFailed {
+        message: format!("worktree path '{}' is not a valid repository root: {err}", wt.display()),
+    })
 }
 
 /// Ensures an isolated Git worktree exists on demand for `per_node_worktree` mode.
@@ -226,10 +284,7 @@ pub fn commit_verified_files(
     repo_root: &RepoRoot,
     files: &[RelFilePath],
     commit_message: &NonEmptyText,
-) -> Result<Option<NonEmptyText>, GitOpError> {
-    if files.is_empty() {
-        return Ok(None);
-    }
+) -> Result<NonEmptyText, GitOpError> {
     let root_path = PathBuf::from(repo_root.as_str());
 
     let mut add_cmd = git_command(&root_path);
@@ -254,13 +309,10 @@ pub fn commit_verified_files(
     if !commit_out.status.success() {
         let stderr = String::from_utf8_lossy(&commit_out.stderr);
         let stdout = String::from_utf8_lossy(&commit_out.stdout);
-        if stdout.contains("nothing to commit") || stderr.contains("nothing to commit") {
-            return Ok(head_commit_short(repo_root));
-        }
         return Err(GitOpError::CommandFailed {
             message: format!("{} {}", stderr.trim(), stdout.trim()).trim().to_owned(),
         });
     }
 
-    Ok(head_commit_short(repo_root))
+    head_commit_full(repo_root)
 }

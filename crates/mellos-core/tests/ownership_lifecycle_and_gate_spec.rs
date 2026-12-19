@@ -18,7 +18,7 @@ use mellos_core::rules::path_ownership::{
     WriteAccessDecision, evaluate_write_access, resolve_dir_owner, resolve_owner,
 };
 use mellos_core::rules::scope_gate::{
-    FileReference, ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate, evaluate_scope_gate,
+    ChangedPath, FileReference, ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate, evaluate_scope_gate,
 };
 
 fn build_agame_tree() -> TreeTopology {
@@ -595,8 +595,8 @@ fn scope_gate_blocks_out_of_scope_writes_and_formal_to_sandbox_references() {
         &tree,
         &game_core,
         &[
-            RelFilePath::parse("Source/GameCore/Combat/Damage.cpp").unwrap(),
-            RelFilePath::parse("Source/GameCore/Inventory/Bag.cpp").unwrap(),
+            ChangedPath::File(RelFilePath::parse("Source/GameCore/Combat/Damage.cpp").unwrap()),
+            ChangedPath::File(RelFilePath::parse("Source/GameCore/Inventory/Bag.cpp").unwrap()),
         ],
         &NodeGateState::Open,
         &[],
@@ -614,8 +614,8 @@ fn scope_gate_blocks_out_of_scope_writes_and_formal_to_sandbox_references() {
         &tree,
         &game_core,
         &[
-            RelFilePath::parse("Source/GameCore/Combat/Damage.cpp").unwrap(),
-            RelFilePath::parse("Source/Rendering/Hack.cpp").unwrap(),
+            ChangedPath::File(RelFilePath::parse("Source/GameCore/Combat/Damage.cpp").unwrap()),
+            ChangedPath::File(RelFilePath::parse("Source/Rendering/Hack.cpp").unwrap()),
         ],
         &[
             FileReference {

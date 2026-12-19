@@ -1,21 +1,17 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use mellos_core::data::identity::{Envelope, SenderIdentity};
 use mellos_core::data::node::NodeId;
-use mellos_core::data::paths::{RelDirPath, RelFilePath, RepoRoot};
+use mellos_core::data::paths::RelFilePath;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{
-    NodeGateState, Thought, ThoughtCategory, ThoughtId, ThoughtLevel, ThoughtParams, ThoughtStatus,
+    Thought, ThoughtCategory, ThoughtId, ThoughtLevel, ThoughtParams, ThoughtStatus,
 };
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_core::data::waiver::Waiver;
 use mellos_core::data::work_order::{
     NewWorkOrderParams, OrderGroupId, OrderKind, RejectionPayload, WorkOrder, WorkOrderId,
 };
-use mellos_core::rules::scope_gate::{ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate};
 use mellos_core::rules::work_order_transition::{WorkOrderEvent, transition_work_order};
-use mellos_metrics::cpp_plugin::audit_cpp_includes;
 use mellos_store::timeline::{
     DecisionTimelineEntry, TimelineEntryId, TimelineEventKind, TimelineRepository,
 };
@@ -26,14 +22,13 @@ use serde_json::json;
 
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::dto::{
-    RejectionPayloadDto, ThoughtDto, TimelineEntryDto, WorkOrderDto, effective_git_mode,
+    RejectionPayloadDto, ThoughtDto, TimelineEntryDto, WorkOrderDto,
 };
 use crate::events::ServerEvent;
 use crate::git_ops::{
-    commit_verified_files, list_working_tree_changed_files, resolve_node_git_root,
+    commit_verified_files,
 };
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
-use crate::metrics_collector::is_cpp_source_file;
 use crate::orchestrator::Orchestrator;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -112,15 +107,6 @@ struct ParsedOrderInput {
     criteria: Vec<NonEmptyText>,
 }
 
-struct OrderCompletionContext {
-    branch: NonEmptyText,
-    git_root: RepoRoot,
-    tree: mellos_core::data::tree::TreeTopology,
-    max_rounds: std::num::NonZeroU8,
-    gate_state: NodeGateState,
-    waivers: Vec<Waiver>,
-    node_dir: RelDirPath,
-}
 
 impl Orchestrator {
     /// Lists work orders and linked group progress summaries (`GET /orders`).
@@ -403,21 +389,24 @@ impl Orchestrator {
         let executor = actor_node_override
             .cloned()
             .unwrap_or_else(|| existing.to_node().clone());
-        let ctx = self.snapshot_order_completion_context(workspace_id, &executor, now)?;
+        let inputs = self.snapshot_scope_gate_inputs(workspace_id, &executor, now)?;
+        let max_rounds = self.with_workspace(workspace_id, |ws| Ok(ws.config.project.governance.max_order_rounds))?;
 
         let lock = self.subtree_lock_for(workspace_id);
-        let _guard = lock.acquire(ctx.node_dir).await;
+        let _guard = lock.acquire(inputs.node_dir.clone()).await;
 
-        let changed = list_working_tree_changed_files(&ctx.git_root);
-        enforce_scope_gate_for_order(
-            &ctx.git_root,
-            &ctx.tree,
-            &executor,
-            &changed,
-            &ctx.gate_state,
-            &ctx.waivers,
-            now,
-        )?;
+        let report = self.run_scope_gate(workspace_id, &executor, &inputs, now)?;
+        if !report.passed() {
+            self.record_scope_gate_rejection(workspace_id, &executor, &report, now)?;
+            return Err(ApiError::unprocessable(
+                ApiErrorCode::ScopeGateFailed,
+                format!("Node '{executor}' failed Scope Gate before order completion."),
+                json!({
+                    "violating_paths": report.violating_paths,
+                    "sandbox_violations": report.sandbox_violations,
+                }),
+            ));
+        }
 
         let outcome = transition_work_order(
             &existing,
@@ -427,38 +416,42 @@ impl Orchestrator {
                 verification_notes,
                 at: now,
             },
-            ctx.max_rounds,
+            max_rounds,
         )
         .map_err(|err| {
             ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
         })?;
 
-        let commit_hash = if req.create_commit && !changed.is_empty() {
-            let msg_text = req
-                .commit_message
-                .as_deref()
-                .and_then(|m| NonEmptyText::parse(m).ok())
-                .unwrap_or_else(|| summary.clone());
-            commit_verified_files(&ctx.git_root, &changed, &msg_text)
-                .map_err(|err| ApiError::internal(format!("git commit failed: {err}")))?
+        let commit_hash = if req.create_commit && !report.commit_files.is_empty() {
+            let msg_text = match req.commit_message.as_deref() {
+                Some(raw) => NonEmptyText::parse(raw)
+                    .map_err(|_| ApiError::invalid_request("commit_message cannot be blank"))?,
+                None => summary.clone(),
+            };
+            let hash = commit_verified_files(&inputs.git_root, &report.commit_files, &msg_text)
+                .map_err(|err| ApiError::internal(format!("git commit failed: {err}")))?;
+            Some(hash)
         } else {
             None
         };
 
         let tl_id = self.persist_completed_order_and_timeline(
             workspace_id,
-            &ctx.branch,
+            &inputs.branch,
             &executor,
             &outcome.updated,
             summary,
             commit_hash.as_ref(),
             now,
         )?;
+        if let Some(hash) = &commit_hash {
+            self.advance_scope_gate_base(workspace_id, &executor, hash, now)?;
+        }
         let dto = WorkOrderDto::from_domain(
             &outcome.updated,
             workspace_id,
-            ctx.branch.as_str(),
-            ctx.max_rounds.get(),
+            inputs.branch.as_str(),
+            max_rounds.get(),
         );
         let _ = self.events.publish(
             workspace_id.clone(),
@@ -472,45 +465,6 @@ impl Orchestrator {
             scope_gate_passed: true,
             commit_hash: commit_hash.map(|h| h.as_str().to_owned()),
             timeline_entry_id: tl_id,
-        })
-    }
-
-    fn snapshot_order_completion_context(
-        &self,
-        workspace_id: &WorkspaceId,
-        executor: &NodeId,
-        now: TimestampMs,
-    ) -> Result<OrderCompletionContext, ApiError> {
-        self.with_workspace(workspace_id, |ws| {
-            let node = ws.config.topology.get(executor).ok_or_else(|| {
-                ApiError::not_found(
-                    ApiErrorCode::NodeNotFound,
-                    format!("node '{executor}' not found"),
-                )
-            })?;
-            let eff_git = effective_git_mode(node, &ws.config.project);
-            let git_root = resolve_node_git_root(
-                &ws.repo_root,
-                &self.paths.worktrees_dir,
-                workspace_id,
-                &ws.branch,
-                executor,
-                eff_git,
-            );
-            let gate_state = ws
-                .nodes_runtime
-                .get(executor)
-                .map_or(NodeGateState::Open, |l| l.gate_state.clone());
-            let waivers = self.collect_active_waivers(ws, now)?;
-            Ok(OrderCompletionContext {
-                branch: ws.branch.clone(),
-                git_root,
-                tree: ws.config.topology.clone(),
-                max_rounds: ws.config.project.governance.max_order_rounds,
-                gate_state,
-                waivers,
-                node_dir: node.dir().clone(),
-            })
         })
     }
 
@@ -699,63 +653,3 @@ fn build_auto_escalation_thought(
     .map_err(|err| ApiError::internal(err.to_string()))
 }
 
-fn enforce_scope_gate_for_order(
-    git_root: &RepoRoot,
-    tree: &mellos_core::data::tree::TreeTopology,
-    executor: &NodeId,
-    changed: &[RelFilePath],
-    gate_state: &NodeGateState,
-    waivers: &[Waiver],
-    now: TimestampMs,
-) -> Result<(), ApiError> {
-    let cpp_files: Vec<RelFilePath> = changed
-        .iter()
-        .filter(|f| is_cpp_source_file(f))
-        .cloned()
-        .collect();
-    let cpp_audit =
-        audit_cpp_includes(&PathBuf::from(git_root.as_str()), tree, &cpp_files, &[])
-            .unwrap_or_default();
-    let refs: Vec<mellos_core::rules::scope_gate::FileReference> = cpp_audit
-        .sandbox_violations
-        .iter()
-        .map(|sv| mellos_core::rules::scope_gate::FileReference {
-            source_file: sv.source_file.clone(),
-            referenced_path: sv.referenced_path.clone(),
-        })
-        .collect();
-
-    if let ScopeGateOutcome::Blocked { violations } =
-        evaluate_full_scope_gate(tree, executor, changed, &refs, gate_state, waivers, now)
-    {
-        let mut violating_paths = Vec::new();
-        let mut sandbox_violations = Vec::new();
-        for violation in violations {
-            match violation {
-                ScopeViolation::WriteDenied { file, .. } => {
-                    violating_paths.push(file.as_str().to_owned());
-                }
-                ScopeViolation::SandboxReferenceForbidden {
-                    source_file,
-                    referenced_path,
-                    ..
-                } => {
-                    sandbox_violations.push(format!(
-                        "{} -> {}",
-                        source_file.as_str(),
-                        referenced_path.as_str()
-                    ));
-                }
-            }
-        }
-        return Err(ApiError::unprocessable(
-            ApiErrorCode::ScopeGateFailed,
-            format!("Node '{executor}' failed Scope Gate before order completion."),
-            json!({
-                "violating_paths": violating_paths,
-                "sandbox_violations": sandbox_violations,
-            }),
-        ));
-    }
-    Ok(())
-}

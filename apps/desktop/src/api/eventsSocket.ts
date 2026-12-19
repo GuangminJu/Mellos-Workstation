@@ -2,6 +2,7 @@ import type { ServerEventEnvelope } from '../domain/events';
 import type { WorkspaceId } from '../domain/identifiers';
 import type { DaemonClient } from './daemonClient';
 import { decodeServerEventEnvelope } from './eventDecoders';
+import { ReconnectBackoff } from './reconnectBackoff';
 
 export type EventsSocketStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -9,10 +10,10 @@ export interface EventsSocketHandlers {
   readonly onStatusChanged: (status: EventsSocketStatus, detail: string | null) => void;
   readonly onEnvelope: (envelope: ServerEventEnvelope) => void;
   readonly onDecodeError: (path: string, expected: string) => void;
+  /** Events emitted while the stream was down are not replayed by the server. */
+  readonly onReconnected: () => void;
 }
 
-const MIN_BACKOFF_MS = 600;
-const MAX_BACKOFF_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 
 export class DaemonEventsSocket {
@@ -20,9 +21,9 @@ export class DaemonEventsSocket {
   private readonly workspaceId: WorkspaceId | null;
   private readonly handlers: EventsSocketHandlers;
   private socket: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
+  private readonly backoff = new ReconnectBackoff();
   private heartbeatTimer: number | null = null;
-  private backoffMs = MIN_BACKOFF_MS;
+  private hasConnected = false;
   private disposed = false;
 
   public constructor(
@@ -82,9 +83,13 @@ export class DaemonEventsSocket {
 
       ws.onopen = () => {
         if (this.disposed) return;
-        this.backoffMs = MIN_BACKOFF_MS;
+        this.backoff.reset();
         this.handlers.onStatusChanged('connected', null);
         this.startHeartbeat();
+        if (this.hasConnected) {
+          this.handlers.onReconnected();
+        }
+        this.hasConnected = true;
       };
 
       ws.onmessage = (event) => {
@@ -135,11 +140,9 @@ export class DaemonEventsSocket {
   private scheduleReconnect(reason: string): void {
     this.clearTimers();
     this.handlers.onStatusChanged('reconnecting', reason);
-    const delay = this.backoffMs;
-    this.backoffMs = Math.min(this.backoffMs * 1.8, MAX_BACKOFF_MS);
-    this.reconnectTimer = window.setTimeout(() => {
+    this.backoff.schedule(() => {
       void this.connectOnce();
-    }, delay);
+    });
   }
 
   private clearHeartbeat(): void {
@@ -151,9 +154,6 @@ export class DaemonEventsSocket {
 
   private clearTimers(): void {
     this.clearHeartbeat();
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.backoff.cancel();
   }
 }

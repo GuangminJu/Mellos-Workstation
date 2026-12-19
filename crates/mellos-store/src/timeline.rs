@@ -162,6 +162,25 @@ impl<'conn> TimelineRepository<'conn> {
         Ok(out)
     }
 
+    /// Hashes of every commit the Scope Gate created in this workspace.
+    pub fn list_gate_commits(&self, workspace_id: &WorkspaceId) -> Result<Vec<NonEmptyText>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT commit_hash FROM decision_timeline
+             WHERE workspace_id = ?1 AND commit_hash IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([workspace_id.as_str()], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            out.push(NonEmptyText::parse(&raw).map_err(|e| StoreError::CorruptRecord {
+                table: "decision_timeline",
+                column: "commit_hash",
+                detail: e.to_string(),
+            })?);
+        }
+        Ok(out)
+    }
+
     pub fn list_by_thought(
         &self,
         workspace_id: &WorkspaceId,

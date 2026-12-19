@@ -2,7 +2,6 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-pub const DEFAULT_PTT_SHORTCUT: &str = "Alt+Space";
 const PTT_EVENT_NAME: &str = "mellos://ptt-state";
 
 #[derive(Clone, Serialize)]
@@ -30,7 +29,13 @@ pub fn register_ptt_shortcut(app: &AppHandle, shortcut: &str) -> ShortcutBindOut
         };
     }
 
-    let _ = app.global_shortcut().unregister_all();
+    if let Err(err) = app.global_shortcut().unregister_all() {
+        return ShortcutBindOutcome {
+            bound: false,
+            shortcut: trimmed.to_owned(),
+            reason: Some(format!("could not release previous PTT hotkey: {err}")),
+        };
+    }
     let label = trimmed.to_owned();
     let label_for_event = label.clone();
 

@@ -33,6 +33,7 @@ pub enum ServerEvent {
         unmanaged_dirs: Vec<UnmanagedDirDto>,
         dependency_edges: Vec<DependencyEdgeDto>,
         topology_error: Option<String>,
+        disk_config_pending: Option<String>,
     },
     PulseChanged {
         node_id: NodeId,

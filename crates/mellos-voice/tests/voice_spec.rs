@@ -54,6 +54,7 @@ fn build_sample_topology() -> TreeTopology {
         fallback_agents: Vec::new(),
         git_mode: GitMode::SingleWorktree,
         watch_voice: false,
+        agent_sandbox: false,
     })
     .unwrap();
 
@@ -68,6 +69,7 @@ fn build_sample_topology() -> TreeTopology {
         fallback_agents: Vec::new(),
         git_mode: GitMode::Inherit,
         watch_voice: false,
+        agent_sandbox: false,
     })
     .unwrap();
 
@@ -83,6 +85,7 @@ fn build_sample_topology() -> TreeTopology {
         fallback_agents: Vec::new(),
         git_mode: GitMode::Inherit,
         watch_voice: true,
+        agent_sandbox: false,
     })
     .unwrap();
 
@@ -98,6 +101,7 @@ fn build_sample_topology() -> TreeTopology {
         fallback_agents: Vec::new(),
         git_mode: GitMode::Inherit,
         watch_voice: false,
+        agent_sandbox: false,
     })
     .unwrap();
 
@@ -110,6 +114,7 @@ fn build_sample_topology() -> TreeTopology {
         fallback_agents: Vec::new(),
         git_mode: GitMode::Inherit,
         watch_voice: false,
+        agent_sandbox: false,
     })
     .unwrap();
 
@@ -483,7 +488,7 @@ fn voice_router_matches_explicit_mentions_and_falls_back_cleanly() {
     assert!(
         plan.envelopes[0]
             .format_rendered()
-            .contains("WHO: BOSS (voice_command)")
+            .contains("FROM: BOSS (voice_command)")
     );
 
     // Multi-node mention preserves spoken order (Rendering then source/game-core).

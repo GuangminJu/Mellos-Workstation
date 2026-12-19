@@ -17,24 +17,25 @@ export interface WorkstationSession {
   readonly setParticipationMode: (mode: ParticipationMode) => Promise<void>;
   readonly setVoicePolicy: (policy: VoiceAnnouncePolicy) => Promise<void>;
   readonly toggleEmergencyBrake: () => Promise<void>;
+  readonly applyDiskGovernance: () => Promise<void>;
   readonly wakeNode: (nodeId: NodeId) => Promise<void>;
   readonly ruleConflictAndNotifyBoth: (
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly approveWaiverFromConflict: (
     thought: Thought,
     rulingText: string,
     screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly trackInWatchlist: (thought: Thought, note: string) => Promise<void>;
   readonly sendBossMessage: (
     node: TreeNode,
     message: string,
     screenshots: readonly PastedScreenshotDraft[],
     clickedPath?: string | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly createSubdir: (payload: {
     readonly parentNodeId: NodeId;
     readonly name: string;
@@ -82,5 +83,6 @@ export interface WorkstationSession {
   readonly rejectWaiver: (waiver: Waiver, reason: string) => Promise<void>;
   readonly runBuildTest: (nodeId: NodeId) => Promise<void>;
   readonly sendPttTranscript: (transcript: string) => Promise<void>;
+  readonly reportError: (text: string) => void;
   readonly clearNotice: () => void;
 }
