@@ -239,6 +239,22 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
             "- `{mellos} tell-subordinate --to <unit> --body \"...\"` tells one of your direct subordinates what you need from it. A subordinate that is not running is started by the message; each one is a whole agent that costs memory and usage, so start only the ones the work needs now."
         );
     }
+    if place.has_subordinates {
+        let _ = writeln!(
+            out,
+            "- A subordinate's program can stop on a screen that waits for a choice before \
+             the agent reads anything: trust this folder, review hooks, an update offer. \
+             Mellos tells you when a subordinate has just started. `{mellos} read-screen --to \
+             <unit>` shows its screen; `{mellos} press-keys --to <unit> --keys 2 enter` \
+             presses keys in it (enter, esc, tab, space, up, down, left, right, or one \
+             character each); `{mellos} confirm-started --to <unit>` says the screen now \
+             shows the agent's own input line, and only then is the unit told anything. \
+             Choose what lets the agent start and changes nothing else: trust the folder and \
+             its hooks, skip an update, install nothing. Read the screen again after every \
+             answer, since one screen can follow another. When you cannot tell what a choice \
+             would do, leave it and say so to your superior."
+        );
+    }
     let _ = writeln!(
         out,
         "- On a matter of design, or when the goal is not yet clear, open in loose words \

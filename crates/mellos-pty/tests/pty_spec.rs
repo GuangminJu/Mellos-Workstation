@@ -392,3 +392,24 @@ fn a_bare_program_name_resolves_to_the_file_with_a_program_extension() {
         Some(std::path::PathBuf::from("C:/tools/agent.exe"))
     );
 }
+
+#[test]
+fn a_screen_drawn_with_cursor_moves_reads_as_its_rows_of_text() {
+    use mellos_pty::protocol::PtyDimensions;
+    let drawn =
+        b"junk\x1b[2J\x1b[1;1HTrust this folder?\x1b[3;3H1. Trust\x1b[4;3H2. Quit\x1b[1;7Hthat";
+    assert_eq!(
+        mellos_pty::screen_text::screen_text(drawn, PtyDimensions::parse(40, 10).unwrap()),
+        "Trust that folder?\n\n  1. Trust\n  2. Quit"
+    );
+}
+
+#[test]
+fn keys_are_read_by_name_or_as_one_character() {
+    use mellos_pty::terminal_key::TerminalKey;
+    assert_eq!(TerminalKey::parse("Enter").unwrap().input_bytes(), b"\r");
+    assert_eq!(TerminalKey::parse("down").unwrap().input_bytes(), b"\x1b[B");
+    assert_eq!(TerminalKey::parse("2").unwrap().input_bytes(), b"2");
+    assert!(TerminalKey::parse("yes").is_err());
+    assert!(TerminalKey::parse("\u{1b}").is_err());
+}

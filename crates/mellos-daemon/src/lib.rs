@@ -15,6 +15,7 @@ pub mod runtime_files;
 pub mod security;
 pub mod server;
 pub mod session_lifecycle;
+pub mod subordinate_terminal;
 mod terminal_delivery;
 pub mod unit_agent;
 pub mod unit_creation;

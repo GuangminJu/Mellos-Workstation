@@ -13,6 +13,15 @@ pub struct ToolDescriptor {
 
 /// The tools an agent has, each with the JSON schema of what the daemon takes for it.
 pub fn all_tools() -> Vec<ToolDescriptor> {
+    [
+        message_tools(),
+        subordinate_terminal_tools(),
+        own_unit_tools(),
+    ]
+    .concat()
+}
+
+fn message_tools() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
             name: "tell_superior",
@@ -52,6 +61,53 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
                 "required": ["to", "body"]
             }),
         },
+    ]
+}
+
+fn subordinate_terminal_tools() -> Vec<ToolDescriptor> {
+    vec![
+        ToolDescriptor {
+            name: "read_screen",
+            command: "mellos read-screen --to <unit>",
+            description: "Show the text on the terminal screen of one of your direct subordinates, and whether it still waits to be started.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 }
+                },
+                "required": ["to"]
+            }),
+        },
+        ToolDescriptor {
+            name: "press_keys",
+            command: "mellos press-keys --to <unit> --keys <key>...",
+            description: "Press keys in the terminal of one of your direct subordinates, to answer a screen that waits for a choice. A key is enter, esc, tab, space, up, down, left, right, or one character.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 },
+                    "keys": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+                },
+                "required": ["to", "keys"]
+            }),
+        },
+        ToolDescriptor {
+            name: "confirm_started",
+            command: "mellos confirm-started --to <unit>",
+            description: "Say that a direct subordinate is past its start-up screens and shows its agent's input line, so that what waits for it is typed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 }
+                },
+                "required": ["to"]
+            }),
+        },
+    ]
+}
+
+fn own_unit_tools() -> Vec<ToolDescriptor> {
+    vec![
         ToolDescriptor {
             name: "report_status",
             command: "mellos report-status --summary <text> --state working|waiting",

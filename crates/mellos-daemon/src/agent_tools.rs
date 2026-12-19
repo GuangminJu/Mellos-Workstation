@@ -3,6 +3,7 @@ use std::sync::Arc;
 use mellos_core::data::node::NodeId;
 use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, NodeRuntimeState};
 use mellos_core::data::text::NonEmptyText;
+use mellos_pty::terminal_key::TerminalKey;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +30,17 @@ struct TellSuperiorInput {
 struct TellUnitInput {
     to: String,
     body: String,
+}
+
+#[derive(Deserialize)]
+struct UnitInput {
+    to: String,
+}
+
+#[derive(Deserialize)]
+struct PressKeysInput {
+    to: String,
+    keys: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +82,29 @@ impl Orchestrator {
                 let (to, body) = addressed_message(payload)?;
                 let message = self.tell_peer(workspace_id, caller, &to, body)?;
                 json!({ "message": message })
+            }
+            "read_screen" => {
+                let input: UnitInput = parse_input(payload)?;
+                let screen =
+                    self.read_subordinate_screen(workspace_id, caller, &unit_id(&input.to)?)?;
+                json!(screen)
+            }
+            "press_keys" => {
+                let input: PressKeysInput = parse_input(payload)?;
+                let keys = input
+                    .keys
+                    .iter()
+                    .map(|key| TerminalKey::parse(key))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| ApiError::invalid_request(err.to_string()))?;
+                self.press_subordinate_keys(workspace_id, caller, &unit_id(&input.to)?, &keys)?;
+                json!({ "pressed": input.keys })
+            }
+            "confirm_started" => {
+                let input: UnitInput = parse_input(payload)?;
+                let unit = unit_id(&input.to)?;
+                self.confirm_subordinate_started(workspace_id, caller, &unit)?;
+                json!({ "started": unit })
             }
             "report_status" => self.report_status(principal, &parse_input(payload)?)?,
             "create_unit" => {
@@ -133,9 +168,12 @@ fn parse_input<T: DeserializeOwned>(payload: Value) -> Result<T, ApiError> {
 
 fn addressed_message(payload: Value) -> Result<(NodeId, NonEmptyText), ApiError> {
     let input: TellUnitInput = parse_input(payload)?;
-    let to = NodeId::parse(&input.to)
-        .map_err(|err| ApiError::invalid_request(format!("invalid unit '{}': {err}", input.to)))?;
-    Ok((to, message_body(&input.body)?))
+    Ok((unit_id(&input.to)?, message_body(&input.body)?))
+}
+
+fn unit_id(raw: &str) -> Result<NodeId, ApiError> {
+    NodeId::parse(raw)
+        .map_err(|err| ApiError::invalid_request(format!("invalid unit '{raw}': {err}")))
 }
 
 fn message_body(raw: &str) -> Result<NonEmptyText, ApiError> {

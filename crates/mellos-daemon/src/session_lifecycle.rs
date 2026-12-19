@@ -231,6 +231,7 @@ impl Orchestrator {
             })?;
 
         let pty_id = session.id().clone();
+        let awaits_start = prep.awaits_boss_key;
         let cb_orch = Arc::clone(self);
         let cb_ws = workspace_id.clone();
         let cb_node = node_id.clone();
@@ -267,6 +268,9 @@ impl Orchestrator {
             session.watch_exit(),
             undelivered,
         );
+        if awaits_start {
+            self.ask_superior_to_start(workspace_id, node_id);
+        }
 
         Ok(WakeNodeResponse {
             node_id: node_id.clone(),

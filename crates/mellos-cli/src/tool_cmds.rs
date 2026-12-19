@@ -31,6 +31,24 @@ pub enum ToolCommand {
         #[arg(long)]
         body: String,
     },
+    /// Show the terminal screen of one of your direct subordinates.
+    ReadScreen {
+        #[arg(long)]
+        to: String,
+    },
+    /// Press keys in the terminal of one of your direct subordinates.
+    PressKeys {
+        #[arg(long)]
+        to: String,
+        /// enter, esc, tab, space, up, down, left, right, or one character each.
+        #[arg(long, num_args = 1.., required = true)]
+        keys: Vec<String>,
+    },
+    /// Say that a direct subordinate is past its start-up screens.
+    ConfirmStarted {
+        #[arg(long)]
+        to: String,
+    },
     /// Record what you are doing now (at most 200 characters).
     ReportStatus {
         #[arg(long)]
@@ -74,6 +92,18 @@ impl From<ToolCommand> for ToolInvocation {
             ToolCommand::TellPeer { to, body } => Self {
                 tool_name: "tell_peer",
                 payload: json!({ "to": to, "body": body }),
+            },
+            ToolCommand::ReadScreen { to } => Self {
+                tool_name: "read_screen",
+                payload: json!({ "to": to }),
+            },
+            ToolCommand::PressKeys { to, keys } => Self {
+                tool_name: "press_keys",
+                payload: json!({ "to": to, "keys": keys }),
+            },
+            ToolCommand::ConfirmStarted { to } => Self {
+                tool_name: "confirm_started",
+                payload: json!({ "to": to }),
             },
             ToolCommand::ReportStatus { summary, state } => Self {
                 tool_name: "report_status",

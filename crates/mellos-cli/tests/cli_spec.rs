@@ -105,6 +105,9 @@ fn every_tool_command_is_in_the_catalog_with_its_input_schema() {
             "tell_superior",
             "tell_subordinate",
             "tell_peer",
+            "read_screen",
+            "press_keys",
+            "confirm_started",
             "report_status",
             "create_unit",
             "get_tree"

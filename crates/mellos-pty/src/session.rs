@@ -319,20 +319,26 @@ impl PtySession {
 
     /// Transfers owned input bytes to the dedicated ConPTY writer thread without blocking the caller.
     pub fn write_input(&self, bytes: Vec<u8>) -> Result<(), PtySessionError> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let now = std::time::Instant::now();
-        *self
-            .last_input_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
         if crate::input_injection::is_typed_input(&bytes) {
             *self
                 .last_typed_at
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(std::time::Instant::now());
         }
+        self.write_keys_of_another_program(bytes)
+    }
+
+    /// Writes input that is not the person at this terminal typing: `last_typed_at` stays as
+    /// it was.
+    pub fn write_keys_of_another_program(&self, bytes: Vec<u8>) -> Result<(), PtySessionError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        *self
+            .last_input_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
         let send_result = self
             .gate
             .with_running(|handles| handles.writer_tx.try_send(bytes))
