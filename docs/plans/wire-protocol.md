@@ -288,6 +288,8 @@ export interface TreeNodeDto {
   bubbled_yellow_count: number;
   unread_thoughts: number;
   active_pty_id: PtyId | null;
+  awaiting_boss_key: boolean;
+  queued_terminal_messages: number;
   session_id: string | null;
   last_seen_commit: string | null;
   has_handoff: boolean;
@@ -663,7 +665,7 @@ Returns compiled effective standards, inherited charter chain, recent `DECISIONS
   ```
 
 #### `GET /api/v1/workspaces/:id/nodes/:node/diff-gate`
-Returns baseline-relative Scope Gate preview since the node's `base_commit` (including non-gate commits in `base_commit..HEAD`, `--no-renames -z` working-tree changes, `.mellos/` protected path blocks, and `sandbox_violations`, ignoring only out-of-scope files that were already dirty when the session began and are byte-for-byte unchanged; in `single_worktree` every other change, including a running sibling's uncommitted edits, is judged against this node), plus recent anti-demo findings for the Desktop Right Pane `Diff & Gate` tab. Fails closed on Git errors.
+Returns baseline-relative Scope Gate preview since the node's `base_commit` (including non-gate commits in `base_commit..HEAD`, `--no-renames -z` working-tree changes, `.mellos/` protected path blocks, `sandbox_violations`, and isolated worktree ahead-commit metadata `worktree_branch` / `worktree_ahead_commits`), plus recent anti-demo findings for the Desktop Right Pane `Diff & Gate` tab. Fails closed on Git errors.
 - **Response `200`**:
   ```json
   {
@@ -672,7 +674,45 @@ Returns baseline-relative Scope Gate preview since the node's `base_commit` (inc
     "scope_gate_passed": true,
     "violations": [ /* string[] (out-of-scope or protected `.mellos/` rel paths without active waiver) */ ],
     "sandbox_violations": [ /* string[] (formal files referencing/touching sandbox paths) */ ],
+    "worktree_branch": "mellos/main/source__game-core",
+    "worktree_ahead_commits": 1,
     "anti_demo_findings": [ /* AntiDemoFindingDto[] */ ]
+  }
+  ```
+
+#### `POST /api/v1/workspaces/:id/nodes/:node/merge-worktree`
+Serializes and safely integrates committed `per_node_worktree` changes back into the workspace's primary branch (`fast_forward` when linear, `cherry_pick` when main moved ahead). Re-verifies Scope Gate over the full commit range, refuses with `status: "main_dirty_blocked"` if main has staged changes or dirty files overlapping the incoming patch (never silently stashes or overwrites BOSS edits), and on merge conflict immediately runs `git cherry-pick --abort`, preserves the node's worktree branch, and raises a Red `Thought`.
+- **Request**: `{}`
+- **Response `200`**:
+  ```json
+  {
+    "node_id": "source/game-core",
+    "main_branch": "main",
+    "worktree_branch": "mellos/main/source__game-core",
+    "status": "up_to_date" | "merged" | "main_dirty_blocked" | "conflict",
+    "strategy": "fast_forward" | "cherry_pick" | null,
+    "previous_main_head": "...",
+    "new_main_head": "...",
+    "merged_commits": ["..."],
+    "merged_files": ["Source/GameCore/Combat/Hit.cpp"],
+    "blocking_paths": [],
+    "conflict_paths": [],
+    "conflict_thought_id": null,
+    "timeline_entry_id": "tl_09...",
+    "message": "Merged 1 worktree commit(s)..."
+  }
+  ```
+
+#### `POST /api/v1/workspaces/:id/nodes/:node/confirm-terminal-ready`
+Explicitly clears the fresh-session `awaiting_boss_key` latch for a live PTY so queued envelopes (`SYSTEM:session_brief` / BOSS messages) deliver as soon as the terminal is quiet with bracketed paste enabled, without sending a stray keystroke into the CLI.
+- **Request**: `{}`
+- **Response `200`**:
+  ```json
+  {
+    "node_id": "source/game-core",
+    "confirmed": true,
+    "awaiting_boss_key": false,
+    "queued_terminal_messages": 1
   }
   ```
 
@@ -1072,6 +1112,8 @@ export type ServerEvent =
       gate_state: NodeGateState;
       agent: AgentKind | null;
       active_pty_id: PtyId | null;
+      awaiting_boss_key: boolean;
+      queued_terminal_messages: number;
       session_id: string | null;
       failover_recommended: boolean;
       error_reason: string | null;

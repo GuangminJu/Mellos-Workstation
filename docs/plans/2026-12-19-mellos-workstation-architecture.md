@@ -168,7 +168,8 @@ schema_version = 1
 name = "AGame"
 
 [git]
-default_mode = "single_worktree"     # "single_worktree"（C++ 大工程推荐） | "per_node_worktree"
+default_mode = "single_worktree"     # "single_worktree" | "per_node_worktree"
+sparse_worktree = true               # 默认 true：per_node_worktree 用 --cone 稀疏签出，跳过 UE Content/ThirdParty
 auto_push = false                    # 硬性约束：永远禁止自动 push 或改写历史
 
 [governance]
@@ -347,7 +348,7 @@ public_api_globs = ["Public/**/*.h"]
 | Adapter | 本机实测路径与版本 | 已验证启动 / 恢复 / 治理通道（Route A 最终实现） | 截图附件、沙盒与回退策略 |
 | :--- | :--- | :--- | :--- |
 | **`agy`** | `C:\Users\14293\AppData\Local\agy\bin\agy.exe`<br>**`1.6.0`** | • 免确认启动：`--dangerously-skip-permissions`；按目录续聊：`--continue`<br>• 原生沙盒：节点设 `agent_sandbox = true` 时追加 `--sandbox`<br>• 治理报告通道：经 `MELLOS_TOKEN` 调用同构 CLI `mellos tool <name>`（实测 `agy 1.6.0` 的 `--settings` 以 "unknown setting" 拒绝 `hooks` 与 `mcpServers`） | • **截图**：落盘至受管临时目录并在 BOSS 信封附 `[IMAGE: <abs_path>]`<br>• **无头审查**：仅由 `codex` / `claude` 承担只读反 Demo 审查 |
-| **`codex`** | `C:\Users\14293\AppData\Roaming\npm\codex.ps1`（自动解析 `.cmd`）<br>**`codex-cli 0.159.2`** | • 启动与目录：`codex -C <dir> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`（`agent_sandbox = true` 时改 `-a never -s workspace-write`）<br>• 按目录续聊：`codex resume --last -C <dir>`（同分支守卫）<br>• 关闭启动更新检查：否则启动可能停在默认 "Update now"（执行 `npm install -g`）的菜单<br>• 无头只读审查：`codex exec -C <dir> -s read-only --json --output-schema <FILE> --ephemeral` | • **Windows shim 解析**：`mellos-adapters` 自动把 `.ps1` 解析为同目录 `.cmd` 或经 PowerShell 启动，避免 ConPTY 执行策略阻断<br>• **截图**：统一经受管临时文件 + `[IMAGE: <abs_path>]` 信封投递 |
+| **`codex`** | `C:\Users\14293\AppData\Roaming\npm\codex.ps1`（自动解析 `.cmd`）<br>**`codex-cli 0.159.2`** | • 启动与目录：`codex --no-daemon -C <dir> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`（`agent_sandbox = true` 时改 `-a never -s workspace-write`）<br>• 按目录续聊：`codex resume --last --no-daemon -C <dir>`（同分支守卫）<br>• `--no-daemon` 保证每节点由 ConPTY Job Object 独立托管，彻底避免 Windows 管理员提权进程无法连接非提权 Codex 共享后台服务<br>• 关闭启动更新检查：否则启动可能停在默认 "Update now"（执行 `npm install -g`）的菜单<br>• 无头只读审查：`codex exec -C <dir> -s read-only --json --output-schema <FILE> --ephemeral` | • **Windows shim 解析**：`mellos-adapters` 自动把 `.ps1` 解析为同目录 `.cmd` 或经 PowerShell 启动，避免 ConPTY 执行策略阻断<br>• **截图**：统一经受管临时文件 + `[IMAGE: <abs_path>]` 信封投递 |
 | **`claude`** | `C:\Users\14293\.local\bin\claude.exe`<br>**`2.1.312 (Claude Code)`** | • 免确认启动：`--permission-mode bypassPermissions`；按目录续聊：`--continue`<br>• 无头只读审查：`claude -p --output-format json --json-schema <schema> --no-session-persistence --tools Read,Grep,Glob` | • **沙盒诚实声明**：Claude Code CLI 无内置目录沙盒开关，节点配置 `agent_sandbox = true` 时适配器显式报错拒绝（建议搭配 `per_node_worktree` 实现隔离）<br>• **截图**：落盘本地 PNG/JPEG 后在 BOSS 信封附 `[IMAGE: <abs_path>]`（Claude 原生 `Read` 可直接查看本地图片） |
 | **`generic`** | 任意命令行 CLI | 按用户声明配置 `start_args` / 可选 `continue_args` / 可选 `sandbox_args` | • **终端信封投递**：仅当该 CLI 自己开启括号粘贴时投递<br>• **治理通道**：通过同构 `mellos tool <name>` CLI 接入全部 13 个工具；边界由 L2 FS Watcher + L3 Scope Gate 兜底（配 `per_node_worktree` 升至 `Strict`） |
 
@@ -384,8 +385,10 @@ C++（UE / CMake）与 Rust（Cargo）重型工程最忌多个 Agent 并发执�
   - 共享工作树与重型编译缓存，不复制几十 GB 的 `Intermediate/` / `build/`；
   - `mellosd` 维护基于目录树的**不重叠子树写锁（Subtree Write Lock）**；
   - 提交权收口：通过 Scope Gate 后精确 `git add -- <owned_paths>` 生成干净本地 commit，并将 `commit_hash` 回填至因果时间线；**永远禁止自动 `git push`**。
-- **`per_node_worktree`（按节点可选）**：
-  - 对轻量多语言模块或无 Hook 的 `generic` Agent，在 `%LOCALAPPDATA%\mellos\worktrees\<repo-hash>\<node-slug>` 创建隔离 worktree，过完 Scope Gate 后干净合入。
+- **`per_node_worktree`（并行写码推荐；稀疏签出兼顾 UE/大仓）**：
+  - 在 `%LOCALAPPDATA%\mellos\worktrees\<workspace_id>\<branch>__<node_slug>` 为节点创建独立分支 `mellos/<branch>/<node_slug>`（`__` 避免父子节点 ref 前缀冲突）；
+  - 默认启用 **`sparse_worktree = true`**（`git worktree add --no-checkout` + `git sparse-checkout set --cone -- .mellos <node_dir> <allowed_deps...>`）：只签出本节点子树、声明的 `allowed_deps`、`.mellos/` 与顶层构建清单，彻底跳过 UE `Content/`、`ThirdParty/` 及无关兄弟模块；
+  - **串行安全合回主分支（`POST /nodes/:node/merge-worktree` 或 `complete` 传 `merge_to_main: true`）**：每工作区持独立合并锁串行合入，先复验 Scope Gate 并检查主工作树是否有已暂存或重叠未提交改动（绝不静默 stash 或覆盖 BOSS 手改）；无分叉时 `git merge --ff-only`，主分支已前进时 `git cherry-pick` 并在干净 worktree 同步推进基线；若遇三方冲突立即 `git cherry-pick --abort` 保持主工作树干净、保留节点分支 commit，并自动发出 🔴 红灯警报。
 
 ### 4. 双轨质量门禁（反 Demo / 反 Hardcode / 防刷分）
 **绝不设立单一质量总分**（防古德哈特定律导致 Agent 刷分拆碎函数），只看**具体违规项 + 本次 Diff Delta + 热点趋势红线**：
