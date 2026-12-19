@@ -58,7 +58,6 @@ fn build_test_custom_agents() -> CustomAgentRegistry {
             sandbox_args: None,
             headless_args: None,
             extra_env: BTreeMap::new(),
-            supports_bracketed_paste: false,
         });
     }
     registry
@@ -1312,7 +1311,7 @@ async fn verify_preexisting_baseline_and_tamper(fx: &TestFixture) {
     fs::write(fx.repo_dir.join("CMakeLists.txt"), pre_existing_cmake).expect("restore cmake");
 }
 
-async fn verify_concurrent_sibling_and_selective_commit(fx: &TestFixture) {
+async fn verify_sibling_edit_blocks_gate_and_selective_commit(fx: &TestFixture) {
     let wake_ren = fx
         .client
         .post(format!(
@@ -1333,15 +1332,23 @@ async fn verify_concurrent_sibling_and_selective_commit(fx: &TestFixture) {
     )
     .expect("rendering edit");
 
+    // A shared worktree cannot tell which agent wrote a file, so an uncommitted edit in a
+    // running sibling's scope blocks this node's gate rather than passing unjudged.
     let gate_sibling = fetch_diff_gate(fx, "source%2Fgame-core").await;
-    assert_eq!(gate_sibling["scope_gate_passed"], true);
+    assert_eq!(gate_sibling["scope_gate_passed"], false);
     assert!(
-        gate_sibling["concurrent_sibling_paths"]
+        gate_sibling["violations"]
             .as_array()
-            .expect("siblings")
+            .expect("violations")
             .iter()
             .any(|p| p == "Source/Rendering/Shader.cpp")
     );
+    let restored = Command::new("git")
+        .current_dir(&fx.repo_dir)
+        .args(["checkout", "--", "Source/Rendering/Shader.cpp"])
+        .status()
+        .expect("git checkout");
+    assert!(restored.success());
 
     let source_tok = fx.issue_agent_token("source");
     let game_tok = fx.issue_agent_token("source/game-core");
@@ -1417,11 +1424,11 @@ async fn fetch_diff_gate(fx: &TestFixture, encoded_node: &str) -> Value {
 }
 
 #[tokio::test]
-async fn route_a_single_worktree_baseline_concurrent_siblings_and_boss_wake_flow() {
+async fn route_a_single_worktree_baseline_sibling_edits_and_boss_wake_flow() {
     let mut fx = boot_fixture().await;
 
     verify_preexisting_baseline_and_tamper(&fx).await;
-    verify_concurrent_sibling_and_selective_commit(&fx).await;
+    verify_sibling_edit_blocks_gate_and_selective_commit(&fx).await;
 
     // Sending a BOSS message to a dormant node (`prototypes`) with `clicked_path` wakes it
     // cleanly without injecting a duplicate opening message.

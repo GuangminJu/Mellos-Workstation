@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mellos_adapters::adapter::{
-    AgentAdapter, LaunchRequest, LaunchSpec, LoopbackDaemonUrl, McpBridgeConfig, SecretEnvVar,
+    AgentAdapter, LaunchRequest, LaunchSpec, LoopbackDaemonUrl, SecretEnvVar,
     SessionStartMode, resolve_adapter,
 };
 use mellos_adapters::handoff::{
     FailoverTrigger, HandoffContext, HandoffDocument, plan_failover_hotswap,
 };
-use mellos_adapters::session_launcher::{materialize_runtime_files, write_handoff_file};
+use mellos_adapters::session_launcher::write_handoff_file;
 use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemEventKind};
 use mellos_core::data::node::{AgentKind, GitMode, NodeId};
 use mellos_core::data::paths::{RelDirPath, RepoRoot};
@@ -20,7 +20,6 @@ use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::rules::charter_compiler::{CharterInput, compile_charter_brief};
 use mellos_core::rules::path_ownership::resolve_dir_owner;
-use mellos_pty::input_injection::InputDeliveryMode;
 use mellos_pty::protocol::PtyId;
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
 use mellos_store::sessions::SessionRepository;
@@ -40,7 +39,7 @@ use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext};
 use crate::scope_gate_run::snapshot_baseline_external_digests;
 use crate::security::AgentPrincipal;
-use crate::terminal_delivery::{PLAIN_LINE_STARTUP_GRACE, QueuedTerminalMessage};
+use crate::terminal_delivery::QueuedTerminalMessage;
 use crate::workspace_loader::{node_abs_dir, recent_decision_lines};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -632,7 +631,6 @@ impl Orchestrator {
     ) -> Result<WakeNodeResponse, ApiError> {
         let now = now_timestamp_ms();
         let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
-        self.materialize_launch_files(workspace_id, node_id, &prep)?;
         let spawn_spec = self.build_spawn_spec(&prep)?;
 
         let session = self.pty_registry.spawn_session(&spawn_spec).map_err(|err| {
@@ -649,7 +647,7 @@ impl Orchestrator {
         let pty_id = session.id().clone();
         self.terminal_mailboxes.open(
             Arc::clone(&session),
-            prep.delivery_mode,
+            prep.awaits_boss_key,
             prep.initially_paused,
             std::mem::take(&mut prep.first_messages),
         );
@@ -674,27 +672,6 @@ impl Orchestrator {
             cold_start_diff_injected: prep.cold_start_diff_injected,
             evicted_node_id,
         })
-    }
-
-    fn materialize_launch_files(
-        &self,
-        workspace_id: &WorkspaceId,
-        node_id: &NodeId,
-        prep: &PreparedNodeLaunch,
-    ) -> Result<(), ApiError> {
-        if prep.launch_spec.ephemeral_files.is_empty() {
-            return Ok(());
-        }
-        materialize_runtime_files(&prep.session_runtime_dir, &prep.launch_spec).map_err(|err| {
-            self.auth
-                .agent_tokens()
-                .revoke_node(workspace_id, &prep.branch, node_id);
-            ApiError::internal(format!(
-                "failed materializing ephemeral runtime files for '{}': {err}",
-                prep.agent.as_str()
-            ))
-        })?;
-        Ok(())
     }
 
     fn build_spawn_spec(&self, prep: &PreparedNodeLaunch) -> Result<SpawnSpec, ApiError> {
@@ -820,7 +797,6 @@ impl Orchestrator {
         start_mode: SessionStartMode,
     ) -> Result<IssuedLaunchSpec, ApiError> {
         let launch_id = generate_non_empty_id("launch");
-        let session_runtime_dir = self.paths.data_dir.join("runtime").join(launch_id.as_str());
         let daemon_url = LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", self.daemon_port))
             .map_err(|err| ApiError::internal(format!("invalid loopback daemon url: {err}")))?;
         let raw_token = self
@@ -845,10 +821,6 @@ impl Orchestrator {
             additional_dirs: Vec::new(),
             model_override: None,
             sandbox: snap.sandbox,
-            mcp_bridge: Some(McpBridgeConfig {
-                mellos_bin: self.mellos_bin.clone(),
-                runtime_dir: session_runtime_dir.clone(),
-            }),
         };
         let launch_spec = adapter
             .build_interactive_launch(&launch_req, secret_token)
@@ -861,7 +833,6 @@ impl Orchestrator {
             })?;
         Ok(IssuedLaunchSpec {
             launch_id,
-            session_runtime_dir,
             launch_spec,
         })
     }
@@ -904,13 +875,10 @@ impl Orchestrator {
         } else {
             SessionStartMode::Fresh
         };
-        let delivery_mode = if caps.supports_bracketed_paste {
-            InputDeliveryMode::BracketedPaste
-        } else {
-            InputDeliveryMode::PlainLine {
-                startup_grace: PLAIN_LINE_STARTUP_GRACE,
-            }
-        };
+        // Agent CLIs open a fresh session on a choice screen (folder trust, first-run notices)
+        // whose default an injected Enter would pick; Claude's defaults to "No, exit". A
+        // continued session in the same directory starts at the input prompt.
+        let awaits_boss_key = start_mode == SessionStartMode::Fresh;
 
         let issued = self.issue_launch_spec(
             workspace_id,
@@ -943,13 +911,12 @@ impl Orchestrator {
             branch: snap.branch,
             agent: snap.agent,
             launch_id: issued.launch_id,
-            session_runtime_dir: issued.session_runtime_dir,
             base_commit: baseline.base_commit,
             baseline_external_digests: baseline.baseline_external_digests,
             brief_digest,
             head_commit: Self::current_head_commit(&snap.repo_root),
             launch_spec: issued.launch_spec,
-            delivery_mode,
+            awaits_boss_key,
             initially_paused: snap.initially_paused,
             first_messages,
             cold_start_diff_injected,
@@ -1131,7 +1098,6 @@ struct ResolvedLaunchBaseline {
 
 struct IssuedLaunchSpec {
     launch_id: NonEmptyText,
-    session_runtime_dir: PathBuf,
     launch_spec: LaunchSpec,
 }
 
@@ -1139,13 +1105,13 @@ struct PreparedNodeLaunch {
     branch: NonEmptyText,
     agent: AgentKind,
     launch_id: NonEmptyText,
-    session_runtime_dir: PathBuf,
     base_commit: NonEmptyText,
     baseline_external_digests: Option<FileDigestMap>,
     brief_digest: [u8; 32],
     head_commit: Option<NonEmptyText>,
     launch_spec: LaunchSpec,
-    delivery_mode: InputDeliveryMode,
+    /// Hold every message until the BOSS has pressed a key in the new terminal.
+    awaits_boss_key: bool,
     initially_paused: bool,
     /// Rendered envelopes typed into the terminal once it is ready.
     first_messages: Vec<QueuedTerminalMessage>,

@@ -13,8 +13,9 @@ use crate::capabilities::AdapterCapabilities;
 /// Adapter for the `codex` CLI (flags checked against local `codex --help`, 0.159.2):
 /// `--dangerously-bypass-approvals-and-sandbox` never prompts; with the sandbox on,
 /// `-a never -s workspace-write` never prompts either. `resume --last` picks the most recent
-/// session of the current directory (`--all` would disable that filter). Codex runs with the
-/// user's own `CODEX_HOME`, so its login is the user's.
+/// session of the current directory (`--all` would disable that filter).
+/// `-c check_for_update_on_startup=false` is a per-launch override; Codex runs with the user's
+/// own `CODEX_HOME`, so its login and config stay the user's.
 #[derive(Debug, Clone)]
 pub struct CodexAdapter {
     program: PathBuf,
@@ -64,19 +65,6 @@ pub fn resolve_windows_codex_command(program: &Path) -> (PathBuf, Vec<String>) {
     )
 }
 
-/// Formats a filesystem path as a TOML value for `codex -c` overrides.
-///
-/// Uses a TOML single-quoted literal string (`'...'`) whenever the path has no single quotes or
-/// control chars so Windows backslashes and spaces pass intact through both `codex.exe` and the
-/// npm `codex.cmd` batch shim without double-quote splitting.
-fn encode_toml_string_for_codex(raw: &str) -> String {
-    if !raw.contains('\'') && !raw.chars().any(char::is_control) {
-        format!("'{raw}'")
-    } else {
-        toml::Value::String(raw.to_owned()).to_string()
-    }
-}
-
 impl AgentAdapter for CodexAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::Codex
@@ -87,8 +75,6 @@ impl AgentAdapter for CodexAdapter {
             continue_last_in_dir: true,
             headless: true,
             sandbox: true,
-            mcp_via_launch_flag: true,
-            supports_bracketed_paste: true,
         }
     }
 
@@ -104,27 +90,13 @@ impl AgentAdapter for CodexAdapter {
         }
         args.push("-C".to_owned());
         args.push(request.working_dir.display().to_string());
+        // Otherwise Codex can open on an update menu whose default runs `npm install -g`.
+        args.push("-c".to_owned());
+        args.push("check_for_update_on_startup=false".to_owned());
         if request.sandbox {
             args.extend(["-a", "never", "-s", "workspace-write"].map(str::to_owned));
         } else {
             args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
-        }
-        if let Some(mcp) = &request.mcp_bridge {
-            // Verified empirically on local codex 0.159.2 (`codex.exe` and `codex.cmd`):
-            // `-c mcp_servers.mellos.*` registers the stdio MCP server per launch without
-            // mutating `CODEX_HOME`, preserving the user's real Codex login. Only env var
-            // *names* are listed in `env_vars`; the secret `MELLOS_TOKEN` value stays solely
-            // in the process environment.
-            let bin_toml = encode_toml_string_for_codex(&mcp.mellos_bin.display().to_string());
-            args.push("-c".to_owned());
-            args.push(format!("mcp_servers.mellos.command={bin_toml}"));
-            args.push("-c".to_owned());
-            args.push("mcp_servers.mellos.args=['mcp']".to_owned());
-            args.push("-c".to_owned());
-            args.push(
-                "mcp_servers.mellos.env_vars=['MELLOS_TOKEN','MELLOS_DAEMON_URL','MELLOS_MODULE_ID','MELLOS_LAUNCH_ID','MELLOS_RUNTIME_DIR']"
-                    .to_owned(),
-            );
         }
         if let Some(model) = &request.model_override {
             args.push("-m".to_owned());

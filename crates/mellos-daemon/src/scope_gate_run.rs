@@ -8,7 +8,7 @@ use mellos_core::data::thought::NodeGateState;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::data::waiver::Waiver;
-use mellos_core::rules::path_ownership::{WriteAccessDecision, evaluate_write_access, resolve_owner};
+use mellos_core::rules::path_ownership::{WriteAccessDecision, evaluate_write_access};
 use mellos_core::rules::scope_gate::{
     ChangedPath, FileReference, ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate,
 };
@@ -33,9 +33,7 @@ pub(crate) struct ScopeGateInputs {
     pub tree: TreeTopology,
     pub gate_state: NodeGateState,
     pub waivers: Vec<Waiver>,
-    pub is_single_worktree: bool,
     pub baseline_external_digests: BTreeMap<String, Option<[u8; 32]>>,
-    pub live_leaf_siblings: BTreeSet<NodeId>,
     base_commit: Option<NonEmptyText>,
 }
 
@@ -46,9 +44,6 @@ pub(crate) struct ScopeGateReport {
     pub commit_files: Vec<RelFilePath>,
     pub violating_paths: Vec<String>,
     pub sandbox_violations: Vec<String>,
-    /// Uncommitted files in `single_worktree` owned by another currently-live Leaf sibling
-    /// (left untouched for that sibling's own Scope Gate and excluded from `commit_files`).
-    pub concurrent_sibling_paths: Vec<String>,
 }
 
 impl ScopeGateReport {
@@ -58,13 +53,15 @@ impl ScopeGateReport {
     }
 }
 
-/// Computes the exact SHA-256 content digest of `root/rel_path`, or `None` if absent/deleted.
-#[must_use]
-pub(crate) fn file_content_sha256(root: &Path, rel_path: &str) -> Option<[u8; 32]> {
-    let bytes = std::fs::read(root.join(rel_path)).ok()?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Some(hasher.finalize().into())
+/// The SHA-256 digest of `root/rel_path`'s content, or `None` when the file does not exist.
+pub(crate) fn file_content_sha256(root: &Path, rel_path: &str) -> Result<Option<[u8; 32]>, ApiError> {
+    match std::fs::read(root.join(rel_path)) {
+        Ok(bytes) => Ok(Some(Sha256::digest(&bytes).into())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ApiError::internal(format!(
+            "Scope Gate cannot read '{rel_path}': {err}"
+        ))),
+    }
 }
 
 /// Captures exact SHA-256 digests of every currently dirty/untracked file outside `node_id`'s
@@ -92,7 +89,7 @@ pub(crate) fn snapshot_baseline_external_digests(
             ),
         };
         if is_external {
-            let digest = file_content_sha256(&root_path, &raw_path);
+            let digest = file_content_sha256(&root_path, &raw_path)?;
             digests.insert(raw_path, digest);
         }
     }
@@ -102,68 +99,41 @@ pub(crate) fn snapshot_baseline_external_digests(
 struct FilteredPendingPaths {
     gate: Vec<String>,
     commit: Vec<String>,
-    concurrent_siblings: Vec<String>,
 }
 
-fn filter_single_worktree_pending(
+/// In a shared worktree, drops files outside the node's scope that were already dirty when its
+/// session began and are byte-for-byte unchanged since: the node did not touch them. A path in
+/// one of the node's own commits is always judged.
+fn exclude_untouched_baseline_paths(
     root_path: &Path,
-    node_id: &NodeId,
     inputs: &ScopeGateInputs,
     committed_paths: &[String],
     gate_paths: &[String],
     commit_paths: &[String],
-) -> FilteredPendingPaths {
-    if !inputs.is_single_worktree {
-        return FilteredPendingPaths {
-            gate: gate_paths.to_vec(),
-            commit: commit_paths.to_vec(),
-            concurrent_siblings: Vec::new(),
-        };
-    }
-
-    let committed_set: BTreeSet<&str> = committed_paths.iter().map(String::as_str).collect();
-    let commit_set: BTreeSet<&str> = commit_paths.iter().map(String::as_str).collect();
-    let mut filtered_gate = Vec::new();
-    let mut filtered_commit = Vec::new();
-    let mut concurrent_siblings = Vec::new();
-
+) -> Result<FilteredPendingPaths, ApiError> {
+    let committed: BTreeSet<&str> = committed_paths.iter().map(String::as_str).collect();
+    let mut untouched = BTreeSet::new();
     for path in gate_paths {
-        // Any path touched in a non-gate commit is ALWAYS judged (never exempted).
-        if committed_set.contains(path.as_str()) {
-            filtered_gate.push(path.clone());
-            if commit_set.contains(path.as_str()) {
-                filtered_commit.push(path.clone());
-            }
+        if committed.contains(path.as_str()) {
             continue;
         }
-
-        // Unchanged pre-existing dirty/untracked external edit (e.g. BOSS hand edits).
-        if let Some(baseline_digest) = inputs.baseline_external_digests.get(path)
-            && file_content_sha256(root_path, path) == *baseline_digest
+        if let Some(baseline) = inputs.baseline_external_digests.get(path)
+            && file_content_sha256(root_path, path)? == *baseline
         {
-            continue;
-        }
-
-        // Uncommitted ordinary file belonging to another currently-live Leaf sibling.
-        if let Ok(rel_file) = RelFilePath::parse(path) {
-            let owner_id = resolve_owner(&inputs.tree, &rel_file).owner_id;
-            if owner_id != *node_id && inputs.live_leaf_siblings.contains(&owner_id) {
-                concurrent_siblings.push(path.clone());
-                continue;
-            }
-        }
-
-        filtered_gate.push(path.clone());
-        if commit_set.contains(path.as_str()) {
-            filtered_commit.push(path.clone());
+            untouched.insert(path.as_str());
         }
     }
-
-    FilteredPendingPaths {
-        gate: filtered_gate,
-        commit: filtered_commit,
-        concurrent_siblings,
-    }
+    let keep = |paths: &[String]| {
+        paths
+            .iter()
+            .filter(|p| !untouched.contains(p.as_str()))
+            .cloned()
+            .collect()
+    };
+    Ok(FilteredPendingPaths {
+        gate: keep(gate_paths),
+        commit: keep(commit_paths),
+    })
 }
 
 fn build_scope_gate_report(
@@ -175,7 +145,6 @@ fn build_scope_gate_report(
         commit_files: Vec::new(),
         violating_paths: Vec::new(),
         sandbox_violations: Vec::new(),
-        concurrent_sibling_paths: filtered.concurrent_siblings,
     };
     match outcome {
         ScopeGateOutcome::Passed { .. } => {
@@ -243,20 +212,6 @@ impl Orchestrator {
                 ws.emergency_brake_reason.as_ref(),
                 live.map_or(&NodeGateState::Open, |l| &l.gate_state),
             );
-            let live_leaf_siblings: BTreeSet<NodeId> = ws
-                .nodes_runtime
-                .iter()
-                .filter(|(other_id, other_live)| {
-                    *other_id != node_id
-                        && other_live.active_pty_id.is_some()
-                        && ws
-                            .config
-                            .topology
-                            .get(other_id)
-                            .is_some_and(|n| n.mode().is_leaf())
-                })
-                .map(|(other_id, _)| other_id.clone())
-                .collect();
             Ok(ScopeGateInputs {
                 branch: ws.branch.clone(),
                 git_root,
@@ -264,11 +219,9 @@ impl Orchestrator {
                 tree: ws.config.topology.clone(),
                 gate_state,
                 waivers: self.collect_active_waivers(ws, now)?,
-                is_single_worktree: eff_git != GitMode::PerNodeWorktree,
                 baseline_external_digests: live
                     .map(|l| l.baseline_external_digests.clone())
                     .unwrap_or_default(),
-                live_leaf_siblings,
                 base_commit: live.and_then(|l| l.base_commit.clone()),
             })
         })
@@ -301,14 +254,13 @@ impl Orchestrator {
         };
         let pending = pending_changes(&inputs.git_root, &base, &gate_commits).map_err(git_failed)?;
         let root_path = PathBuf::from(inputs.git_root.as_str());
-        let filtered = filter_single_worktree_pending(
+        let filtered = exclude_untouched_baseline_paths(
             &root_path,
-            node_id,
             inputs,
             &pending.committed_paths,
             &pending.gate_paths,
             &pending.commit_paths,
-        );
+        )?;
 
         let changed: Vec<ChangedPath> = filtered
             .gate

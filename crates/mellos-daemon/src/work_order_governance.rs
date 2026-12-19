@@ -404,7 +404,6 @@ impl Orchestrator {
                 json!({
                     "violating_paths": report.violating_paths,
                     "sandbox_violations": report.sandbox_violations,
-                    "concurrent_sibling_paths": report.concurrent_sibling_paths,
                 }),
             ));
         }

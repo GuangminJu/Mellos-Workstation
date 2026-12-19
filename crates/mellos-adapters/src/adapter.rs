@@ -132,20 +132,8 @@ pub enum SessionStartMode {
     ContinueLastInDir,
 }
 
-/// Zero-pollution MCP stdio bridge configuration passed on interactive launches.
-///
-/// Adapters with `capabilities().mcp_via_launch_flag == true` wire `mellos mcp` cleanly per
-/// launch (ephemeral `--mcp-config` JSON for Claude, `-c mcp_servers.mellos.*` for Codex)
-/// without touching global user configs, hooks, or `CODEX_HOME` login state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpBridgeConfig {
-    pub mellos_bin: PathBuf,
-    pub runtime_dir: PathBuf,
-}
-
 /// Request passed to an `AgentAdapter` to construct an interactive ConPTY launch.
-/// Mellos talks to the agent through its terminal (plus optional zero-pollution MCP bridge);
-/// the launch adds no hooks and never mutates the user's global agent config.
+/// Mellos talks to the agent only through its terminal; the launch adds no hooks or config.
 #[derive(Debug)]
 pub struct LaunchRequest {
     pub node_id: NodeId,
@@ -158,8 +146,6 @@ pub struct LaunchRequest {
     /// Run inside the agent's own OS sandbox. Off by default: agents run without permission
     /// prompts, so Mellos can type into an idle terminal without answering a prompt.
     pub sandbox: bool,
-    /// Optional per-launch `mellos mcp` stdio bridge configuration.
-    pub mcp_bridge: Option<McpBridgeConfig>,
 }
 
 /// Request passed to an `AgentAdapter` for headless, strictly read-only review execution (e.g. Track-B Anti-Demo).
@@ -181,8 +167,7 @@ pub struct LaunchSpec {
     pub working_dir: PathBuf,
     pub env: BTreeMap<String, String>,
     pub secret_env: Vec<SecretEnvVar>,
-    /// Files written under the runtime directory before spawning (ephemeral MCP config or
-    /// headless review schemas; never inside the managed Git repository).
+    /// Files written under the runtime directory before spawning; only headless reviews use them.
     pub ephemeral_files: Vec<EphemeralFile>,
 }
 

@@ -1,13 +1,12 @@
 //! Delivers Mellos messages to a live agent by typing them into its terminal, one at a time,
-//! only while the terminal is quiet. Supports `BracketedPaste` for TUI CLIs (`agy`, `claude`,
-//! `codex`) and `PlainLine` after startup grace for `generic` CLIs, plus per-PTY non-BOSS
-//! pause gating for Soft-Pause and Emergency Brake.
+//! only while the terminal is quiet and has bracketed paste on. A fresh session first waits for
+//! the BOSS's first keystroke, and non-BOSS messages wait while the node is paused.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mellos_pty::input_injection::{InputDeliveryMode, TerminalInputState};
+use mellos_pty::input_injection::{TerminalInputState, encode_pasted_message};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
@@ -17,7 +16,6 @@ use tokio::sync::mpsc;
 /// typed. Agent CLIs redraw a spinner while they work, so a quiet terminal is waiting for input.
 const QUIET: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(200);
-pub(crate) const PLAIN_LINE_STARTUP_GRACE: Duration = Duration::from_millis(2000);
 
 /// One message queued for delivery into a hosted terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +42,7 @@ impl TerminalMailboxes {
     pub(crate) fn open(
         self: &Arc<Self>,
         session: Arc<PtySession>,
-        mode: InputDeliveryMode,
+        awaits_boss_key: bool,
         initially_paused: bool,
         first: Vec<QueuedTerminalMessage>,
     ) {
@@ -58,7 +56,7 @@ impl TerminalMailboxes {
                 .expect("receiver is held below");
         }
         self.lock().insert(session.id().clone(), tx);
-        tokio::spawn(deliver(Arc::clone(self), session, mode, rx));
+        tokio::spawn(deliver(Arc::clone(self), session, awaits_boss_key, rx));
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
@@ -111,7 +109,7 @@ fn pop_next_eligible(
 async fn deliver(
     mailboxes: Arc<TerminalMailboxes>,
     session: Arc<PtySession>,
-    mode: InputDeliveryMode,
+    mut awaits_boss_key: bool,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
 ) {
     let pty_id = session.id().clone();
@@ -145,17 +143,20 @@ async fn deliver(
             }
             _ = tick.tick() => {
                 let now = Instant::now();
-                if let Some(typed) = session.last_input_at() {
-                    state.observe_input(typed);
+                if let Some(input) = session.last_input_at() {
+                    state.observe_input(input);
                 }
-                if !state.accepts_message_with_mode(now, QUIET, mode) {
+                // Mellos types nothing while it waits, so typed input so far is the BOSS's.
+                if session.last_typed_at().is_some() {
+                    awaits_boss_key = false;
+                }
+                if awaits_boss_key || !state.accepts_message(now, QUIET) {
                     continue;
                 }
                 let Some((idx, message)) = pop_next_eligible(&mut pending, paused_non_boss) else {
                     continue;
                 };
-                let encoded = state.encode_message(&message.rendered, mode);
-                match session.write_input(encoded) {
+                match session.write_input(encode_pasted_message(&message.rendered)) {
                     Ok(()) => state.observe_input(now),
                     Err(PtySessionError::WriteQueueFull) => {
                         pending.insert(idx.min(pending.len()), message);

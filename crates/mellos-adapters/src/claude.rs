@@ -2,19 +2,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use mellos_core::data::node::AgentKind;
-use mellos_core::data::paths::RelFilePath;
-use serde_json::json;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, EphemeralFile, HeadlessReviewRequest, LaunchRequest, LaunchSpec,
-    SecretEnvVar, SessionStartMode,
+    AdapterError, AgentAdapter, HeadlessReviewRequest, LaunchRequest, LaunchSpec, SecretEnvVar,
+    SessionStartMode,
 };
 use crate::capabilities::AdapterCapabilities;
 
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
 /// `--permission-mode bypassPermissions` never prompts, `--continue` resumes the most recent
-/// conversation in the current directory, and `--mcp-config <ephemeral.json>` attaches `mellos mcp`
-/// without touching user settings or adding hooks. Claude Code has no OS sandbox flag on Windows.
+/// conversation in the current directory. Claude Code has no OS sandbox flag on Windows.
 #[derive(Debug, Clone)]
 pub struct ClaudeAdapter {
     program: PathBuf,
@@ -38,8 +35,6 @@ impl AgentAdapter for ClaudeAdapter {
             continue_last_in_dir: true,
             headless: true,
             sandbox: false,
-            mcp_via_launch_flag: true,
-            supports_bracketed_paste: true,
         }
     }
 
@@ -52,34 +47,6 @@ impl AgentAdapter for ClaudeAdapter {
             return Err(AdapterError::SandboxUnsupported { agent: self.kind() });
         }
         let mut args = vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()];
-        let mut ephemeral_files = Vec::new();
-        if let Some(mcp) = &request.mcp_bridge {
-            let mcp_rel = RelFilePath::parse("claude-mcp.json").map_err(|err| {
-                AdapterError::InvalidRuntimePath {
-                    reason: err.to_string(),
-                }
-            })?;
-            let mcp_abs = mcp.runtime_dir.join(mcp_rel.as_str());
-            let mcp_payload = json!({
-                "mcpServers": {
-                    "mellos": {
-                        "command": mcp.mellos_bin.display().to_string(),
-                        "args": ["mcp"]
-                    }
-                }
-            });
-            let content = serde_json::to_string_pretty(&mcp_payload).map_err(|err| {
-                AdapterError::InvalidRuntimePath {
-                    reason: err.to_string(),
-                }
-            })?;
-            ephemeral_files.push(EphemeralFile {
-                rel_path: mcp_rel,
-                content,
-            });
-            args.push("--mcp-config".to_owned());
-            args.push(mcp_abs.display().to_string());
-        }
         if let Some(model) = &request.model_override {
             args.push("--model".to_owned());
             args.push(model.as_str().to_owned());
@@ -99,7 +66,7 @@ impl AgentAdapter for ClaudeAdapter {
             working_dir: request.working_dir.clone(),
             env: BTreeMap::new(),
             secret_env: Vec::new(),
-            ephemeral_files,
+            ephemeral_files: Vec::new(),
         };
         Ok(spec.with_mellos_env(&request.node_id, &request.launch_id, &request.daemon_url, session_token))
     }

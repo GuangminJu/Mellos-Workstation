@@ -183,6 +183,7 @@ pub struct PtySession {
     exit_rx: watch::Receiver<Option<PtyExitInfo>>,
     shutdown_requested: Arc<AtomicBool>,
     last_input_at: Mutex<Option<std::time::Instant>>,
+    last_typed_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl fmt::Debug for PtySession {
@@ -233,6 +234,7 @@ impl PtySession {
             exit_rx,
             shutdown_requested: Arc::clone(&shutdown_requested),
             last_input_at: Mutex::new(None),
+            last_typed_at: Mutex::new(None),
         });
 
         spawn_writer_thread(spawned.writer, writer_rx)?;
@@ -320,10 +322,17 @@ impl PtySession {
         if bytes.is_empty() {
             return Ok(());
         }
+        let now = std::time::Instant::now();
         *self
             .last_input_at
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+        if crate::input_injection::is_typed_input(&bytes) {
+            *self
+                .last_typed_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+        }
         let send_result = self
             .gate
             .with_running(|handles| handles.writer_tx.try_send(bytes))
@@ -348,6 +357,15 @@ impl PtySession {
     pub fn last_input_at(&self) -> Option<std::time::Instant> {
         *self
             .last_input_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// When input that `is_typed_input` was last written to the terminal.
+    #[must_use]
+    pub fn last_typed_at(&self) -> Option<std::time::Instant> {
+        *self
+            .last_typed_at
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

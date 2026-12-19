@@ -156,7 +156,6 @@ pub struct NodeDiffGateResponse {
     pub scope_gate_passed: bool,
     pub violations: Vec<String>,
     pub sandbox_violations: Vec<String>,
-    pub concurrent_sibling_paths: Vec<String>,
     pub anti_demo_findings: Vec<AntiDemoFindingDto>,
 }
 
@@ -790,7 +789,6 @@ impl Orchestrator {
             changed_files: report.changed_paths,
             violations: report.violating_paths,
             sandbox_violations: report.sandbox_violations,
-            concurrent_sibling_paths: report.concurrent_sibling_paths,
             anti_demo_findings: findings.iter().map(AntiDemoFindingDto::from).collect(),
         })
     }

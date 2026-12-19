@@ -1,13 +1,10 @@
 //! Typing a message into a hosted terminal the way a person pastes one.
 //!
-//! Modern TUI agent CLIs (`agy`, `claude`, `codex`) announce bracketed-paste support by printing
-//! `ESC[?2004h` and withdraw it with `ESC[?2004l`. Inside a bracketed paste, line breaks stay part
-//! of the text instead of submitting it, so a multi-line message arrives whole and the final `\r`
-//! submits it.
-//!
-//! Custom (`generic`) CLIs that never enable bracketed paste use [`InputDeliveryMode::PlainLine`],
-//! waiting for a startup grace window plus quiet time and sending one sanitized line followed by
-//! `\r` so queued envelopes never starve forever.
+//! The terminal program announces bracketed-paste support by printing `ESC[?2004h` and
+//! withdraws it with `ESC[?2004l`. Inside a bracketed paste, line breaks stay part of the
+//! text instead of submitting it, so a multi-line message arrives whole and the final `\r`
+//! submits it. Without that mode a message would be cut into one submission per line, so
+//! injection waits until the program has enabled it.
 
 use std::time::{Duration, Instant};
 
@@ -16,21 +13,9 @@ const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 const PASTE_BEGIN: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
-/// How Mellos determines readiness and encodes injected messages for a hosted terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputDeliveryMode {
-    /// Waits for `ESC[?2004h` + `quiet` and wraps payloads in `ESC[200~...ESC[201~\r`.
-    BracketedPaste,
-    /// For non-bracketed-paste CLIs (e.g. `generic`): waits for `startup_grace` since terminal
-    /// creation plus `quiet`, then sends a single sanitized line + `\r` (unless the CLI actually
-    /// enabled bracketed paste, in which case bracketed paste is used).
-    PlainLine { startup_grace: Duration },
-}
-
 /// What the injector has learned about a terminal from its output and its keyboard input.
 #[derive(Debug, Clone)]
 pub struct TerminalInputState {
-    started_at: Instant,
     bracketed_paste: bool,
     last_activity: Instant,
     /// The end of the previous output chunk, so a mode switch split across chunks is seen.
@@ -41,7 +26,6 @@ impl TerminalInputState {
     #[must_use]
     pub fn new(now: Instant) -> Self {
         Self {
-            started_at: now,
             bracketed_paste: false,
             last_activity: now,
             tail: Vec::new(),
@@ -65,42 +49,11 @@ impl TerminalInputState {
         self.last_activity = self.last_activity.max(at);
     }
 
-    /// The terminal accepts a whole message in `BracketedPaste` mode when it has enabled
-    /// bracketed paste and neither the program nor the person has done anything for `quiet`.
+    /// The terminal accepts a whole message when it has enabled bracketed paste and neither
+    /// the program nor the person has done anything for `quiet`.
     #[must_use]
     pub fn accepts_message(&self, now: Instant, quiet: Duration) -> bool {
-        self.accepts_message_with_mode(now, quiet, InputDeliveryMode::BracketedPaste)
-    }
-
-    /// Readiness check parameterized by [`InputDeliveryMode`].
-    #[must_use]
-    pub fn accepts_message_with_mode(
-        &self,
-        now: Instant,
-        quiet: Duration,
-        mode: InputDeliveryMode,
-    ) -> bool {
-        let is_quiet = now.duration_since(self.last_activity) >= quiet;
-        if !is_quiet {
-            return false;
-        }
-        match mode {
-            InputDeliveryMode::BracketedPaste => self.bracketed_paste,
-            InputDeliveryMode::PlainLine { startup_grace } => {
-                self.bracketed_paste || now.duration_since(self.started_at) >= startup_grace
-            }
-        }
-    }
-
-    /// Encodes `text` according to `mode` (preferring bracketed paste whenever the terminal
-    /// actually enabled `ESC[?2004h`).
-    #[must_use]
-    pub fn encode_message(&self, text: &str, mode: InputDeliveryMode) -> Vec<u8> {
-        if self.bracketed_paste || matches!(mode, InputDeliveryMode::BracketedPaste) {
-            encode_pasted_message(text)
-        } else {
-            encode_plain_line_message(text)
-        }
+        self.bracketed_paste && now.duration_since(self.last_activity) >= quiet
     }
 
     #[must_use]
@@ -124,6 +77,15 @@ fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).rposition(|w| w == needle)
 }
 
+/// Whether `bytes`, written to the terminal as input, is a person typing (text, Enter, a paste)
+/// rather than the terminal emulator answering the program's queries (cursor position, device
+/// attributes), which it writes as input starting with `ESC`. Arrow keys also start with `ESC`;
+/// a choice made with them is confirmed by Enter, which counts.
+#[must_use]
+pub fn is_typed_input(bytes: &[u8]) -> bool {
+    bytes.starts_with(PASTE_BEGIN) || bytes.first().is_some_and(|b| *b != 0x1b)
+}
+
 /// Encodes `text` as one bracketed paste followed by Enter. Line breaks become `\r`, as a
 /// terminal sends them, and any paste delimiters inside the text are removed so the text
 /// cannot end the paste early.
@@ -140,39 +102,4 @@ pub fn encode_pasted_message(text: &str) -> Vec<u8> {
     out.extend_from_slice(PASTE_END);
     out.push(b'\r');
     out
-}
-
-/// Encodes `text` for a plain line-oriented CLI that does not support bracketed paste.
-/// Collapses CR/LF and strips raw control bytes / escape characters so multi-line envelopes
-/// submit cleanly as a single line terminated by `\r`.
-#[must_use]
-pub fn encode_plain_line_message(text: &str) -> Vec<u8> {
-    let stripped = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
-    let mut single_line = String::with_capacity(stripped.len() + 1);
-    let mut last_was_space = false;
-    for ch in stripped.chars() {
-        if matches!(ch, '\r' | '\n' | '\t') {
-            if !last_was_space && !single_line.is_empty() {
-                single_line.push(' ');
-                last_was_space = true;
-            }
-        } else if !ch.is_control() {
-            single_line.push(ch);
-            last_was_space = ch == ' ';
-        }
-    }
-    let trimmed = single_line.trim_end();
-    let mut out = Vec::with_capacity(trimmed.len() + 1);
-    out.extend_from_slice(trimmed.as_bytes());
-    out.push(b'\r');
-    out
-}
-
-/// Encodes `text` strictly according to `mode` without inspecting live terminal state.
-#[must_use]
-pub fn encode_message_for_mode(text: &str, mode: InputDeliveryMode) -> Vec<u8> {
-    match mode {
-        InputDeliveryMode::BracketedPaste => encode_pasted_message(text),
-        InputDeliveryMode::PlainLine { .. } => encode_plain_line_message(text),
-    }
 }
