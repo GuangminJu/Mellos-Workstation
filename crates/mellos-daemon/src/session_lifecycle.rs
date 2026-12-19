@@ -574,6 +574,13 @@ fn spawn_pty_exit_monitor(
             );
         }
         let crashed = exit_status.is_some_and(|status| status.exit_code.unwrap_or(-1) != 0);
+        if crashed && let Some(session) = orchestrator.pty_registry.get(&pty_id) {
+            eprintln!(
+                "mellosd: last output of {}:\n{}",
+                pty_id.as_str(),
+                session.replay_snapshot().last_text_lines(30).join("\n")
+            );
+        }
 
         let now = now_timestamp_ms();
         let event = orchestrator

@@ -12,6 +12,39 @@ pub struct ReplaySnapshot {
 }
 
 impl ReplaySnapshot {
+    /// The last `max_lines` non-empty lines a person would have read, without the terminal's
+    /// control sequences.
+    #[must_use]
+    pub fn last_text_lines(&self, max_lines: usize) -> Vec<String> {
+        let text = String::from_utf8_lossy(self.utf8_aligned_bytes());
+        let mut plain = String::with_capacity(text.len());
+        let mut chars = text.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\u{1b}' {
+                plain.push(ch);
+                continue;
+            }
+            match chars.next() {
+                // CSI ends at its final byte, OSC at BEL; either one moved or restyled text.
+                Some('[') => {
+                    let _ = chars.find(|c| ('\u{40}'..='\u{7e}').contains(c));
+                    plain.push('\n');
+                }
+                Some(']') => {
+                    let _ = chars.find(|c| *c == '\u{7}');
+                }
+                _ => {}
+            }
+        }
+        let lines: Vec<String> = plain
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        lines[lines.len().saturating_sub(max_lines)..].to_vec()
+    }
+
     /// Returns a slice aligned to the first UTF-8 code-point boundary when the ring wrapped
     /// mid-sequence (trims at most 3 orphaned leading UTF-8 continuation bytes `0x80..=0xBF`).
     pub fn utf8_aligned_bytes(&self) -> &[u8] {
