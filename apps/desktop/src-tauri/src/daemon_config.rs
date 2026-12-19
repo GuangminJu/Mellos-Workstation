@@ -115,18 +115,36 @@ pub struct DaemonConnectionPayload {
 }
 
 pub fn resolve_mellos_dir() -> Result<PathBuf, ConfigError> {
-    if let Ok(explicit) = std::env::var("MELLOS_DATA_DIR") {
+    resolve_mellos_dir_from_values(
+        std::env::var("MELLOS_RUNTIME_DIR").ok().as_deref(),
+        std::env::var("MELLOS_DATA_DIR").ok().as_deref(),
+        std::env::var("LOCALAPPDATA").ok().as_deref(),
+    )
+}
+
+fn resolve_mellos_dir_from_values(
+    runtime_dir: Option<&str>,
+    data_dir: Option<&str>,
+    local_app_data: Option<&str>,
+) -> Result<PathBuf, ConfigError> {
+    if let Some(explicit) = runtime_dir {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
         }
     }
-    let local_app_data =
-        std::env::var("LOCALAPPDATA").map_err(|_| ConfigError::MissingLocalAppData)?;
-    if local_app_data.trim().is_empty() {
+    if let Some(explicit) = data_dir {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    let local = local_app_data.ok_or(ConfigError::MissingLocalAppData)?;
+    let trimmed = local.trim();
+    if trimmed.is_empty() {
         return Err(ConfigError::MissingLocalAppData);
     }
-    Ok(Path::new(&local_app_data).join("mellos"))
+    Ok(Path::new(trimmed).join("mellos"))
 }
 
 pub fn read_daemon_connection() -> DaemonConnectionPayload {
@@ -205,5 +223,36 @@ mod tests {
         let formatted = format!("{key:?}");
         assert!(!formatted.contains("super-secret-value-123"));
         assert!(formatted.contains("REDACTED"));
+    }
+
+    #[test]
+    fn runtime_dir_takes_precedence_over_data_dir_and_local_app_data() {
+        assert_eq!(
+            resolve_mellos_dir_from_values(
+                Some("C:\\custom\\runtime"),
+                Some("C:\\custom\\data"),
+                Some("C:\\Users\\dev\\AppData\\Local"),
+            ),
+            Ok(PathBuf::from("C:\\custom\\runtime"))
+        );
+
+        assert_eq!(
+            resolve_mellos_dir_from_values(
+                Some("   "),
+                Some("C:\\custom\\data"),
+                Some("C:\\Users\\dev\\AppData\\Local"),
+            ),
+            Ok(PathBuf::from("C:\\custom\\data"))
+        );
+
+        assert_eq!(
+            resolve_mellos_dir_from_values(None, None, Some("C:\\Users\\dev\\AppData\\Local")),
+            Ok(PathBuf::from("C:\\Users\\dev\\AppData\\Local").join("mellos"))
+        );
+
+        assert_eq!(
+            resolve_mellos_dir_from_values(None, None, Some("  ")),
+            Err(ConfigError::MissingLocalAppData)
+        );
     }
 }

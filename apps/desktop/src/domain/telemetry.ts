@@ -1,5 +1,5 @@
 import type { BuildRunId, IsoTimestamp, NodeId, WorkspaceId } from './identifiers';
-import type { AgentKind } from './topology';
+import type { AgentKind, DependencyEdge } from './topology';
 
 export type DiagnosticAttribution =
   | 'self_error'
@@ -75,7 +75,7 @@ export interface NodeMetricsSnapshot {
   readonly node_id: NodeId;
   readonly org_coupling: OrgCouplingMetrics;
   readonly code_delta: CodeDeltaMetrics;
-  readonly illegal_dependencies: readonly string[];
+  readonly illegal_dependencies: readonly DependencyEdge[];
   readonly sandbox_reference_violations: readonly string[];
   readonly anti_demo_findings: readonly AntiDemoFinding[];
 }

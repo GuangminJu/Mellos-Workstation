@@ -3,7 +3,7 @@ import type { DaemonClient } from '../api/daemonClient';
 import { decodePtyServerControlFrame, decodeServerEventEnvelope } from '../api/eventDecoders';
 import { DaemonEventsSocket } from '../api/eventsSocket';
 import { encodeNodeSegment } from '../api/nodePathEncoding';
-import { decodeAntiDemoFinding } from '../api/telemetryDecoders';
+import { decodeAntiDemoFinding, decodeMetricsBundle } from '../api/telemetryDecoders';
 import { decodeTreeSnapshot } from '../api/workspaceDecoders';
 import { createRejectionPayload } from '../domain/governance';
 import { DaemonKey, WsTicket, parsePtyId } from '../domain/identifiers';
@@ -191,6 +191,86 @@ describe('Boundary Parsing & Security Invariants', () => {
       'finding',
     );
     expect(invalid.ok).toBe(false);
+  });
+
+  it('decodes MetricsBundle.illegal_dependencies strictly as DependencyEdge[]', () => {
+    const valid = decodeMetricsBundle(
+      {
+        workspace_id: 'ws_agame',
+        captured_at: '2026-12-19T03:21:00Z',
+        nodes: [
+          {
+            node_id: 'source/rendering',
+            org_coupling: {
+              orders_7d: 2,
+              red_alerts_7d: 1,
+              rejections_7d: 0,
+              boundary_blocks_7d: 1,
+              expired_waivers: 0,
+            },
+            code_delta: {
+              max_function_lines_delta: 8,
+              max_nesting_delta: 1,
+              short_function_ratio: 0.1,
+              todo_hack_demo_delta: 0,
+              hotspots: [],
+            },
+            illegal_dependencies: [
+              {
+                from_node: 'source/rendering',
+                to_node: 'source/experiments',
+                declared: false,
+                illegal: true,
+                reason: 'Formal node includes Sandbox header ProtoFog.h',
+                active_order_count: 0,
+              },
+            ],
+            sandbox_reference_violations: ['Source/Rendering/Fog.cpp -> Source/Experiments/ProtoFog.h'],
+            anti_demo_findings: [],
+          },
+        ],
+      },
+      'metrics',
+    );
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    const edge = valid.value.nodes[0]?.illegal_dependencies[0];
+    expect(edge).toBeDefined();
+    expect(edge?.from_node).toBe('source/rendering');
+    expect(edge?.to_node).toBe('source/experiments');
+    expect(edge?.illegal).toBe(true);
+    expect(edge?.declared).toBe(false);
+
+    const legacyStringPayload = decodeMetricsBundle(
+      {
+        workspace_id: 'ws_agame',
+        captured_at: '2026-12-19T03:21:00Z',
+        nodes: [
+          {
+            node_id: 'source/rendering',
+            org_coupling: {
+              orders_7d: 0,
+              red_alerts_7d: 0,
+              rejections_7d: 0,
+              boundary_blocks_7d: 0,
+              expired_waivers: 0,
+            },
+            code_delta: {
+              max_function_lines_delta: 0,
+              max_nesting_delta: 0,
+              short_function_ratio: 0,
+              todo_hack_demo_delta: 0,
+              hotspots: [],
+            },
+            illegal_dependencies: ['source/rendering -> source/experiments'],
+            sandbox_reference_violations: [],
+            anti_demo_findings: [],
+          },
+        ],
+      },
+      'metrics',
+    );
+    expect(legacyStringPayload.ok).toBe(false);
   });
 
   it('aborts WebSocket connections without opening unauthenticated sockets on ticket failure', async () => {

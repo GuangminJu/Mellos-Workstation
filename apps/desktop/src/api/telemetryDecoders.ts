@@ -28,6 +28,7 @@ import {
   readStringArray,
   type DecodeError,
 } from './decodePrimitives';
+import { decodeDependencyEdge } from './dependencyEdgeDecoder';
 
 const ATTRIBUTIONS: readonly DiagnosticAttribution[] = [
   'self_error',
@@ -208,7 +209,7 @@ function decodeNodeMetricsSnapshot(
   const hotspots = readArray(codeRec.value, 'hotspots', `${path}.code_delta`, decodeHotspot);
   if (!hotspots.ok) return hotspots;
 
-  const illegalDeps = readStringArray(rec.value, 'illegal_dependencies', path);
+  const illegalDeps = readArray(rec.value, 'illegal_dependencies', path, decodeDependencyEdge);
   if (!illegalDeps.ok) return illegalDeps;
   const sandboxViolations = readStringArray(rec.value, 'sandbox_reference_violations', path);
   if (!sandboxViolations.ok) return sandboxViolations;
