@@ -315,6 +315,26 @@ impl Orchestrator {
         })
     }
 
+    /// Keeps the unit's brief in Mellos's own data folder, outside the project.
+    fn write_brief_file(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        brief: &NonEmptyText,
+    ) -> Result<PathBuf, ApiError> {
+        let brief_file = self
+            .paths
+            .data_dir
+            .join("briefs")
+            .join(workspace_id.as_str())
+            .join(format!("{}.md", node_id.as_str().replace('/', "--")));
+        if fs::read(&brief_file).ok().as_deref() != Some(brief.as_str().as_bytes()) {
+            atomic_write_bytes(&brief_file, brief.as_str().as_bytes())
+                .map_err(|err| ApiError::internal(format!("cannot write the brief: {err}")))?;
+        }
+        Ok(brief_file)
+    }
+
     fn prepare_launch(
         &self,
         workspace_id: &WorkspaceId,
@@ -367,11 +387,7 @@ impl Orchestrator {
         };
         let adapter =
             resolve_adapter(&agent, &self.custom_agents).map_err(|err| agent_unavailable(&err))?;
-        let brief_file = working_dir.join(".mellos").join("BRIEF.md");
-        if fs::read(&brief_file).ok().as_deref() != Some(brief.as_str().as_bytes()) {
-            atomic_write_bytes(&brief_file, brief.as_str().as_bytes())
-                .map_err(|err| ApiError::internal(format!("cannot write the brief: {err}")))?;
-        }
+        let brief_file = self.write_brief_file(workspace_id, node_id, &brief)?;
         let first_messages = session_opening_messages(
             (!adapter.reads_brief_file()).then_some(brief),
             req.initial_prompt.as_deref(),

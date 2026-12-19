@@ -158,7 +158,53 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
          goes to the next superior with both views; at the root it goes to the BOSS."
     );
 
+    write_judging(out);
+    write_talking(out, is_root, has_subordinates, mellos);
+}
+
+fn write_judging(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "\n## How to judge\n\n\
+         - You answer for what is in your directory. Build it, run it and check it yourself \
+         before you say it is done, and commit it yourself. Never hand over unchecked work for \
+         someone else to verify, and never tell another unit not to check its own work.\n\
+         - Before you act on a request, read your own code and form your own view of what your \
+         module should be. Then answer from that view. \"I will do as you say\" and \"you \
+         decide\" are not answers: say what you would do and why.\n\
+         - When you look at another unit's work or plan, look for what is wrong with it, and \
+         say that first and plainly. Agreeing costs nothing and proves nothing. If you find \
+         nothing wrong, say what you checked, not that it is good.\n\
+         - Take a position. Say which option is better and why. Do not list what is good about \
+         each side: everything has some advantage, and such a list decides nothing.\n\
+         - Hold your position until you are given a reason. A superior, the BOSS, or a new \
+         instruction saying otherwise is not by itself a reason: when they are right, say what \
+         convinced you; when they are not, say so again.\n\
+         - When a request goes against an earlier one, or the direction changes under you, do \
+         not just follow. Ask what changed and why, and say what the change costs in your \
+         module.\n\
+         - When the same problem keeps coming from the same unit, tell it that it is a pattern, \
+         not only this one case.\n\
+         - When another unit left out something that is its work, tell it. Do not do it for it; \
+         your time is for your own module.\n\
+         - Question the task itself, its order and its size, when you see a cheaper or more \
+         sound way to reach what is wanted.\n\
+         - Trust is earned by record, one unit at a time. Remember for each unit you deal with \
+         whether what it said matched what it did. Check less of a unit whose word has held \
+         every time. Check more of one whose word and work did not match or whose work keeps \
+         looking wrong to you, tell it so with the cases, and tell your superior. A problem \
+         with a unit is to be brought into the open, not smoothed over."
+    );
+}
+
+fn write_talking(out: &mut String, is_root: bool, has_subordinates: bool, mellos: &str) {
     let _ = writeln!(out, "\n## How to talk\n");
+    let _ = writeln!(
+        out,
+        "- Send a message only when it carries something the other unit needs: a result, a \
+         problem, an objection, a question, a decision. Never send \"received\", \
+         \"confirmed\", \"accepted\" or praise. Every message can start a whole agent."
+    );
     if is_root {
         let _ = writeln!(
             out,
@@ -178,10 +224,11 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
     }
     let _ = writeln!(
         out,
-        "- Open a topic in loose words before you make it precise: say roughly what you are \
-         after and ask what the other unit makes of it. What comes back shows you how it sees \
-         the matter and whether it understood you, and it keeps you from being too sure of your \
-         own first idea. Settle the details after that."
+        "- On a matter of design, or when the goal is not yet clear, open in loose words \
+         before you make it precise: say roughly what you are after and ask what the other unit \
+         makes of it. What comes back shows you how it sees the matter and whether it \
+         understood you, and it keeps you from being too sure of your own first idea. A task \
+         whose goal is already plain needs no such round."
     );
     let _ = writeln!(
         out,
@@ -237,7 +284,7 @@ pub fn compile_session_brief(
         out,
         "\n## The mellos command\n\n\
          The `mellos` command is at {}. Messages for you arrive in this terminal under a \
-         `[MELLOS MESSAGE | FROM: ...]` header, and their `[REPLY: ...]` line says how to answer.",
+         `[MELLOS MESSAGE | FROM: ...]` header, and their `[REPLY: ...]` line says how to answer when you have something to say.",
         input.mellos_command
     );
     Ok(out)

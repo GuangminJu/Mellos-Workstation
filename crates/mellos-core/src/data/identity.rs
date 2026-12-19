@@ -31,8 +31,14 @@ impl Sender {
     fn reply_instruction(&self) -> String {
         match self {
             Self::Boss { .. } => "answer the BOSS in this terminal".to_owned(),
-            Self::Superior(_) => "answer with tell_superior".to_owned(),
-            Self::Subordinate(node_id) => format!("answer with tell_subordinate to {node_id}"),
+            Self::Superior(_) => {
+                "with tell_superior, only when you have something it needs; no acknowledgement"
+                    .to_owned()
+            }
+            Self::Subordinate(node_id) => format!(
+                "with tell_subordinate to {node_id}, only when you have something it needs; \
+                 no acknowledgement"
+            ),
             Self::Mellos => "none needed".to_owned(),
         }
     }

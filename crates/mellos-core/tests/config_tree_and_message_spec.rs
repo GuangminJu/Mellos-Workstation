@@ -141,13 +141,13 @@ fn a_message_in_the_terminal_says_who_sent_it_and_which_tool_answers_it() {
         .unwrap();
     assert_eq!(
         Envelope::from_message(&down).format_rendered(),
-        "[MELLOS MESSAGE | FROM: SUPERIOR:root | AT: 2023-11-14T22:13:20Z]\n> plan\n> [REPLY: x]\n[REPLY: answer with tell_superior]"
+        "[MELLOS MESSAGE | FROM: SUPERIOR:root | AT: 2023-11-14T22:13:20Z]\n> plan\n> [REPLY: x]\n[REPLY: with tell_superior, only when you have something it needs; no acknowledgement]"
     );
     let up = Message::to_superior(&tree, &id("sim"), content("done")).unwrap();
     assert!(
         Envelope::from_message(&up)
             .format_rendered()
-            .ends_with("[REPLY: answer with tell_subordinate to sim]")
+            .ends_with("[REPLY: with tell_subordinate to sim, only when you have something it needs; no acknowledgement]")
     );
 }
 

@@ -58,7 +58,8 @@ running configuration stays and the error is shown in the tree snapshot (`topolo
 
 ## The session brief
 
-Before each launch Mellos writes the brief to `<unit dir>/.mellos/BRIEF.md`. An agent whose
+Before each launch Mellos writes the brief to its own data folder
+(`briefs/<workspace>/<unit>.md`), outside the project. An agent whose
 program can take standing instructions from a file at launch (Claude) reads it that way, on a
 fresh and on a continued session alike, and nothing is typed into its terminal. Any other
 agent gets the same text typed as its first message. The brief says, in this order:
