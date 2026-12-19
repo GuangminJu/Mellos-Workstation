@@ -49,7 +49,7 @@ fn build_sample_topology() -> TreeTopology {
         id: NodeId::parse("root").unwrap(),
         display_name: NonEmptyText::parse("AGame").unwrap(),
         dir: RelDirPath::root(),
-        mode: DirectoryMode::Manager,
+        mode: DirectoryMode::plain_unit(),
         agent: Some(AgentKind::Agy),
         fallback_agents: Vec::new(),
         git_mode: GitMode::SingleWorktree,
@@ -62,7 +62,7 @@ fn build_sample_topology() -> TreeTopology {
         id: NodeId::parse("source").unwrap(),
         display_name: NonEmptyText::parse("Source").unwrap(),
         dir: RelDirPath::parse("Source").unwrap(),
-        mode: DirectoryMode::Manager,
+        mode: DirectoryMode::plain_unit(),
         agent: Some(AgentKind::Claude),
         fallback_agents: Vec::new(),
         git_mode: GitMode::Inherit,
@@ -75,7 +75,7 @@ fn build_sample_topology() -> TreeTopology {
         id: NodeId::parse("source/game-core").unwrap(),
         display_name: NonEmptyText::parse("GameCore").unwrap(),
         dir: RelDirPath::parse("Source/GameCore").unwrap(),
-        mode: DirectoryMode::Leaf {
+        mode: DirectoryMode::Unit {
             allowed_deps: Vec::new(),
             public_api_globs: Vec::new(),
         },
@@ -91,7 +91,7 @@ fn build_sample_topology() -> TreeTopology {
         id: NodeId::parse("source/rendering").unwrap(),
         display_name: NonEmptyText::parse("Rendering").unwrap(),
         dir: RelDirPath::parse("Source/Rendering").unwrap(),
-        mode: DirectoryMode::Leaf {
+        mode: DirectoryMode::Unit {
             allowed_deps: Vec::new(),
             public_api_globs: Vec::new(),
         },

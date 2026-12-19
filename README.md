@@ -16,7 +16,7 @@
 
 | 路径 | 职责 |
 | :--- | :--- |
-| `crates/mellos-core` | 纯函数领域核心（零 I/O）：五态目录模式、归属溯源、Scope Gate、脉搏冒泡、工单迁移 |
+| `crates/mellos-core` | 纯函数领域核心（零 I/O）：目录模式、归属溯源、Scope Gate、脉搏冒泡、工单迁移 |
 | `crates/mellos-store` | SQLite WAL 持久化，按聚合分仓 |
 | `crates/mellos-pty` | ConPTY 会话、Job Object、环形缓冲、输入注入 |
 | `crates/mellos-adapters` | `agy` / `codex` / `claude` / `generic` 启动与续聊适配 |
@@ -73,7 +73,7 @@ mellos shell-install        # 注册资源管理器右键菜单（HKCU，免管�
 
 ## 谁管哪些文件
 
-只有一条规则，对所有节点一样：**一个文件归离它最近的那个受管目录的 Agent，只有它能改。** 所以有子节点的目录（`manager`）照样管自己目录里不属于任何子节点的文件，比如根目录的构建脚本；子节点目录里的文件归子节点，上级要改就发工单。`manager` 与 `leaf` 的区别只是有没有子节点，不是能力不同。`contract`（改动要审批）、`frozen`（只读）、`sandbox`（隔离试验）是在这条规则之上加的限制。
+只有一条规则，对所有节点一样：**一个文件归离它最近的那个受管目录的 Agent，只有它能改。** 所以有子节点的目录（`manager`）照样管自己目录里不属于任何子节点的文件，比如根目录的构建脚本；子节点目录里的文件归子节点，上级要改就发工单。`manager` 与 `leaf` 不是存下来的模式，只是有没有子单元：普通目录的模式都是 `unit`，有子单元时它就是 manager，没有就是 leaf。子单元由本单元自己或它的直属上级创建。`contract`（改动要审批）、`frozen`（只读）、`sandbox`（隔离试验）是在这条规则之上声明的限制。
 
 ## 后台运行
 

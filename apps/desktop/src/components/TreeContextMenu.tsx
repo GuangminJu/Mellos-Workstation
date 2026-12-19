@@ -63,8 +63,8 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
 
   const isManaged = target.kind === 'managed';
   const mode = isManaged ? target.node.mode_config.mode : null;
-  const canCreateSubdir = isManaged && mode === 'manager';
-  const canPromote = isManaged && mode === 'leaf';
+  const canCreateSubdir = isManaged && mode === 'unit';
+  const canPromote = canCreateSubdir;
   const isAgentless = isManaged && mode === 'frozen';
 
   return (
@@ -129,7 +129,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Crown size={13} />
-          Promote Leaf to Manager…
+          Split into Child Units…
         </span>
       </button>
 

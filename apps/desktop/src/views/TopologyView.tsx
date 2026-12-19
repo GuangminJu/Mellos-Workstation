@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import type { Thought, WorkOrder } from '../domain/governance';
 import type { NodeId } from '../domain/identifiers';
-import type { DirectoryModeName, PulseColor, TreeNode, TreeSnapshot } from '../domain/topology';
+import { nodeStanding } from '../domain/topology';
+import type { NodeStanding, PulseColor, TreeNode, TreeSnapshot } from '../domain/topology';
 import { computeTopologyLayout } from '../rules/topologyGraph';
 
 export interface TopologyViewProps {
@@ -38,7 +39,7 @@ function pulseStroke(pulse: PulseColor): string {
   }
 }
 
-function modeBadgeColor(mode: DirectoryModeName): string {
+function modeBadgeColor(mode: NodeStanding): string {
   switch (mode) {
     case 'manager':
       return '#38bdf8';
@@ -68,7 +69,7 @@ function shortRuntimeLabel(state: TreeNode['runtime_state']): string {
   }
 }
 
-function renderModeBadgeIcon(mode: DirectoryModeName) {
+function renderModeBadgeIcon(mode: NodeStanding) {
   switch (mode) {
     case 'manager':
       return <Crown size={13} color="#38bdf8" />;
@@ -334,7 +335,7 @@ export function TopologyView(props: TopologyViewProps) {
             {layout.nodes.map((box) => {
               const isSelected = box.node.id === activeNode?.id;
               const stroke = pulseStroke(box.effectivePulse);
-              const modeAccent = modeBadgeColor(box.node.mode_config.mode);
+              const modeAccent = modeBadgeColor(nodeStanding(box.node));
 
               return (
                 <g
@@ -412,7 +413,7 @@ export function TopologyView(props: TopologyViewProps) {
                     fontWeight={600}
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {box.node.mode_config.mode.toUpperCase()}
+                    {nodeStanding(box.node).toUpperCase()}
                   </text>
 
                   <text
@@ -462,14 +463,14 @@ export function TopologyView(props: TopologyViewProps) {
             <div className="card-stack">
               <div className="studio-card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {renderModeBadgeIcon(activeNode.mode_config.mode)}
+                  {renderModeBadgeIcon(nodeStanding(activeNode))}
                   <span style={{ fontWeight: 600, fontSize: 14 }}>{activeNode.display_name}</span>
                 </div>
                 <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                   {activeNode.rel_dir || snapshot.workspace.repo_root}
                 </span>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
-                  <span className="pill slate mono">{activeNode.mode_config.mode}</span>
+                  <span className="pill slate mono">{nodeStanding(activeNode)}</span>
                   <span className="pill slate mono">{activeNode.agent ?? 'no-AI'}</span>
                   <span className="pill cyan">{activeNode.boundary_level}</span>
                   <span className="pill slate">{activeNode.runtime_state}</span>

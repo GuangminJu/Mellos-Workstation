@@ -40,7 +40,7 @@ fn build_deep_tree() -> TreeTopology {
 schema_version = 1
 id = "root"
 display_name = "AGame"
-mode = "manager"
+mode = "unit"
 agent = "agy"
 "#,
         )
@@ -51,7 +51,7 @@ agent = "agy"
 schema_version = 1
 id = "source"
 display_name = "Source"
-mode = "manager"
+mode = "unit"
 agent = "claude"
 "#,
         )
@@ -73,7 +73,7 @@ approver = "boss"
 schema_version = 1
 id = "source/game-core"
 display_name = "GameCore"
-mode = "manager"
+mode = "unit"
 agent = "agy"
 "#,
         )
@@ -84,7 +84,7 @@ agent = "agy"
 schema_version = 1
 id = "source/game-core/inventory"
 display_name = "Inventory"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 allowed_deps = ["source/shared"]
 "#,
@@ -96,7 +96,7 @@ allowed_deps = ["source/shared"]
 schema_version = 1
 id = "source/rendering"
 display_name = "Rendering"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 allowed_deps = ["source/shared"]
 "#,

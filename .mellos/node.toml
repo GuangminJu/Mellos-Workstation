@@ -1,7 +1,7 @@
 schema_version = 1
 id = "root"
 display_name = "Mellos Workstation"
-mode = "manager"
+mode = "unit"
 agent = "agy"
 fallback_agents = ["codex", "claude"]
 git_mode = "single_worktree"

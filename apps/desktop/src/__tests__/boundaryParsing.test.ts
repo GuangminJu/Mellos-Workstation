@@ -68,7 +68,7 @@ describe('Boundary Parsing & Security Invariants', () => {
             parent_id: null,
             rel_dir: '',
             display_name: 'AGame',
-            mode_config: { mode: 'manager' },
+            mode_config: { mode: 'unit', allowed_deps: [], public_api_globs: [] },
             agent: 'claude',
             fallback_agents: ['codex'],
             git_mode: 'single_worktree',

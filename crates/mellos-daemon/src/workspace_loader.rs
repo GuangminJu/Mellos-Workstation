@@ -284,7 +284,7 @@ pub fn initialize_minimal_workspace(
         "schema_version = 1\n\
          id = \"root\"\n\
          display_name = {name}\n\
-         mode = \"manager\"\n\
+         mode = \"unit\"\n\
          agent = {agent}\n\
          git_mode = \"inherit\"\n",
         name = toml_string(project_name),
@@ -354,7 +354,7 @@ pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), R
     }
 
     match node.mode() {
-        DirectoryMode::Leaf {
+        DirectoryMode::Unit {
             allowed_deps,
             public_api_globs,
         } => {
@@ -394,7 +394,7 @@ pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), R
                 let _ = writeln!(out, "public_api_globs = [{globs}]");
             }
         }
-        DirectoryMode::Manager | DirectoryMode::Frozen => {}
+        DirectoryMode::Frozen => {}
         DirectoryMode::Sandbox { expires_at } => {
             if let Some(ts) = expires_at {
                 let _ = writeln!(out, "expires_at = {}", toml_string(&ts.to_rfc3339()));

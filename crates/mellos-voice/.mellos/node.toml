@@ -1,7 +1,7 @@
 schema_version = 1
 id = "crates/mellos-voice"
 display_name = "mellos-voice"
-mode = "leaf"
+mode = "unit"
 agent = "claude"
 fallback_agents = ["agy", "codex"]
 git_mode = "inherit"

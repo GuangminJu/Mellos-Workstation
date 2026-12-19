@@ -56,7 +56,7 @@ pub enum StatusAction {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum DirAction {
-    /// Manager-only: create a managed subdirectory declaring its directory mode.
+    /// Create a child unit under your own node or a unit directly below you (mode: unit, contract, frozen or sandbox).
     Create {
         #[arg(long)]
         parent_node: String,
@@ -75,14 +75,14 @@ pub enum DirAction {
         #[arg(long)]
         expires_at: Option<String>,
     },
-    /// Manager-only: request deletion of a subdirectory (non-empty or managed requires BOSS).
+    /// Request deletion of a subdirectory you own or of a unit below you (non-empty or managed requires BOSS).
     Delete {
         #[arg(long)]
         target_rel_path: String,
         #[arg(long)]
         reason: String,
     },
-    /// Parent Manager-only: promote a Leaf node to Manager and designate child Leaf units.
+    /// Split your own node or a unit directly below you into several child units in one step.
     Promote {
         #[arg(long)]
         target_node: String,

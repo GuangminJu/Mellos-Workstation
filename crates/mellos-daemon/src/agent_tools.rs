@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mellos_core::data::identity::SenderIdentity;
-use mellos_core::data::node::{AgentKind, ContractApprover, DirectoryMode, GitMode, NodeId};
+use mellos_core::data::node::{AgentKind, GitMode, NodeId};
 use mellos_core::data::paths::{DirSegment, RelDirPath, RelFilePath};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::boss_actions::{PromoteChildInput, PromoteNodeRequest, derive_node_id_from_dir};
 use crate::build_runner::BuildJobSpec;
-use crate::dto::{RejectionPayloadDto, ThoughtOptionDto, WorkOrderDto};
+use crate::dto::{RejectionPayloadDto, ThoughtOptionDto, WorkOrderDto, declared_mode_from_input};
 use crate::events::ServerEvent;
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::Orchestrator;
@@ -292,12 +292,7 @@ impl Orchestrator {
             let is_anc_manager = ws
                 .config
                 .topology
-                .get(&principal.node_id)
-                .is_some_and(|n| n.mode().is_manager())
-                && ws
-                    .config
-                    .topology
-                    .is_ancestor_of(&principal.node_id, thought.node_id());
+                .is_ancestor_of(&principal.node_id, thought.node_id());
             Ok(is_author || is_anc_manager)
         })?;
         if !authorized {
@@ -419,7 +414,7 @@ impl Orchestrator {
             .map_err(|err| ApiError::invalid_request(format!("invalid name: {err}")))?;
         let display_name = NonEmptyText::parse(&input.name)
             .map_err(|_| ApiError::invalid_request("name cannot be empty"))?;
-        let mode = build_mode_from_tool_input(
+        let mode = declared_mode_from_input(
             &input.mode,
             &input.allowed_deps,
             input.expires_at.as_deref(),
@@ -508,14 +503,6 @@ impl Orchestrator {
 
         let (repo_root, is_empty, file_count, target_node_id, is_managed, plan) = self
             .with_workspace(&principal.workspace_id, |ws| {
-                let caller = ws.config.topology.get(&principal.node_id).ok_or_else(|| {
-                    ApiError::not_found(ApiErrorCode::NodeNotFound, "caller node not found")
-                })?;
-                if !caller.mode().is_manager() {
-                    return Err(ApiError::forbidden_channel(
-                        "only Manager nodes may call request_delete_directory",
-                    ));
-                }
                 let abs = node_abs_dir(&ws.repo_root, &target_dir);
                 let (empty, count) = inspect_directory_contents(&abs).unwrap_or((true, 0));
                 let managed_at = ws.config.topology.get_by_dir(&target_dir);
@@ -1092,48 +1079,4 @@ fn parse_tool_input<T: for<'de> Deserialize<'de>>(
     serde_json::from_value(payload).map_err(|err| {
         ApiError::invalid_request(format!("invalid payload for tool '{tool}': {err}"))
     })
-}
-
-fn build_mode_from_tool_input(
-    mode: &str,
-    allowed_deps: &[String],
-    expires_at: Option<&str>,
-) -> Result<DirectoryMode, ApiError> {
-    match mode.trim() {
-        "manager" => Ok(DirectoryMode::Manager),
-        "leaf" => {
-            let deps = allowed_deps
-                .iter()
-                .map(|d| {
-                    NodeId::parse(d).map_err(|err| {
-                        ApiError::invalid_request(format!("invalid dep '{d}': {err}"))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(DirectoryMode::Leaf {
-                allowed_deps: deps,
-                public_api_globs: Vec::new(),
-            })
-        }
-        "contract" => Ok(DirectoryMode::Contract {
-            allowed_readers: Vec::new(),
-            approver: ContractApprover::Parent,
-            public_api_globs: Vec::new(),
-        }),
-        "frozen" => Ok(DirectoryMode::Frozen),
-        "sandbox" => {
-            let exp = match expires_at {
-                Some(raw) if !raw.trim().is_empty() => {
-                    Some(TimestampMs::parse_rfc3339(raw).map_err(|err| {
-                        ApiError::invalid_request(format!("invalid expires_at: {err}"))
-                    })?)
-                }
-                _ => None,
-            };
-            Ok(DirectoryMode::Sandbox { expires_at: exp })
-        }
-        other => Err(ApiError::invalid_request(format!(
-            "invalid directory mode '{other}'"
-        ))),
-    }
 }

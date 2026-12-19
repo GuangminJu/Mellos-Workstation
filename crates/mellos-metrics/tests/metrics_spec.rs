@@ -50,14 +50,14 @@ fn sample_game_topology() -> TreeTopology {
         "root",
         "AGame",
         RelDirPath::root(),
-        DirectoryMode::Manager,
+        DirectoryMode::plain_unit(),
         Some(AgentKind::Agy),
     );
     let source = make_node(
         "source",
         "Source",
         RelDirPath::parse("Source").unwrap(),
-        DirectoryMode::Manager,
+        DirectoryMode::plain_unit(),
         Some(AgentKind::Agy),
     );
     let shared = make_node(
@@ -78,7 +78,7 @@ fn sample_game_topology() -> TreeTopology {
         "source/game-core",
         "GameCore",
         RelDirPath::parse("Source/GameCore").unwrap(),
-        DirectoryMode::Leaf {
+        DirectoryMode::Unit {
             allowed_deps: vec![NodeId::parse("source/shared").unwrap()],
             public_api_globs: vec![],
         },
@@ -88,7 +88,7 @@ fn sample_game_topology() -> TreeTopology {
         "source/rendering",
         "Rendering",
         RelDirPath::parse("Source/Rendering").unwrap(),
-        DirectoryMode::Leaf {
+        DirectoryMode::Unit {
             allowed_deps: vec![NodeId::parse("source/shared").unwrap()],
             public_api_globs: vec![],
         },

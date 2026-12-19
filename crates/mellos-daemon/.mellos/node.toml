@@ -1,7 +1,7 @@
 schema_version = 1
 id = "crates/mellos-daemon"
 display_name = "mellos-daemon"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 fallback_agents = ["claude", "agy"]
 git_mode = "inherit"

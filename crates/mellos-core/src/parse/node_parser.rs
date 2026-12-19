@@ -137,19 +137,10 @@ fn parse_globs(
     Ok(out)
 }
 
-fn parse_manager_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(raw.allowed_deps.as_ref(), "manager", "allowed_deps")?;
-    reject_if_some(raw.public_api_globs.as_ref(), "manager", "public_api_globs")?;
-    reject_if_some(raw.allowed_readers.as_ref(), "manager", "allowed_readers")?;
-    reject_if_some(raw.approver.as_ref(), "manager", "approver")?;
-    reject_if_some(raw.expires_at.as_ref(), "manager", "expires_at")?;
-    Ok(DirectoryMode::Manager)
-}
-
-fn parse_leaf_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(raw.allowed_readers.as_ref(), "leaf", "allowed_readers")?;
-    reject_if_some(raw.approver.as_ref(), "leaf", "approver")?;
-    reject_if_some(raw.expires_at.as_ref(), "leaf", "expires_at")?;
+fn parse_unit_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
+    reject_if_some(raw.allowed_readers.as_ref(), "unit", "allowed_readers")?;
+    reject_if_some(raw.approver.as_ref(), "unit", "approver")?;
+    reject_if_some(raw.expires_at.as_ref(), "unit", "expires_at")?;
     let mut allowed_deps = Vec::new();
     for dep in raw.allowed_deps.take().unwrap_or_default() {
         let dep_id = NodeId::parse(&dep)
@@ -157,7 +148,7 @@ fn parse_leaf_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseErro
         allowed_deps.push(dep_id);
     }
     let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
-    Ok(DirectoryMode::Leaf {
+    Ok(DirectoryMode::Unit {
         allowed_deps,
         public_api_globs,
     })
@@ -215,8 +206,9 @@ fn parse_sandbox_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseE
 /// Parses the mode and its mode-specific fields, taking them out of `raw`.
 fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
     match raw.mode.trim() {
-        "manager" => parse_manager_mode(raw),
-        "leaf" => parse_leaf_mode(raw),
+        // Node files written while leading child units was a stored mode say `manager` or
+        // `leaf`; both were always the same ordinary unit.
+        "unit" | "manager" | "leaf" => parse_unit_mode(raw),
         "contract" => parse_contract_mode(raw),
         "frozen" => parse_frozen_mode(raw),
         "sandbox" => parse_sandbox_mode(raw),

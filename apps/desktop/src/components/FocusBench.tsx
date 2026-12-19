@@ -16,6 +16,7 @@ import {
 import type { DaemonClient } from '../api/daemonClient';
 import type { Thought } from '../domain/governance';
 import type { NodeId } from '../domain/identifiers';
+import { nodeStanding } from '../domain/topology';
 import type { BoundaryLevel, TreeNode } from '../domain/topology';
 import {
   extractClipboardImageFile,
@@ -184,7 +185,7 @@ export function FocusBench(props: FocusBenchProps) {
             {selectedNode.rel_dir || selectedNode.display_name}
           </span>
           <span className="pill slate" style={{ height: 20, fontSize: 10.5 }}>
-            {selectedNode.mode_config.mode}
+            {nodeStanding(selectedNode)}
           </span>
           <span
             className={`pill ${primaryStatus.stream === 'live' ? 'green' : 'slate'}`}

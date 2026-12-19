@@ -35,15 +35,9 @@ pub struct CompiledBrief {
     pub markdown: String,
 }
 
-fn format_mode_boundaries(mode: &DirectoryMode) -> String {
+fn format_mode_boundaries(mode: &DirectoryMode, has_child_units: bool) -> String {
     match mode {
-        DirectoryMode::Manager => "Mode: `manager` — This directory has child nodes. \
-             Like every node, you own and edit the files in your directory that are not inside a \
-             child node's directory; files inside a child node's directory belong to that node, \
-             so change them by giving it a work order, never by editing them yourself. \
-             You also plan boundaries for your child nodes, delegate to them, and accept their work."
-            .to_owned(),
-        DirectoryMode::Leaf {
+        DirectoryMode::Unit {
             allowed_deps,
             public_api_globs,
         } => {
@@ -65,10 +59,21 @@ fn format_mode_boundaries(mode: &DirectoryMode) -> String {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let standing = if has_child_units {
+                "You lead child units (a manager). You own and edit the files in your \
+                 directory that are not inside a child unit's directory; files inside a child \
+                 unit's directory belong to that unit, so change them by giving it a work \
+                 order, never by editing them yourself. You plan boundaries for your child \
+                 units, delegate to them, and accept their work."
+            } else {
+                "You have no child units (a leaf), so you own and edit every file in your \
+                 directory."
+            };
             format!(
-                "Mode: `leaf` — This directory has no child nodes. You own and edit every file in it; \
-                 paths outside it are read-only. \
-                 Allowed deps: {deps}. Public API globs: {apis}. NEVER import or reference any `sandbox` path."
+                "Mode: `unit` — {standing} Paths outside your directory are read-only. \
+                 You may add child units under your own directory, and so may your direct \
+                 manager. Allowed deps: {deps}. Public API globs: {apis}. \
+                 NEVER import or reference any `sandbox` path."
             )
         }
         DirectoryMode::Contract {
@@ -249,7 +254,11 @@ pub fn compile_charter_brief(
     );
     let _ = writeln!(md, "\n## 1. Directory Role & Hard Boundary");
     let _ = writeln!(md, "- Directory: `{}`", node.dir());
-    let _ = writeln!(md, "- {}", format_mode_boundaries(node.mode()));
+    let _ = writeln!(
+        md,
+        "- {}",
+        format_mode_boundaries(node.mode(), !tree.children_of(node.id()).is_empty())
+    );
     if let Some(parent_id) = tree.parent_of(node.id()) {
         let _ = writeln!(md, "- Direct Manager: `{parent_id}`");
     }

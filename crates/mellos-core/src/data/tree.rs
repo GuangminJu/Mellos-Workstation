@@ -10,16 +10,16 @@ use crate::data::paths::RelDirPath;
 pub enum TreeError {
     #[error("topology is missing a root managed node at repository root")]
     MissingRoot,
-    #[error("root node '{root_id}' must use mode 'manager'")]
-    RootMustBeManager { root_id: NodeId },
+    #[error("root node '{root_id}' must use mode 'unit'")]
+    RootMustBeUnit { root_id: NodeId },
     #[error("duplicate node id '{id}'")]
     DuplicateNodeId { id: NodeId },
     #[error("duplicate managed directory path '{dir}'")]
     DuplicateDirectoryPath { dir: RelDirPath },
     #[error(
-        "managed node '{child_id}' at '{child_dir}' cannot exist under non-manager '{parent_id}' ({parent_mode}) at '{parent_dir}'"
+        "managed node '{child_id}' at '{child_dir}' cannot exist under '{parent_id}', which is not a unit ({parent_mode}) at '{parent_dir}'"
     )]
-    ChildUnderNonManager {
+    ChildUnderNonUnit {
         child_id: NodeId,
         child_dir: RelDirPath,
         parent_id: NodeId,
@@ -57,8 +57,8 @@ impl TreeTopology {
             .cloned()
             .ok_or(TreeError::MissingRoot)?;
 
-        if !nodes_by_id[&root_id].mode().is_manager() {
-            return Err(TreeError::RootMustBeManager { root_id });
+        if !nodes_by_id[&root_id].mode().is_unit() {
+            return Err(TreeError::RootMustBeUnit { root_id });
         }
 
         let (parent_by_id, children_by_id) = build_hierarchy(&root_id, &nodes_by_id, &id_by_dir)?;
@@ -198,13 +198,11 @@ impl TreeTopology {
         let mut out = Vec::new();
         for node in self.nodes_by_id.values() {
             let references_target = match node.mode() {
-                DirectoryMode::Leaf { allowed_deps, .. } => allowed_deps.contains(target),
+                DirectoryMode::Unit { allowed_deps, .. } => allowed_deps.contains(target),
                 DirectoryMode::Contract {
                     allowed_readers, ..
                 } => allowed_readers.contains(target),
-                DirectoryMode::Manager | DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {
-                    false
-                }
+                DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => false,
             };
             if references_target {
                 out.push(node.id().clone());
@@ -257,8 +255,8 @@ fn build_hierarchy(
         let parent_id = find_nearest_managed_ancestor(id_by_dir, node.dir())
             .expect("every non-root directory has repository root as ancestor");
         let parent = &nodes_by_id[&parent_id];
-        if !parent.mode().is_manager() {
-            return Err(TreeError::ChildUnderNonManager {
+        if !parent.mode().is_unit() {
+            return Err(TreeError::ChildUnderNonUnit {
                 child_id: node.id().clone(),
                 child_dir: node.dir().clone(),
                 parent_id: parent.id().clone(),
@@ -284,7 +282,7 @@ fn validate_node_cross_invariants(
 ) -> Result<(), TreeError> {
     for node in nodes_by_id.values() {
         match node.mode() {
-            DirectoryMode::Leaf { allowed_deps, .. } => {
+            DirectoryMode::Unit { allowed_deps, .. } => {
                 for dep_id in allowed_deps {
                     if dep_id == node.id() {
                         return Err(TreeError::SelfDependency {
@@ -317,7 +315,7 @@ fn validate_node_cross_invariants(
                     }
                 }
             }
-            DirectoryMode::Manager | DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {}
+            DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {}
         }
     }
     Ok(())

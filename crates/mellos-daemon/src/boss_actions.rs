@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemEventKind};
-use mellos_core::data::node::{
-    AgentKind, DirectoryMode, GitMode, ManagedNode, ManagedNodeParams, NodeId,
-};
+use mellos_core::data::node::{AgentKind, GitMode, ManagedNode, ManagedNodeParams, NodeId};
 use mellos_core::data::paths::{DirSegment, RelDirPath};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{ParticipationMode, ThoughtLevel};
@@ -26,6 +24,7 @@ use serde_json::json;
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::dto::{
     AntiDemoFindingDto, DirectoryModeDto, TimelineEntryDto, TreeNodeDto, VoiceConfigDto,
+    declared_mode_from_input,
 };
 use crate::events::ServerEvent;
 use crate::id_gen::{generate_non_empty_id, generate_prefixed_id, now_timestamp_ms};
@@ -75,6 +74,13 @@ pub struct PromoteChildInput {
     pub mission: Option<String>,
     #[serde(default)]
     pub allowed_deps: Vec<String>,
+    #[serde(default = "unit_mode_name")]
+    pub mode: String,
+    pub expires_at: Option<String>,
+}
+
+fn unit_mode_name() -> String {
+    "unit".to_owned()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1175,14 +1181,11 @@ fn build_promote_child_specs(
             .map_err(|_| ApiError::invalid_request("child display_name cannot be empty"))?;
         let agent = AgentKind::parse(&child.agent)
             .map_err(|err| ApiError::invalid_request(format!("invalid child agent: {err}")))?;
-        let deps = child
-            .allowed_deps
-            .iter()
-            .map(|d| {
-                NodeId::parse(d)
-                    .map_err(|err| ApiError::invalid_request(format!("invalid dep '{d}': {err}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mode = declared_mode_from_input(
+            &child.mode,
+            &child.allowed_deps,
+            child.expires_at.as_deref(),
+        )?;
 
         child_ids.push(cid.clone());
         missions.push((cid.clone(), child.mission.clone()));
@@ -1190,10 +1193,7 @@ fn build_promote_child_specs(
             dir_name: seg,
             node_id: cid,
             display_name: display,
-            mode: DirectoryMode::Leaf {
-                allowed_deps: deps,
-                public_api_globs: Vec::new(),
-            },
+            mode,
             agent: Some(agent),
             fallback_agents: Vec::new(),
             git_mode: GitMode::Inherit,

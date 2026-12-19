@@ -25,9 +25,8 @@ export type NodeGateState =
   | { readonly kind: 'emergency_brake'; readonly reason: string | null };
 
 export type DirectoryModeConfig =
-  | { readonly mode: 'manager' }
   | {
-      readonly mode: 'leaf';
+      readonly mode: 'unit';
       readonly allowed_deps: readonly NodeId[];
       readonly public_api_globs: readonly string[];
     }
@@ -41,6 +40,17 @@ export type DirectoryModeConfig =
   | { readonly mode: 'sandbox'; readonly expires_at: IsoTimestamp | null };
 
 export type DirectoryModeName = DirectoryModeConfig['mode'];
+
+/** How a node is shown: an ordinary unit is a manager while it has child units, a leaf otherwise. */
+export type NodeStanding = 'manager' | 'leaf' | Exclude<DirectoryModeName, 'unit'>;
+
+export function nodeStanding(node: {
+  readonly mode_config: DirectoryModeConfig;
+  readonly children: readonly unknown[];
+}): NodeStanding {
+  if (node.mode_config.mode !== 'unit') return node.mode_config.mode;
+  return node.children.length > 0 ? 'manager' : 'leaf';
+}
 
 export interface TreeNode {
   readonly id: NodeId;

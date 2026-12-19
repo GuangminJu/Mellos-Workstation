@@ -74,12 +74,10 @@ function buildModeConfig(
   expiresAt: string,
 ): { readonly ok: true; readonly config: DirectoryModeConfig } | { readonly ok: false; readonly error: string } {
   switch (mode) {
-    case 'manager':
-      return { ok: true, config: { mode: 'manager' } };
-    case 'leaf':
+    case 'unit':
       return {
         ok: true,
-        config: { mode: 'leaf', allowed_deps: [], public_api_globs: [] },
+        config: { mode: 'unit', allowed_deps: [], public_api_globs: [] },
       };
     case 'contract':
       return {
@@ -120,7 +118,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
   const [mode, setMode] = useState<DirectoryModeName>(
     modal.kind === 'designate_mode' && modal.currentNode
       ? modal.currentNode.mode_config.mode
-      : 'leaf',
+      : 'unit',
   );
   const [agent, setAgent] = useState<AgentKind>(
     modal.kind === 'switch_agent'
@@ -248,7 +246,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
           <span>
             {modal.kind === 'create_subdir' && `Create Managed Subdir under ${modal.parent.display_name}`}
             {modal.kind === 'designate_mode' && `Designate Mode · ${modal.relDir}`}
-            {modal.kind === 'promote_leaf' && `Promote ${modal.node.display_name} to Manager`}
+            {modal.kind === 'promote_leaf' && `Split ${modal.node.display_name} into child units`}
             {modal.kind === 'switch_agent' && `Switch Agent / Failover · ${modal.node.display_name}`}
             {modal.kind === 'handoff' && `Graceful Handoff · ${modal.node.display_name}`}
             {modal.kind === 'request_delete' && `Request Delete · ${modal.targetRelPath}`}
@@ -280,8 +278,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
                   value={mode}
                   onChange={(event) => setMode(event.target.value as DirectoryModeName)}
                 >
-                  <option value="manager">Manager — Has child nodes; owns its own files, delegates the rest</option>
-                  <option value="leaf">Leaf — No child nodes; owns every file in its directory</option>
+                  <option value="unit">Unit — Owns its own files; a manager once it has child units</option>
                   <option value="contract">Contract — Shared APIs, changes require approval</option>
                   <option value="frozen">Frozen — Read-only / ignored (no AI)</option>
                   <option value="sandbox">Sandbox — Isolated prototype (forbidden in formal deps)</option>
@@ -346,7 +343,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
           {modal.kind === 'promote_leaf' && (
             <>
               <label className="field-label">
-                Initial Child Leaf Subdirectory
+                Child Unit Subdirectory
                 <input
                   type="text"
                   className="studio-input"
@@ -355,7 +352,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
                 />
               </label>
               <label className="field-label">
-                Child Leaf Agent
+                Child Unit Agent
                 <select
                   className="control-select"
                   value={agent}

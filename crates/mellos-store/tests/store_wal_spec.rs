@@ -81,7 +81,7 @@ fn sample_tree() -> TreeTopology {
 schema_version = 1
 id = "root"
 display_name = "AGame"
-mode = "manager"
+mode = "unit"
 agent = "agy"
 "#,
         )
@@ -92,7 +92,7 @@ agent = "agy"
 schema_version = 1
 id = "source"
 display_name = "Source"
-mode = "manager"
+mode = "unit"
 agent = "claude"
 "#,
         )
@@ -103,7 +103,7 @@ agent = "claude"
 schema_version = 1
 id = "source/game-core"
 display_name = "GameCore"
-mode = "leaf"
+mode = "unit"
 agent = "agy"
 "#,
         )

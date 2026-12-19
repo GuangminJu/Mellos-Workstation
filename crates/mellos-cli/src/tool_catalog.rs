@@ -105,7 +105,7 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
         },
         ToolDescriptor {
             name: "create_directory_unit",
-            description: "Manager-only: create a managed subdirectory declaring one of the five directory modes (manager, leaf, contract, frozen, sandbox).",
+            description: "Create a child unit under `parent_node`, which must be your own node or a unit directly below you. `mode` is `unit` for an ordinary unit (it is a manager while it has child units and a leaf while it has none; that is never declared), or `contract`, `frozen` or `sandbox`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -113,7 +113,7 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
                     "name": { "type": "string", "minLength": 1 },
                     "mode": {
                         "type": "string",
-                        "enum": ["manager", "leaf", "contract", "frozen", "sandbox"]
+                        "enum": ["unit", "contract", "frozen", "sandbox"]
                     },
                     "agent": { "type": "string" },
                     "mission": { "type": "string", "minLength": 1 },
@@ -126,7 +126,7 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
         },
         ToolDescriptor {
             name: "request_delete_directory",
-            description: "Manager-only: request deletion of a subdirectory. Empty unmanaged directories delete immediately; non-empty or managed directories always require BOSS approval.",
+            description: "Request deletion of a subdirectory you own or of a unit below you. Empty unmanaged directories delete immediately; non-empty or managed directories always require BOSS approval.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -138,7 +138,7 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
         },
         ToolDescriptor {
             name: "promote_leaf_to_manager",
-            description: "Parent Manager-only: atomically promote a Leaf node into a Manager and designate child subdirectories as Leaf units.",
+            description: "Split a unit into several child units in one step: all are created or none. `target_node` must be your own node or a unit directly below you. Each child may declare `mode` (`unit` by default, or `contract`, `frozen`, `sandbox`).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -152,7 +152,12 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
                                 "display_name": { "type": "string", "minLength": 1 },
                                 "agent": { "type": "string", "minLength": 1 },
                                 "mission": { "type": "string", "minLength": 1 },
-                                "allowed_deps": { "type": "array", "items": { "type": "string" } }
+                                "allowed_deps": { "type": "array", "items": { "type": "string" } },
+                                "mode": {
+                                    "type": "string",
+                                    "enum": ["unit", "contract", "frozen", "sandbox"]
+                                },
+                                "expires_at": { "type": "string" }
                             },
                             "required": ["rel_subdir", "display_name", "agent", "mission"]
                         }

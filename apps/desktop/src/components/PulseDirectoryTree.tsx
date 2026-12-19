@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
-import type { DirectoryModeName, TreeNode, TreeSnapshot, UnmanagedDir } from '../domain/topology';
+import { nodeStanding } from '../domain/topology';
+import type { NodeStanding, TreeNode, TreeSnapshot, UnmanagedDir } from '../domain/topology';
 import { flattenPulseTree } from '../rules/pulseTreeLayout';
 
 export interface PulseDirectoryTreeProps {
@@ -30,7 +31,7 @@ export interface PulseDirectoryTreeProps {
 
 const INDENT_STEP_PX = 16;
 
-function renderModeIcon(mode: DirectoryModeName) {
+function renderModeIcon(mode: NodeStanding) {
   switch (mode) {
     case 'manager':
       return <Crown size={13} color="#38bdf8" aria-label="Manager" />;
@@ -139,7 +140,7 @@ export function PulseDirectoryTree(props: PulseDirectoryTreeProps) {
             aria-selected={isSelected}
             className={`tree-row ${isSelected ? 'selected' : ''} ${pulseRowClass}`}
             style={{ paddingLeft }}
-            title={`${node.rel_dir || snapshot.workspace.name} · ${node.mode_config.mode.toUpperCase()} · ${node.runtime_state}${node.agent ? ` · ${node.agent}` : ' · no AI'}`}
+            title={`${node.rel_dir || snapshot.workspace.name} · ${nodeStanding(node).toUpperCase()} · ${node.runtime_state}${node.agent ? ` · ${node.agent}` : ' · no AI'}`}
             onClick={() => onSelectNode(node.id)}
             onContextMenu={(event) => onOpenNodeContextMenu(event, { kind: 'managed', node })}
           >
@@ -183,7 +184,7 @@ export function PulseDirectoryTree(props: PulseDirectoryTreeProps) {
               className={`pulse-dot ${node.effective_pulse}`}
               title={`Pulse: ${node.effective_pulse}`}
             />
-            {renderModeIcon(node.mode_config.mode)}
+            {renderModeIcon(nodeStanding(node))}
 
             <span className="tree-name">{node.display_name}</span>
 

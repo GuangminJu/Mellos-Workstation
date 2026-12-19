@@ -201,7 +201,7 @@ fn node_parser_enforces_fallback_agent_invariants() {
 schema_version = 1
 id = "source/game-core"
 display_name = "GameCore"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 fallback_agents = ["codex"]
 "#,
@@ -259,7 +259,7 @@ fn sample_agame_nodes() -> Vec<mellos_core::data::node::ManagedNode> {
 schema_version = 1
 id = "root"
 display_name = "AGame"
-mode = "manager"
+mode = "unit"
 agent = "agy"
 "#,
         ),
@@ -269,7 +269,7 @@ agent = "agy"
 schema_version = 1
 id = "source"
 display_name = "Source"
-mode = "manager"
+mode = "unit"
 agent = "claude"
 "#,
         ),
@@ -290,7 +290,7 @@ allowed_readers = ["source/game-core"]
 schema_version = 1
 id = "source/game-core"
 display_name = "GameCore"
-mode = "leaf"
+mode = "unit"
 agent = "agy"
 allowed_deps = ["source/shared"]
 "#,
@@ -346,19 +346,19 @@ fn tree_topology_rejects_illegal_roots_non_manager_children_sandbox_deps_and_inv
         nodes[4].clone(),
     );
 
-    let leaf_root = node(
+    let sandbox_root = node(
         "",
         r#"
 schema_version = 1
 id = "root"
 display_name = "AGame"
-mode = "leaf"
+mode = "sandbox"
 agent = "agy"
 "#,
     );
     assert!(matches!(
-        TreeTopology::build(vec![leaf_root]),
-        Err(TreeError::RootMustBeManager { .. })
+        TreeTopology::build(vec![sandbox_root]),
+        Err(TreeError::RootMustBeUnit { .. })
     ));
 
     let child_under_leaf = node(
@@ -367,23 +367,19 @@ agent = "agy"
 schema_version = 1
 id = "source/game-core/combat"
 display_name = "Combat"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 "#,
     );
-    assert!(matches!(
-        TreeTopology::build(vec![
-            root.clone(),
-            source.clone(),
-            shared.clone(),
-            game_core.clone(),
-            child_under_leaf
-        ]),
-        Err(TreeError::ChildUnderNonManager {
-            parent_mode: "leaf",
-            ..
-        })
-    ));
+    let split = TreeTopology::build(vec![
+        root.clone(),
+        source.clone(),
+        shared.clone(),
+        game_core.clone(),
+        child_under_leaf,
+    ])
+    .unwrap();
+    assert_eq!(split.children_of(game_core.id()).len(), 1);
 
     let child_under_sandbox = node(
         "Prototypes/Sub",
@@ -391,13 +387,13 @@ agent = "codex"
 schema_version = 1
 id = "prototypes/sub"
 display_name = "Sub"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 "#,
     );
     assert!(matches!(
         TreeTopology::build(vec![root.clone(), prototypes.clone(), child_under_sandbox]),
-        Err(TreeError::ChildUnderNonManager {
+        Err(TreeError::ChildUnderNonUnit {
             parent_mode: "sandbox",
             ..
         })
@@ -409,7 +405,7 @@ agent = "codex"
 schema_version = 1
 id = "source/rendering"
 display_name = "Rendering"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 allowed_deps = ["prototypes"]
 "#,
@@ -515,7 +511,7 @@ expires_at = "2026-12-26T00:00:00Z"
 }
 
 #[test]
-fn node_file_from_before_uniform_ownership_still_loads() {
+fn node_file_from_before_derived_standing_still_loads() {
     let node = parse_node_toml(
         RelDirPath::root(),
         r#"
@@ -528,5 +524,5 @@ own_writable_globs = ["README.md", ".gitignore"]
 "#,
     )
     .unwrap();
-    assert_eq!(node.mode(), &DirectoryMode::Manager);
+    assert_eq!(node.mode(), &DirectoryMode::plain_unit());
 }

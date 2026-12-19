@@ -29,7 +29,7 @@ pub enum CreateDirDenial {
     ParentNotFound {
         parent_id: NodeId,
     },
-    ParentNotManager {
+    ParentCannotHaveChildren {
         parent_id: NodeId,
         actual_mode: &'static str,
     },
@@ -54,7 +54,19 @@ pub enum CreateDirPlan {
     Denied(CreateDirDenial),
 }
 
-/// Plans creating a new managed child directory under a `Manager` node.
+/// Whether `actor` may add child units under `parent`: the unit itself and its direct superior
+/// may, and BOSS always may.
+fn may_add_children(tree: &TreeTopology, actor: &SenderIdentity, parent: &NodeId) -> bool {
+    match actor {
+        SenderIdentity::Boss { .. } => true,
+        SenderIdentity::Manager { node_id } => {
+            node_id == parent || tree.parent_of(parent) == Some(node_id)
+        }
+        SenderIdentity::Peer { .. } | SenderIdentity::System { .. } => false,
+    }
+}
+
+/// Plans creating a new managed child directory under a unit.
 /// Validates authority, node invariants, and atomic next `TreeTopology` before any filesystem write.
 #[must_use]
 pub fn plan_create_dir(
@@ -68,26 +80,21 @@ pub fn plan_create_dir(
         });
     };
 
-    if !parent.mode().is_manager() {
-        return CreateDirPlan::Denied(CreateDirDenial::ParentNotManager {
+    if !parent.mode().is_unit() {
+        return CreateDirPlan::Denied(CreateDirDenial::ParentCannotHaveChildren {
             parent_id: parent.id().clone(),
             actual_mode: parent.mode().kind_name(),
         });
     }
 
-    match actor {
-        SenderIdentity::Boss { .. } => {}
-        SenderIdentity::Manager { node_id } => {
-            if node_id != parent.id() {
-                return CreateDirPlan::Denied(CreateDirDenial::ActorDoesNotManageParent {
-                    actor_id: node_id.clone(),
-                    parent_id: parent.id().clone(),
-                });
-            }
-        }
-        SenderIdentity::Peer { .. } | SenderIdentity::System { .. } => {
-            return CreateDirPlan::Denied(CreateDirDenial::UnauthorizedActor);
-        }
+    if !may_add_children(tree, actor, parent.id()) {
+        return CreateDirPlan::Denied(match actor {
+            SenderIdentity::Manager { node_id } => CreateDirDenial::ActorDoesNotManageParent {
+                actor_id: node_id.clone(),
+                parent_id: parent.id().clone(),
+            },
+            _ => CreateDirDenial::UnauthorizedActor,
+        });
     }
 
     let child_dir = parent.dir().join_segment(&spec.dir_name);
@@ -271,10 +278,8 @@ pub fn plan_delete_dir(
     }
 
     let in_scope = if let Some(target_node) = managed_at_target {
-        actor_node.mode().is_manager() && tree.is_ancestor_of(actor_node.id(), target_node.id())
+        tree.is_ancestor_of(actor_node.id(), target_node.id())
     } else {
-        // Managers must never mutate inside managed child subtrees; only the owning node acts
-        // directly on unmanaged directories inside its own subtree.
         owner_node.id() == actor_node.id()
     };
 
@@ -338,7 +343,7 @@ pub enum PromoteLeafDenial {
     TargetNotFound {
         target_id: NodeId,
     },
-    TargetNotLeaf {
+    TargetCannotHaveChildren {
         target_id: NodeId,
         actual_mode: &'static str,
     },
@@ -358,7 +363,7 @@ pub enum PromoteLeafPlan {
     Denied(PromoteLeafDenial),
 }
 
-/// Atomically promotes a `Leaf` node to `Manager` and registers its initial managed children.
+/// Adds several child units under a unit in one step: all of them are registered or none is.
 #[must_use]
 pub fn plan_promote_leaf(
     tree: &TreeTopology,
@@ -372,20 +377,14 @@ pub fn plan_promote_leaf(
         });
     };
 
-    if !matches!(target.mode(), DirectoryMode::Leaf { .. }) {
-        return PromoteLeafPlan::Denied(PromoteLeafDenial::TargetNotLeaf {
+    if !target.mode().is_unit() {
+        return PromoteLeafPlan::Denied(PromoteLeafDenial::TargetCannotHaveChildren {
             target_id: target.id().clone(),
             actual_mode: target.mode().kind_name(),
         });
     }
 
-    let authorized = match actor {
-        SenderIdentity::Boss { .. } => true,
-        SenderIdentity::Manager { node_id } => tree.parent_of(target.id()) == Some(node_id),
-        SenderIdentity::Peer { .. } | SenderIdentity::System { .. } => false,
-    };
-
-    if !authorized {
+    if !may_add_children(tree, actor, target.id()) {
         return PromoteLeafPlan::Denied(PromoteLeafDenial::UnauthorizedActor);
     }
 
@@ -393,35 +392,7 @@ pub fn plan_promote_leaf(
         return PromoteLeafPlan::Denied(PromoteLeafDenial::EmptyChildSpecs);
     }
 
-    let promoted = match ManagedNode::new(ManagedNodeParams {
-        id: target.id().clone(),
-        display_name: target.display_name().clone(),
-        dir: target.dir().clone(),
-        mode: DirectoryMode::Manager,
-        agent: target.agent().cloned(),
-        fallback_agents: target.fallback_agents().to_vec(),
-        git_mode: target.git_mode(),
-        watch_voice: target.watch_voice(),
-        agent_sandbox: target.agent_sandbox(),
-    }) {
-        Ok(node) => node,
-        Err(err) => {
-            return PromoteLeafPlan::Denied(PromoteLeafDenial::InvalidChildNode {
-                detail: err.to_string(),
-            });
-        }
-    };
-
-    let mut next_nodes: Vec<ManagedNode> = tree
-        .nodes()
-        .map(|node| {
-            if node.id() == target.id() {
-                promoted.clone()
-            } else {
-                node.clone()
-            }
-        })
-        .collect();
+    let mut next_nodes: Vec<ManagedNode> = tree.nodes().cloned().collect();
 
     for spec in child_specs {
         let child_dir = target.dir().join_segment(&spec.dir_name);

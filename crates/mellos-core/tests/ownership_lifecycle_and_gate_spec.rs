@@ -31,7 +31,7 @@ fn build_agame_tree() -> TreeTopology {
 schema_version = 1
 id = "root"
 display_name = "AGame"
-mode = "manager"
+mode = "unit"
 agent = "agy"
 "#,
         )
@@ -64,7 +64,7 @@ expires_at = "2027-01-01T00:00:00Z"
 schema_version = 1
 id = "source"
 display_name = "Source"
-mode = "manager"
+mode = "unit"
 agent = "claude"
 "#,
         )
@@ -87,7 +87,7 @@ allowed_readers = ["source/game-core", "source/rendering"]
 schema_version = 1
 id = "source/game-core"
 display_name = "GameCore"
-mode = "leaf"
+mode = "unit"
 agent = "agy"
 allowed_deps = ["source/shared"]
 "#,
@@ -99,7 +99,7 @@ allowed_deps = ["source/shared"]
 schema_version = 1
 id = "source/rendering"
 display_name = "Rendering"
-mode = "leaf"
+mode = "unit"
 agent = "codex"
 allowed_deps = ["source/shared"]
 "#,
@@ -364,7 +364,7 @@ fn directory_lifecycle_enforces_explicit_create_authority() {
             dir_name: DirSegment::parse("Audio").unwrap(),
             node_id: NodeId::parse("source/audio").unwrap(),
             display_name: NonEmptyText::parse("Audio").unwrap(),
-            mode: DirectoryMode::Leaf {
+            mode: DirectoryMode::Unit {
                 allowed_deps: vec![NodeId::parse("source/shared").unwrap()],
                 public_api_globs: vec![RelGlob::parse("Public/**/*.h").unwrap()],
             },
@@ -390,7 +390,7 @@ fn directory_lifecycle_enforces_explicit_create_authority() {
                 dir_name: DirSegment::parse("Rogue").unwrap(),
                 node_id: NodeId::parse("source/rogue").unwrap(),
                 display_name: NonEmptyText::parse("Rogue").unwrap(),
-                mode: DirectoryMode::Leaf {
+                mode: DirectoryMode::Unit {
                     allowed_deps: vec![],
                     public_api_globs: vec![],
                 },
@@ -527,7 +527,7 @@ fn directory_lifecycle_enforces_atomic_promote_and_boss_merge() {
                 dir_name: DirSegment::parse("Combat").unwrap(),
                 node_id: NodeId::parse("source/game-core/combat").unwrap(),
                 display_name: NonEmptyText::parse("Combat").unwrap(),
-                mode: DirectoryMode::Leaf {
+                mode: DirectoryMode::Unit {
                     allowed_deps: vec![NodeId::parse("source/shared").unwrap()],
                     public_api_globs: vec![],
                 },
@@ -540,7 +540,7 @@ fn directory_lifecycle_enforces_atomic_promote_and_boss_merge() {
                 dir_name: DirSegment::parse("Inventory").unwrap(),
                 node_id: NodeId::parse("source/game-core/inventory").unwrap(),
                 display_name: NonEmptyText::parse("Inventory").unwrap(),
-                mode: DirectoryMode::Leaf {
+                mode: DirectoryMode::Unit {
                     allowed_deps: vec![NodeId::parse("source/shared").unwrap()],
                     public_api_globs: vec![],
                 },
@@ -555,13 +555,6 @@ fn directory_lifecycle_enforces_atomic_promote_and_boss_merge() {
         PromoteLeafPlan::Allowed { next_topology } => next_topology,
         other @ PromoteLeafPlan::Denied(_) => panic!("expected Allowed promote, got {other:?}"),
     };
-    assert!(
-        promoted_tree
-            .get(&NodeId::parse("source/game-core").unwrap())
-            .unwrap()
-            .mode()
-            .is_manager()
-    );
     assert_eq!(
         promoted_tree
             .children_of(&NodeId::parse("source/game-core").unwrap())
@@ -679,4 +672,56 @@ fn sparse_worktree_dirs_skip_unrelated_subtrees_and_include_allowed_deps() {
         .expect("sandbox sparse dirs");
     let proto_names: Vec<&str> = proto_dirs.iter().map(RelDirPath::as_str).collect();
     assert_eq!(proto_names, vec!["Prototypes"]);
+}
+
+#[test]
+fn child_units_are_added_by_the_unit_itself_or_its_direct_superior() {
+    let tree = build_agame_tree();
+    let game_core = NodeId::parse("source/game-core").unwrap();
+    assert_eq!(tree.children_of(&game_core), []);
+
+    let combat_under_game_core = || CreateDirSpec {
+        parent_id: NodeId::parse("source/game-core").unwrap(),
+        dir_name: DirSegment::parse("Combat").unwrap(),
+        node_id: NodeId::parse("source/game-core/combat").unwrap(),
+        display_name: NonEmptyText::parse("Combat").unwrap(),
+        mode: DirectoryMode::plain_unit(),
+        agent: Some(AgentKind::Codex),
+        fallback_agents: vec![],
+        git_mode: GitMode::Inherit,
+        watch_voice: false,
+    };
+    let as_node = |id: &str| SenderIdentity::manager(NodeId::parse(id).unwrap());
+
+    for actor in ["source/game-core", "source"] {
+        assert!(matches!(
+            plan_create_dir(&tree, &as_node(actor), combat_under_game_core()),
+            CreateDirPlan::Allowed { .. }
+        ));
+    }
+    assert!(matches!(
+        plan_create_dir(&tree, &as_node("root"), combat_under_game_core()),
+        CreateDirPlan::Denied(CreateDirDenial::ActorDoesNotManageParent { .. })
+    ));
+
+    let split = plan_promote_leaf(
+        &tree,
+        &as_node("source"),
+        &game_core,
+        vec![PromoteChildSpec {
+            dir_name: DirSegment::parse("Data").unwrap(),
+            node_id: NodeId::parse("source/game-core/data").unwrap(),
+            display_name: NonEmptyText::parse("Data").unwrap(),
+            mode: DirectoryMode::Contract {
+                allowed_readers: vec![],
+                approver: ContractApprover::Parent,
+                public_api_globs: vec![],
+            },
+            agent: Some(AgentKind::Codex),
+            fallback_agents: vec![],
+            git_mode: GitMode::Inherit,
+            watch_voice: false,
+        }],
+    );
+    assert!(matches!(split, PromoteLeafPlan::Allowed { .. }));
 }

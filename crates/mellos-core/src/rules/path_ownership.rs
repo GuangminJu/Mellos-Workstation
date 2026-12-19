@@ -256,7 +256,7 @@ pub fn compute_worktree_sparse_dirs(
     let mut dirs = BTreeSet::new();
     dirs.insert(node.dir().clone());
 
-    if let DirectoryMode::Leaf { allowed_deps, .. } = node.mode() {
+    if let DirectoryMode::Unit { allowed_deps, .. } = node.mode() {
         for dep_id in allowed_deps {
             if let Some(dep_node) = tree.get(dep_id)
                 && !dep_node.dir().is_root()

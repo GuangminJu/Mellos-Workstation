@@ -45,11 +45,50 @@ pub fn decode_node_param(raw: &str, tree: &TreeTopology) -> Result<NodeId, ApiEr
         .map_err(|err| ApiError::invalid_request(format!("invalid node_id '{trimmed}': {err}")))
 }
 
+/// The mode a caller declares for a new unit, by name. `allowed_deps` applies to `unit` and
+/// `expires_at` to `sandbox`.
+pub fn declared_mode_from_input(
+    mode: &str,
+    allowed_deps: &[String],
+    expires_at: Option<&str>,
+) -> Result<DirectoryMode, ApiError> {
+    match mode.trim() {
+        "unit" => Ok(DirectoryMode::Unit {
+            allowed_deps: parse_node_ids(allowed_deps, "allowed_deps")?,
+            public_api_globs: Vec::new(),
+        }),
+        "contract" => Ok(DirectoryMode::Contract {
+            allowed_readers: Vec::new(),
+            approver: ContractApprover::Parent,
+            public_api_globs: Vec::new(),
+        }),
+        "frozen" => Ok(DirectoryMode::Frozen),
+        "sandbox" => {
+            let exp = match expires_at {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(TimestampMs::parse_rfc3339(raw).map_err(|err| {
+                        ApiError::invalid_request(format!("invalid expires_at: {err}"))
+                    })?)
+                }
+                _ => None,
+            };
+            Ok(DirectoryMode::Sandbox { expires_at: exp })
+        }
+        "manager" | "leaf" => Err(ApiError::invalid_request(format!(
+            "'{}' is not a mode to declare: every ordinary unit has mode 'unit', and is a \
+             manager while it has child units and a leaf while it has none",
+            mode.trim()
+        ))),
+        other => Err(ApiError::invalid_request(format!(
+            "invalid directory mode '{other}': expected unit, contract, frozen or sandbox"
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum DirectoryModeDto {
-    Manager,
-    Leaf {
+    Unit {
         #[serde(default)]
         allowed_deps: Vec<String>,
         #[serde(default)]
@@ -77,11 +116,10 @@ impl DirectoryModeDto {
     #[must_use]
     pub fn from_domain(mode: &DirectoryMode) -> Self {
         match mode {
-            DirectoryMode::Manager => Self::Manager,
-            DirectoryMode::Leaf {
+            DirectoryMode::Unit {
                 allowed_deps,
                 public_api_globs,
-            } => Self::Leaf {
+            } => Self::Unit {
                 allowed_deps: allowed_deps
                     .iter()
                     .map(|id| id.as_str().to_owned())
@@ -115,14 +153,13 @@ impl DirectoryModeDto {
 
     pub fn into_domain(self) -> Result<DirectoryMode, ApiError> {
         match self {
-            Self::Manager => Ok(DirectoryMode::Manager),
-            Self::Leaf {
+            Self::Unit {
                 allowed_deps,
                 public_api_globs,
             } => {
                 let deps = parse_node_ids(&allowed_deps, "allowed_deps")?;
                 let globs = parse_globs(&public_api_globs, "public_api_globs")?;
-                Ok(DirectoryMode::Leaf {
+                Ok(DirectoryMode::Unit {
                     allowed_deps: deps,
                     public_api_globs: globs,
                 })
@@ -880,7 +917,7 @@ pub fn compute_dependency_edges(
 
     let mut edges = Vec::new();
     for node in tree.nodes() {
-        if let DirectoryMode::Leaf { allowed_deps, .. } = node.mode() {
+        if let DirectoryMode::Unit { allowed_deps, .. } = node.mode() {
             for dep in allowed_deps {
                 let active_order_count = order_counts
                     .get(&(node.id().clone(), dep.clone()))

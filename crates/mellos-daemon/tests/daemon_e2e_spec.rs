@@ -144,22 +144,22 @@ fn write_sample_node_configs(repo_dir: &Path) {
     let nodes = [
         (
             ".mellos",
-            "schema_version = 1\nid = \"root\"\ndisplay_name = \"AGame\"\nmode = \"manager\"\nagent = \"test-shell\"\n",
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"AGame\"\nmode = \"unit\"\nagent = \"test-shell\"\n",
             "# Root Charter\nOwn global boundaries.\n",
         ),
         (
             "Source/.mellos",
-            "schema_version = 1\nid = \"source\"\ndisplay_name = \"Source\"\nmode = \"manager\"\nagent = \"test-shell\"\n",
+            "schema_version = 1\nid = \"source\"\ndisplay_name = \"Source\"\nmode = \"unit\"\nagent = \"test-shell\"\n",
             "# Source Manager Charter\nCoordinate child modules.\n",
         ),
         (
             "Source/GameCore/.mellos",
-            "schema_version = 1\nid = \"source/game-core\"\ndisplay_name = \"GameCore\"\nmode = \"leaf\"\nagent = \"test-shell\"\nwatch_voice = true\nallowed_deps = [\"source/shared\"]\n",
+            "schema_version = 1\nid = \"source/game-core\"\ndisplay_name = \"GameCore\"\nmode = \"unit\"\nagent = \"test-shell\"\nwatch_voice = true\nallowed_deps = [\"source/shared\"]\n",
             "# GameCore Charter\nOwn gameplay rules cleanly.\n",
         ),
         (
             "Source/Rendering/.mellos",
-            "schema_version = 1\nid = \"source/rendering\"\ndisplay_name = \"Rendering\"\nmode = \"leaf\"\nagent = \"test-shell\"\nallowed_deps = [\"source/shared\"]\n",
+            "schema_version = 1\nid = \"source/rendering\"\ndisplay_name = \"Rendering\"\nmode = \"unit\"\nagent = \"test-shell\"\nallowed_deps = [\"source/shared\"]\n",
             "# Rendering Charter\nOwn GPU shaders.\n",
         ),
         (

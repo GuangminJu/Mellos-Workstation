@@ -230,19 +230,17 @@ export function decodeDirectoryModeConfig(
   const mode = readEnum(
     rec.value,
     'mode',
-    ['manager', 'leaf', 'contract', 'frozen', 'sandbox'] as const,
+    ['unit', 'contract', 'frozen', 'sandbox'] as const,
     path,
   );
   if (!mode.ok) return mode;
   switch (mode.value) {
-    case 'manager':
-      return ok({ mode: 'manager' });
-    case 'leaf': {
+    case 'unit': {
       const deps = readArray(rec.value, 'allowed_deps', path, decodeNodeIdItem);
       if (!deps.ok) return deps;
       const apiGlobs = readStringArray(rec.value, 'public_api_globs', path);
       if (!apiGlobs.ok) return apiGlobs;
-      return ok({ mode: 'leaf', allowed_deps: deps.value, public_api_globs: apiGlobs.value });
+      return ok({ mode: 'unit', allowed_deps: deps.value, public_api_globs: apiGlobs.value });
     }
     case 'contract': {
       const readers = readArray(rec.value, 'allowed_readers', path, decodeNodeIdItem);

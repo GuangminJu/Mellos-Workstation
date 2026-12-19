@@ -245,8 +245,9 @@ impl ContractApprover {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum DirectoryMode {
-    Manager,
-    Leaf {
+    /// An ordinary directory unit. Whether it leads child units is read from the tree, never
+    /// stored: a unit with child units is what people call a manager, one without a leaf.
+    Unit {
         allowed_deps: Vec<NodeId>,
         public_api_globs: Vec<RelGlob>,
     },
@@ -265,22 +266,25 @@ impl DirectoryMode {
     #[must_use]
     pub const fn kind_name(&self) -> &'static str {
         match self {
-            Self::Manager { .. } => "manager",
-            Self::Leaf { .. } => "leaf",
+            Self::Unit { .. } => "unit",
             Self::Contract { .. } => "contract",
             Self::Frozen => "frozen",
             Self::Sandbox { .. } => "sandbox",
         }
     }
 
+    /// A unit that depends on nothing and publishes no restricted API.
     #[must_use]
-    pub const fn is_manager(&self) -> bool {
-        matches!(self, Self::Manager { .. })
+    pub const fn plain_unit() -> Self {
+        Self::Unit {
+            allowed_deps: Vec::new(),
+            public_api_globs: Vec::new(),
+        }
     }
 
     #[must_use]
-    pub const fn is_leaf(&self) -> bool {
-        matches!(self, Self::Leaf { .. })
+    pub const fn is_unit(&self) -> bool {
+        matches!(self, Self::Unit { .. })
     }
 
     #[must_use]
@@ -342,7 +346,7 @@ impl ManagedNode {
             (DirectoryMode::Frozen, Some(_)) => {
                 return Err(NodeError::AgentForbiddenOnFrozen { node_id: params.id });
             }
-            (DirectoryMode::Manager | DirectoryMode::Leaf { .. }, None) => {
+            (DirectoryMode::Unit { .. }, None) => {
                 return Err(NodeError::AgentRequiredForMode {
                     node_id: params.id,
                     mode: params.mode.kind_name(),
@@ -361,8 +365,7 @@ impl ManagedNode {
                 }
             }
             (
-                DirectoryMode::Manager
-                | DirectoryMode::Leaf { .. }
+                DirectoryMode::Unit { .. }
                 | DirectoryMode::Contract { .. }
                 | DirectoryMode::Sandbox { .. },
                 Some(primary),
