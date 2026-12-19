@@ -26,7 +26,7 @@ use crate::daemon_bootstrap::{
     DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status,
 };
 use crate::daemon_client::AgentDaemonClient;
-use crate::init_cmd::{InitOptions, run_init_command};
+use crate::init_cmd::{DEFAULT_INIT_AGENT, DEFAULT_INIT_GIT_MODE, InitOptions, run_init_command};
 use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
@@ -58,8 +58,9 @@ pub enum CliCommand {
         terminal: bool,
         #[arg(long)]
         agent: Option<String>,
-        /// Set by the Explorer right-click entry: its console closes with the process, so a
-        /// run that opened nothing waits for Enter before exiting.
+        /// Set by the Explorer right-click entry: a folder that is not a workspace yet is
+        /// offered initialization, and because the console closes with the process, a run
+        /// that opened nothing waits for Enter before exiting.
         #[arg(long, hide = true)]
         from_explorer: bool,
     },
@@ -146,9 +147,9 @@ pub enum CliCommand {
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = "agy")]
+        #[arg(long, default_value = DEFAULT_INIT_AGENT)]
         agent: String,
-        #[arg(long, default_value = "single_worktree")]
+        #[arg(long, default_value = DEFAULT_INIT_GIT_MODE)]
         git_mode: String,
         #[arg(long)]
         force: bool,
@@ -176,30 +177,72 @@ fn load_agent_client(paths: &DaemonRuntimePaths) -> Result<AgentDaemonClient, St
         .map_err(|err| err.to_string())
 }
 
-/// Opens `options.path` in the desktop app or a terminal, reporting the outcome on the
-/// console. `false` when nothing was opened.
-async fn open_path(paths: &DaemonRuntimePaths, cli_exe: &Path, options: &OpenOptions) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAttempt {
+    Opened,
+    Unmanaged,
+    Failed,
+}
+
+/// Opens `options.path` in the desktop app or a terminal, reporting the outcome on the console.
+async fn open_path(
+    paths: &DaemonRuntimePaths,
+    cli_exe: &Path,
+    options: &OpenOptions,
+) -> OpenAttempt {
     let client = match ensure_daemon_running(paths, cli_exe, DEFAULT_BOOTSTRAP_TIMEOUT).await {
         Ok(client) => client,
         Err(err) => {
             eprintln!("mellos open: {err}");
-            return false;
+            return OpenAttempt::Failed;
         }
     };
     match run_open_command(&client, options, cli_exe).await {
         Ok(OpenCommandOutcome::UnmanagedDirectory { guidance, .. }) => {
             eprintln!("mellos open: {guidance}");
-            false
+            OpenAttempt::Unmanaged
         }
         Ok(outcome) => {
             print_json(&outcome);
-            true
+            OpenAttempt::Opened
         }
         Err(err) => {
             eprintln!("mellos open: {err}");
+            OpenAttempt::Failed
+        }
+    }
+}
+
+/// Writes the `.mellos/` governance files, reporting the outcome on the console.
+fn init_workspace(options: &InitOptions) -> bool {
+    match run_init_command(options) {
+        Ok(outcome) => {
+            print_json(&outcome);
+            eprintln!(
+                "mellos init: agents are launched with their approval prompts disabled. \
+                 Governance guards against mistakes, not against a hijacked agent; \
+                 see the trust model section of the README before opening a node."
+            );
+            true
+        }
+        Err(err) => {
+            eprintln!("mellos init: {err}");
             false
         }
     }
+}
+
+/// Asks a yes/no question on the console; a bare Enter means yes.
+fn confirm_on_console(question: &str) -> bool {
+    eprint!("{question} [Y/n] ");
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    )
 }
 
 fn print_json<T: serde::Serialize>(value: &T) {
@@ -234,7 +277,18 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 terminal,
                 agent,
             };
-            let opened = open_path(&paths, &cli_exe, &options).await;
+            let mut attempt = open_path(&paths, &cli_exe, &options).await;
+            if from_explorer
+                && attempt == OpenAttempt::Unmanaged
+                && confirm_on_console(&format!(
+                    "Initialize a Mellos project in '{}'?",
+                    options.path.display()
+                ))
+                && init_workspace(&InitOptions::with_defaults(options.path.clone()))
+            {
+                attempt = open_path(&paths, &cli_exe, &options).await;
+            }
+            let opened = attempt == OpenAttempt::Opened;
             if from_explorer && !opened {
                 eprintln!("Press Enter to close this window.");
                 let _ = std::io::stdin().read_line(&mut String::new());
@@ -384,21 +438,7 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 git_mode,
                 force,
             };
-            match run_init_command(&options) {
-                Ok(outcome) => {
-                    print_json(&outcome);
-                    eprintln!(
-                        "mellos init: agents are launched with their approval prompts disabled. \
-                         Governance guards against mistakes, not against a hijacked agent; \
-                         see the trust model section of the README before opening a node."
-                    );
-                    0
-                }
-                Err(err) => {
-                    eprintln!("mellos init: {err}");
-                    1
-                }
-            }
+            i32::from(!init_workspace(&options))
         }
     }
 }

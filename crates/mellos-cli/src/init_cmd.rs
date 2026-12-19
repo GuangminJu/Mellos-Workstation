@@ -32,6 +32,10 @@ pub enum InitError {
     GeneratedTopologyInvalid(#[from] TreeError),
     #[error("filesystem write error at '{path}': {detail}")]
     Io { path: PathBuf, detail: String },
+    #[error("cannot run git (is it installed and on PATH?): {detail}")]
+    GitUnavailable { detail: String },
+    #[error("`git {command}` failed: {detail}")]
+    GitFailed { command: String, detail: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +52,23 @@ pub struct InitOutcome {
     pub workspace_root: PathBuf,
     pub mellos_dir: PathBuf,
     pub written_files: Vec<PathBuf>,
+}
+
+pub const DEFAULT_INIT_AGENT: &str = "agy";
+pub const DEFAULT_INIT_GIT_MODE: &str = "single_worktree";
+
+impl InitOptions {
+    /// What `mellos init <path>` means with no further arguments.
+    #[must_use]
+    pub fn with_defaults(path: PathBuf) -> Self {
+        Self {
+            path,
+            name: None,
+            agent: DEFAULT_INIT_AGENT.to_owned(),
+            git_mode: DEFAULT_INIT_GIT_MODE.to_owned(),
+            force: false,
+        }
+    }
 }
 
 struct PreparedInitFiles {
@@ -124,10 +145,67 @@ pub fn run_init_command(options: &InitOptions) -> Result<InitOutcome, InitError>
         written_files.push(dest);
     }
 
+    ensure_repository_with_commit(&options.path)?;
+
     Ok(InitOutcome {
         workspace_root: options.path.clone(),
         mellos_dir,
         written_files,
+    })
+}
+
+/// The daemon opens a workspace only in a git repository that has a commit, so a folder that
+/// is not one yet becomes one, with the governance files as its first commit.
+fn ensure_repository_with_commit(root: &Path) -> Result<(), InitError> {
+    if !run_git(root, &["rev-parse", "--is-inside-work-tree"])?
+        .status
+        .success()
+    {
+        require_git(root, &["init"])?;
+    }
+    if !run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?
+        .status
+        .success()
+    {
+        require_git(root, &["add", ".mellos"])?;
+        // This tool wrote the files, so it signs the commit: a machine where git was never
+        // configured has no identity to commit with.
+        require_git(
+            root,
+            &[
+                "-c",
+                "user.name=Mellos Workstation",
+                "-c",
+                "user.email=mellos@localhost",
+                "commit",
+                "-m",
+                "Initialize Mellos workspace",
+                "--",
+                ".mellos",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output, InitError> {
+    std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .map_err(|err| InitError::GitUnavailable {
+            detail: err.to_string(),
+        })
+}
+
+fn require_git(root: &Path, args: &[&str]) -> Result<(), InitError> {
+    let output = run_git(root, args)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(InitError::GitFailed {
+        command: args.join(" "),
+        detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
 }
 
