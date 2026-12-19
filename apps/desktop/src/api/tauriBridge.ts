@@ -29,6 +29,9 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The daemon's port when neither `MELLOS_PORT` nor a discovery file says otherwise. */
+export const DEFAULT_DAEMON_PORT = 47890;
+
 function readBrowserConfig(): DaemonConnectionConfig {
   const params =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -36,7 +39,7 @@ function readBrowserConfig(): DaemonConnectionConfig {
   const validPort =
     portParam && /^\d+$/.test(portParam) && Number(portParam) >= 1 && Number(portParam) <= 65535
       ? Number(portParam)
-      : 47890;
+      : DEFAULT_DAEMON_PORT;
 
   return {
     baseUrl: `http://127.0.0.1:${validPort}`,

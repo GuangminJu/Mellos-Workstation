@@ -512,51 +512,6 @@ impl RelGlob {
         };
         self.matches_file(&rel_file)
     }
-
-    /// Returns true if this glob (anchored at `base_dir`) can match any file path strictly inside
-    /// `child_dir`. Matching uses ASCII case-insensitive directory checks to guard Windows paths.
-    #[must_use]
-    pub fn could_match_inside_dir(&self, base_dir: &RelDirPath, child_dir: &RelDirPath) -> bool {
-        if !base_dir.is_ancestor_of(child_dir) {
-            return false;
-        }
-        let Some(rel_child) = child_dir.strip_prefix_dir(base_dir) else {
-            return false;
-        };
-        let child_segs: Vec<&str> = rel_child.segments().collect();
-        if child_segs.is_empty() {
-            return false;
-        }
-        let pat_segs: Vec<&str> = self.0.split('/').collect();
-        let m = pat_segs.len();
-        let n = child_segs.len();
-
-        // reachable[p][c] means pat_segs[..p] can match child_segs[..c].
-        let mut reachable = vec![vec![false; n + 1]; m + 1];
-        reachable[0][0] = true;
-
-        for p in 0..m {
-            for c in 0..=n {
-                if !reachable[p][c] {
-                    continue;
-                }
-                if pat_segs[p] == "**" {
-                    // `**` matches 0 segments.
-                    reachable[p + 1][c] = true;
-                    // `**` matches 1 segment and stays on `**`.
-                    if c < n {
-                        reachable[p][c + 1] = true;
-                    }
-                } else if c < n && match_single_segment(pat_segs[p], child_segs[c], true) {
-                    reachable[p + 1][c + 1] = true;
-                }
-            }
-        }
-
-        // If any remaining pattern segment `p < m` is reachable at `c == n`, then the glob can
-        // consume `child_segs` and still match at least one file segment inside `child_dir`.
-        (0..m).any(|p| reachable[p][n])
-    }
 }
 
 impl std::fmt::Display for RelGlob {

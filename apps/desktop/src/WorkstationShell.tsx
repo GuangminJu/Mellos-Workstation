@@ -291,7 +291,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         <div className="connection-banner offline">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
             <WifiOff size={14} />
-            {state.connectionDetail ?? 'Disconnected from mellosd (127.0.0.1:47890).'}
+            {state.connectionDetail ?? 'Disconnected from mellosd.'}
           </span>
           <button type="button" className="btn sm" onClick={session.retryConnection}>
             <RefreshCw size={12} />

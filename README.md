@@ -12,7 +12,7 @@
 
 ## 仓库结构
 
-依赖单向流动：`core ← {store, pty, adapters, voice, metrics, win-shell} ← daemon ← {cli, desktop}`。
+依赖单向流动：`core ← {store, pty, adapters, voice, metrics, win-shell} ← daemon`。`cli` 和桌面壳不链接 `daemon`，只经线上协议与它通信；三者对“守护进程在哪”的判断共用 `core` 里的同一份定义。
 
 | 路径 | 职责 |
 | :--- | :--- |
@@ -70,6 +70,10 @@ mellos shell-install        # 注册资源管理器右键菜单（HKCU，免管�
 ```
 
 每个子命令的参数见 `mellos <command> --help`。`thought`、`status`、`dir`、`order`、`waiver`、`topology`、`build`、`tool` 是给受管 Agent 用的，需要守护进程签发的 `MELLOS_TOKEN`，人直接运行会报错。
+
+## 谁管哪些文件
+
+只有一条规则，对所有节点一样：**一个文件归离它最近的那个受管目录的 Agent，只有它能改。** 所以有子节点的目录（`manager`）照样管自己目录里不属于任何子节点的文件，比如根目录的构建脚本；子节点目录里的文件归子节点，上级要改就发工单。`manager` 与 `leaf` 的区别只是有没有子节点，不是能力不同。`contract`（改动要审批）、`frozen`（只读）、`sandbox`（隔离试验）是在这条规则之上加的限制。
 
 ## 后台运行
 

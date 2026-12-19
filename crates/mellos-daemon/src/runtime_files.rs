@@ -2,6 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mellos_adapters::generic::CustomAgentRegistry;
+use mellos_core::data::daemon_location::{
+    LOCAL_APP_DATA_ENV, RUNTIME_DIR_ENV, RuntimeDirUnknown, runtime_dir_from,
+};
 use mellos_core::data::secret::DaemonKey;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_store::workspaces::WorkspaceId;
@@ -13,17 +16,15 @@ use crate::id_gen::generate_secret_hex_256;
 pub const PROTOCOL_VERSION: &str = "1.0";
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LOOPBACK_HOST: &str = "127.0.0.1";
-pub const DEFAULT_DAEMON_PORT: u16 = 47890;
 pub const MAX_SCREENSHOT_BYTES: usize = 20 * 1024 * 1024;
 /// Variables that hold the BOSS key or locate its file. Agents report back with their own
 /// `MELLOS_TOKEN` and `MELLOS_DAEMON_URL`, so none of these reach an agent's environment.
-pub const DAEMON_PRIVATE_ENV: [&str; 3] =
-    ["MELLOS_DAEMON_KEY", "MELLOS_DATA_DIR", "MELLOS_RUNTIME_DIR"];
+pub const DAEMON_PRIVATE_ENV: [&str; 2] = ["MELLOS_DAEMON_KEY", RUNTIME_DIR_ENV];
 
 #[derive(Debug, Error)]
 pub enum RuntimeFileError {
-    #[error("unable to locate LOCALAPPDATA / MELLOS_DATA_DIR for daemon runtime files")]
-    MissingDataDir,
+    #[error(transparent)]
+    RuntimeDirUnknown(#[from] RuntimeDirUnknown),
     #[error("I/O failure at '{path}': {source}")]
     Io {
         path: String,
@@ -84,12 +85,13 @@ pub struct RuntimePaths {
 
 impl RuntimePaths {
     pub fn resolve(override_data_dir: Option<PathBuf>) -> Result<Self, RuntimeFileError> {
-        let data_dir = resolve_data_dir_from_values(
-            override_data_dir,
-            std::env::var("MELLOS_RUNTIME_DIR").ok(),
-            std::env::var("MELLOS_DATA_DIR").ok(),
-            std::env::var("LOCALAPPDATA").ok(),
-        )?;
+        let data_dir = match override_data_dir {
+            Some(dir) => dir,
+            None => runtime_dir_from(
+                std::env::var(RUNTIME_DIR_ENV).ok().as_deref(),
+                std::env::var(LOCAL_APP_DATA_ENV).ok().as_deref(),
+            )?,
+        };
         Ok(Self::from_data_dir(data_dir))
     }
 
@@ -230,34 +232,6 @@ impl RuntimePaths {
     }
 }
 
-/// Pure precedence resolver: `override_data_dir` -> `MELLOS_RUNTIME_DIR` -> `MELLOS_DATA_DIR` -> `LOCALAPPDATA\mellos`.
-pub fn resolve_data_dir_from_values(
-    override_data_dir: Option<PathBuf>,
-    mellos_runtime_dir: Option<String>,
-    mellos_data_dir: Option<String>,
-    local_app_data: Option<String>,
-) -> Result<PathBuf, RuntimeFileError> {
-    if let Some(dir) = override_data_dir {
-        return Ok(dir);
-    }
-    if let Some(env_dir) = mellos_runtime_dir
-        && !env_dir.trim().is_empty()
-    {
-        return Ok(PathBuf::from(env_dir.trim()));
-    }
-    if let Some(env_dir) = mellos_data_dir
-        && !env_dir.trim().is_empty()
-    {
-        return Ok(PathBuf::from(env_dir.trim()));
-    }
-    if let Some(local) = local_app_data
-        && !local.trim().is_empty()
-    {
-        return Ok(PathBuf::from(local.trim()).join("mellos"));
-    }
-    Err(RuntimeFileError::MissingDataDir)
-}
-
 /// Atomically writes `bytes` to `target` by creating a sibling temp file and renaming it into place.
 pub fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), RuntimeFileError> {
     if let Some(parent) = target.parent() {
@@ -381,46 +355,5 @@ mod tests {
         assert!(!paths.daemon_json_path.exists());
 
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn resolve_data_dir_prefers_mellos_runtime_dir_over_data_dir_and_localappdata() {
-        let override_dir = PathBuf::from(r"C:\override");
-        assert_eq!(
-            resolve_data_dir_from_values(
-                Some(override_dir.clone()),
-                Some(r"C:\runtime".to_owned()),
-                Some(r"C:\data".to_owned()),
-                Some(r"C:\local".to_owned()),
-            )
-            .expect("override wins"),
-            override_dir
-        );
-        assert_eq!(
-            resolve_data_dir_from_values(
-                None,
-                Some(r"C:\runtime".to_owned()),
-                Some(r"C:\data".to_owned()),
-                Some(r"C:\local".to_owned()),
-            )
-            .expect("MELLOS_RUNTIME_DIR wins"),
-            PathBuf::from(r"C:\runtime")
-        );
-        assert_eq!(
-            resolve_data_dir_from_values(
-                None,
-                Some("   ".to_owned()),
-                Some(r"C:\data".to_owned()),
-                Some(r"C:\local".to_owned()),
-            )
-            .expect("MELLOS_DATA_DIR fallback"),
-            PathBuf::from(r"C:\data")
-        );
-        assert_eq!(
-            resolve_data_dir_from_values(None, None, None, Some(r"C:\local".to_owned()))
-                .expect("LOCALAPPDATA fallback"),
-            PathBuf::from(r"C:\local").join("mellos")
-        );
-        assert!(resolve_data_dir_from_values(None, None, None, None).is_err());
     }
 }

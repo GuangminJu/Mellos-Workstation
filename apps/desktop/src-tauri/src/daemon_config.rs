@@ -2,10 +2,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use mellos_core::data::daemon_location::{
+    runtime_dir_from, DEFAULT_DAEMON_PORT, LOCAL_APP_DATA_ENV, PORT_ENV, RUNTIME_DIR_ENV,
+};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_DAEMON_HOST: &str = "127.0.0.1";
-const DEFAULT_DAEMON_PORT: u16 = 47890;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DaemonPort(u16);
@@ -115,36 +117,11 @@ pub struct DaemonConnectionPayload {
 }
 
 pub fn resolve_mellos_dir() -> Result<PathBuf, ConfigError> {
-    resolve_mellos_dir_from_values(
-        std::env::var("MELLOS_RUNTIME_DIR").ok().as_deref(),
-        std::env::var("MELLOS_DATA_DIR").ok().as_deref(),
-        std::env::var("LOCALAPPDATA").ok().as_deref(),
+    runtime_dir_from(
+        std::env::var(RUNTIME_DIR_ENV).ok().as_deref(),
+        std::env::var(LOCAL_APP_DATA_ENV).ok().as_deref(),
     )
-}
-
-fn resolve_mellos_dir_from_values(
-    runtime_dir: Option<&str>,
-    data_dir: Option<&str>,
-    local_app_data: Option<&str>,
-) -> Result<PathBuf, ConfigError> {
-    if let Some(explicit) = runtime_dir {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    if let Some(explicit) = data_dir {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    let local = local_app_data.ok_or(ConfigError::MissingLocalAppData)?;
-    let trimmed = local.trim();
-    if trimmed.is_empty() {
-        return Err(ConfigError::MissingLocalAppData);
-    }
-    Ok(Path::new(trimmed).join("mellos"))
+    .map_err(|_| ConfigError::MissingLocalAppData)
 }
 
 pub fn read_daemon_connection() -> DaemonConnectionPayload {
@@ -167,7 +144,7 @@ pub fn read_daemon_connection() -> DaemonConnectionPayload {
 }
 
 pub(crate) fn resolve_port(mellos_dir: Option<&Path>) -> DaemonPort {
-    if let Ok(env_port) = std::env::var("MELLOS_PORT") {
+    if let Ok(env_port) = std::env::var(PORT_ENV) {
         if let Ok(parsed) = DaemonPort::parse(&env_port) {
             return parsed;
         }
@@ -223,36 +200,5 @@ mod tests {
         let formatted = format!("{key:?}");
         assert!(!formatted.contains("super-secret-value-123"));
         assert!(formatted.contains("REDACTED"));
-    }
-
-    #[test]
-    fn runtime_dir_takes_precedence_over_data_dir_and_local_app_data() {
-        assert_eq!(
-            resolve_mellos_dir_from_values(
-                Some("C:\\custom\\runtime"),
-                Some("C:\\custom\\data"),
-                Some("C:\\Users\\dev\\AppData\\Local"),
-            ),
-            Ok(PathBuf::from("C:\\custom\\runtime"))
-        );
-
-        assert_eq!(
-            resolve_mellos_dir_from_values(
-                Some("   "),
-                Some("C:\\custom\\data"),
-                Some("C:\\Users\\dev\\AppData\\Local"),
-            ),
-            Ok(PathBuf::from("C:\\custom\\data"))
-        );
-
-        assert_eq!(
-            resolve_mellos_dir_from_values(None, None, Some("C:\\Users\\dev\\AppData\\Local")),
-            Ok(PathBuf::from("C:\\Users\\dev\\AppData\\Local").join("mellos"))
-        );
-
-        assert_eq!(
-            resolve_mellos_dir_from_values(None, None, Some("  ")),
-            Err(ConfigError::MissingLocalAppData)
-        );
     }
 }

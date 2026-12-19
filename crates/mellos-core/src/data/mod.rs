@@ -1,3 +1,4 @@
+pub mod daemon_location;
 pub mod identity;
 pub mod node;
 pub mod paths;

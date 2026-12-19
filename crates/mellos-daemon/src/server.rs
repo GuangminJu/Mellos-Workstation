@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mellos_adapters::generic::CustomAgentRegistry;
+use mellos_core::data::daemon_location::{DEFAULT_DAEMON_PORT, PORT_ENV};
 use mellos_pty::registry::PtyRegistry;
 use mellos_store::db::StoreConnection;
 use mellos_voice::winrt_tts::WinRtTtsWorker;
@@ -17,8 +18,7 @@ use crate::http_router::build_router;
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::{Orchestrator, OrchestratorInit};
 use crate::runtime_files::{
-    DEFAULT_DAEMON_PORT, DaemonDiscoveryFile, InstanceLock, RuntimeFileError, RuntimePaths,
-    load_custom_agent_registry,
+    DaemonDiscoveryFile, InstanceLock, RuntimeFileError, RuntimePaths, load_custom_agent_registry,
 };
 use crate::security::DaemonAuth;
 
@@ -53,7 +53,7 @@ impl DaemonOptions {
     /// Options for the installed daemon: the defaults, with the port taken from `MELLOS_PORT`
     /// when that is set.
     pub fn from_env() -> Result<Self, DaemonStartError> {
-        let port = match std::env::var("MELLOS_PORT") {
+        let port = match std::env::var(PORT_ENV) {
             Ok(raw) => raw
                 .trim()
                 .parse::<u16>()

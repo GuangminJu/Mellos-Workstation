@@ -2,6 +2,9 @@ use std::fmt;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
+use mellos_core::data::daemon_location::{
+    LOCAL_APP_DATA_ENV, RUNTIME_DIR_ENV, RuntimeDirUnknown, runtime_dir_from,
+};
 use mellos_core::data::secret::{DaemonKey, SecretError};
 use reqwest::header::HeaderValue;
 use thiserror::Error;
@@ -20,8 +23,8 @@ pub enum CredentialError {
     InvalidWsTicket,
     #[error("credential cannot be encoded into an HTTP header")]
     InvalidHeaderEncoding,
-    #[error("cannot locate local runtime directory (LOCALAPPDATA / HOME unset)")]
-    RuntimeDirUnavailable,
+    #[error(transparent)]
+    RuntimeDirUnknown(#[from] RuntimeDirUnknown),
     #[error("failed to read credential file '{path}': {detail}")]
     ReadFailed { path: PathBuf, detail: String },
 }
@@ -242,27 +245,10 @@ impl DaemonRuntimePaths {
     }
 
     pub fn default_for_current_user() -> Result<Self, CredentialError> {
-        if let Ok(override_dir) = std::env::var("MELLOS_RUNTIME_DIR")
-            && !override_dir.trim().is_empty()
-        {
-            return Ok(Self::from_dir(override_dir));
-        }
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
-            && !local_app_data.trim().is_empty()
-        {
-            return Ok(Self::from_dir(PathBuf::from(local_app_data).join("mellos")));
-        }
-        if let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return Ok(Self::from_dir(
-                PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join("mellos"),
-            ));
-        }
-        Err(CredentialError::RuntimeDirUnavailable)
+        Ok(Self::from_dir(runtime_dir_from(
+            std::env::var(RUNTIME_DIR_ENV).ok().as_deref(),
+            std::env::var(LOCAL_APP_DATA_ENV).ok().as_deref(),
+        )?))
     }
 
     pub fn root_dir(&self) -> &Path {

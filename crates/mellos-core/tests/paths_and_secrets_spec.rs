@@ -150,50 +150,6 @@ fn rel_glob_matches_wildcards_and_detects_child_subtree_invasion() {
     assert!(char_class.matches_file(&RelFilePath::parse("src/v2_a.rs").unwrap()));
     assert!(!char_class.matches_file(&RelFilePath::parse("src/v4_a.rs").unwrap()));
 
-    let root = RelDirPath::root();
-    let source = RelDirPath::parse("Source").unwrap();
-    let game_core = RelDirPath::parse("Source/GameCore").unwrap();
-
-    // Safe manager globs at Source/
-    let cmake = RelGlob::parse("CMakeLists.txt").unwrap();
-    let top_only = RelGlob::parse("*").unwrap();
-    let docs_glob = RelGlob::parse("Docs/**/*.md").unwrap();
-    assert!(!cmake.could_match_inside_dir(&source, &game_core));
-    assert!(!top_only.could_match_inside_dir(&source, &game_core));
-    assert!(!docs_glob.could_match_inside_dir(&source, &game_core));
-
-    // Invading manager globs at Source/ (including Windows case-insensitive collision)
-    assert!(
-        RelGlob::parse("GameCore/**")
-            .unwrap()
-            .could_match_inside_dir(&source, &game_core)
-    );
-    assert!(
-        RelGlob::parse("gamecore/Combat.cpp")
-            .unwrap()
-            .could_match_inside_dir(&source, &game_core)
-    );
-    assert!(
-        RelGlob::parse("**/*.cpp")
-            .unwrap()
-            .could_match_inside_dir(&source, &game_core)
-    );
-    assert!(
-        RelGlob::parse("*/CMakeLists.txt")
-            .unwrap()
-            .could_match_inside_dir(&source, &game_core)
-    );
-    assert!(
-        RelGlob::parse("Source/GameCore/*.h")
-            .unwrap()
-            .could_match_inside_dir(&root, &game_core)
-    );
-    assert!(
-        RelGlob::parse("Source/**/*.h")
-            .unwrap()
-            .could_match_inside_dir(&root, &game_core)
-    );
-
     assert!(matches!(
         RelGlob::parse("src/[unclosed.rs"),
         Err(PathError::InvalidGlobSyntax { .. })
@@ -258,4 +214,20 @@ fn timestamp_roundtrips_rfc3339_and_serializes_as_iso_string() {
         TimestampMs::parse_rfc3339("1969-12-31T23:59:59Z"),
         Err(TimestampError::BeforeUnixEpoch { .. })
     ));
+}
+
+#[test]
+fn runtime_dir_is_the_named_one_or_mellos_under_local_app_data() {
+    use mellos_core::data::daemon_location::{RuntimeDirUnknown, runtime_dir_from};
+    use std::path::PathBuf;
+
+    assert_eq!(
+        runtime_dir_from(Some(r"C:\runtime"), Some(r"C:\local")),
+        Ok(PathBuf::from(r"C:\runtime"))
+    );
+    assert_eq!(
+        runtime_dir_from(Some("  "), Some(r"C:\local")),
+        Ok(PathBuf::from(r"C:\local").join("mellos"))
+    );
+    assert_eq!(runtime_dir_from(None, None), Err(RuntimeDirUnknown));
 }
