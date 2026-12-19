@@ -25,7 +25,11 @@ Invoke-Step "$repo\apps\desktop" 'pnpm' @('build')
 Invoke-Step "$repo\apps\desktop\src-tauri" 'cargo' @('build', '--release', '--features', 'tauri/custom-protocol')
 
 # Windows refuses to overwrite a running program. Stopping the daemon ends its agent sessions.
-Get-Process mellosd, mellos-desktop -ErrorAction SilentlyContinue | Stop-Process -Force
+$running = Get-Process mellosd, mellos-desktop -ErrorAction SilentlyContinue
+if ($running) {
+    $running | Stop-Process -Force
+    $running | Wait-Process
+}
 
 New-Item -ItemType Directory -Force $InstallDir | Out-Null
 Copy-Item -Force -Destination $InstallDir -Path @(
