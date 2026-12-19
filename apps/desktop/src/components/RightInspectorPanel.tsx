@@ -542,6 +542,36 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                     ))}
                   </div>
                 )}
+
+              {diffGate && diffGate.concurrent_sibling_paths.length > 0 && (
+                <div
+                  style={{
+                    marginTop: 6,
+                    padding: '7px 9px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'rgba(56, 189, 248, 0.06)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 600, color: '#7dd3fc' }}>
+                    Concurrent Sibling Changes ({diffGate.concurrent_sibling_paths.length})
+                  </div>
+                  <div className="evidence-list">
+                    {diffGate.concurrent_sibling_paths.map((siblingPath) => (
+                      <span key={siblingPath} className="evidence-tag">
+                        {siblingPath}
+                      </span>
+                    ))}
+                  </div>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                    Left for active sibling node Scope Gate; use <code>per_node_worktree</code> for
+                    full physical isolation.
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="studio-card">

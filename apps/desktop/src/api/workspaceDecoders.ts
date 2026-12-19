@@ -42,6 +42,7 @@ import {
   readNullableBrand,
   readNullableString,
   readNumber,
+  readOptionalStringArray,
   readString,
   readStringArray,
   type DecodeError,
@@ -439,6 +440,12 @@ export function decodeNodeDiffGateSnapshot(
   if (!violations.ok) return violations;
   const sandboxViolations = readStringArray(rec.value, 'sandbox_violations', path);
   if (!sandboxViolations.ok) return sandboxViolations;
+  const concurrentSiblingPaths = readOptionalStringArray(
+    rec.value,
+    'concurrent_sibling_paths',
+    path,
+  );
+  if (!concurrentSiblingPaths.ok) return concurrentSiblingPaths;
   const findings = readArray(rec.value, 'anti_demo_findings', path, decodeAntiDemoFinding);
   if (!findings.ok) return findings;
 
@@ -448,6 +455,7 @@ export function decodeNodeDiffGateSnapshot(
     scope_gate_passed: scopeGatePassed.value,
     violations: violations.value,
     sandbox_violations: sandboxViolations.value,
+    concurrent_sibling_paths: concurrentSiblingPaths.value,
     anti_demo_findings: findings.value,
   });
 }

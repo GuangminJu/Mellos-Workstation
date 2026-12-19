@@ -60,12 +60,33 @@ export class WebglContextPool {
     }
 
     let addon: WebglAddonLike | null = null;
+    let lostSynchronously = false;
 
     try {
       const created = createAddon();
       addon = created;
-      created.onContextLoss(() => this.handleContextLoss(slotId, created));
+      created.onContextLoss(() => {
+        if (this.slots.get(slotId)?.addon === created) {
+          this.handleContextLoss(slotId, created);
+        } else if (!this.slots.has(slotId)) {
+          lostSynchronously = true;
+        }
+      });
       terminal.loadAddon(addon);
+
+      if (lostSynchronously) {
+        try {
+          addon.dispose();
+        } catch {
+          // Context already lost during attach.
+        }
+        onModeChanged('dom-fallback');
+        return {
+          kind: 'fallback',
+          mode: 'dom-fallback',
+          reason: 'webgl_context_lost_during_attach',
+        };
+      }
 
       this.slots.set(slotId, {
         slotId,

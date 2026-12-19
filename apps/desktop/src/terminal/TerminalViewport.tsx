@@ -6,6 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { DaemonClient } from '../api/daemonClient';
 import type { PtyId } from '../domain/identifiers';
 import { DirectPtySocket, type PtyStreamStatus } from './ptySocket';
+import { readSmartClipboardPayload } from './clipboardPaste';
 import { decideTerminalKeyAction } from './terminalInputPolicy';
 import { type RendererMode, type WebglContextPool } from './webglPool';
 
@@ -138,7 +139,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
         }
         case 'paste-clipboard': {
           event.preventDefault();
-          void handleSmartClipboardPaste(
+          void readSmartClipboardPayload(
             (text) => term.paste(text),
             (file) => onScreenshotPasteRef.current?.(file),
             (text) => onErrorRef.current(text),
@@ -276,33 +277,4 @@ export function TerminalViewport(props: TerminalViewportProps) {
   }, [slotId, webglPool, client, ptyId, previewLines]);
 
   return <div ref={containerRef} className="terminal-canvas-host" data-slot={slotId} />;
-}
-
-async function handleSmartClipboardPaste(
-  onText: (text: string) => void,
-  onImage: (file: File) => void,
-  onFailure: (text: string) => void,
-): Promise<void> {
-  if (!navigator.clipboard) {
-    onFailure('Paste failed: clipboard API is unavailable in this window');
-    return;
-  }
-  try {
-    const items = await navigator.clipboard.read();
-    for (const item of items) {
-      const imageType = item.types.find((type) => type.startsWith('image/'));
-      if (imageType) {
-        const blob = await item.getType(imageType);
-        const ext = imageType.split('/')[1] ?? 'png';
-        onImage(new File([blob], `clipboard.${ext}`, { type: imageType }));
-        return;
-      }
-    }
-    const text = await navigator.clipboard.readText();
-    if (text.length > 0) {
-      onText(text);
-    }
-  } catch (error) {
-    onFailure(`Paste failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
 }

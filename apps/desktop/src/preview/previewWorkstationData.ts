@@ -600,6 +600,7 @@ export function createPreviewWorkstationBundle(): PreviewHarnessBundle {
         scope_gate_passed: true,
         violations: [],
         sandbox_violations: [],
+        concurrent_sibling_paths: ['Source/Rendering/Passes/FogReprojectPass.cpp'],
         anti_demo_findings: [
           {
             severity: 'warning',
@@ -622,6 +623,7 @@ export function createPreviewWorkstationBundle(): PreviewHarnessBundle {
         sandbox_violations: [
           'Source/Rendering/Passes/FogReprojectPass.cpp includes Source/Experiments/ProtoFog.h (Sandbox)',
         ],
+        concurrent_sibling_paths: [],
         anti_demo_findings: [],
       },
     ],

@@ -111,5 +111,6 @@ export interface NodeDiffGateSnapshot {
   readonly scope_gate_passed: boolean;
   readonly violations: readonly string[];
   readonly sandbox_violations: readonly string[];
+  readonly concurrent_sibling_paths: readonly string[];
   readonly anti_demo_findings: readonly AntiDemoFinding[];
 }

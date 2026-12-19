@@ -104,6 +104,18 @@ export function readStringArray(
   return ok(result);
 }
 
+export function readOptionalStringArray(
+  record: JsonRecord,
+  key: string,
+  path: string,
+): Result<readonly string[], DecodeError> {
+  const raw = record[key];
+  if (raw === undefined || raw === null) {
+    return ok([]);
+  }
+  return readStringArray(record, key, path);
+}
+
 export function readArray<T>(
   record: JsonRecord,
   key: string,

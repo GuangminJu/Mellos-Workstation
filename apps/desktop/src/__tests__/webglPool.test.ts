@@ -1,5 +1,6 @@
 import type { Terminal } from '@xterm/xterm';
 import { describe, expect, it, vi } from 'vitest';
+import { readSmartClipboardPayload } from '../terminal/clipboardPaste';
 import { decideTerminalKeyAction } from '../terminal/terminalInputPolicy';
 import {
   MAX_WEBGL_CONTEXTS,
@@ -98,6 +99,57 @@ describe('WebGL Context Pool & Terminal Input Policy', () => {
     expect(fake.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('guards against synchronous WebGL context loss fired during terminal.loadAddon', () => {
+    const pool = new WebglContextPool(4);
+    const fake = makeFakeWebglAddon();
+    const terminal = {
+      loadAddon: vi.fn(() => {
+        fake.triggerContextLoss();
+      }),
+    } as unknown as Terminal;
+    let mode: RendererMode = 'webgl';
+
+    const outcome = pool.acquire(
+      'slot-sync-loss',
+      terminal,
+      () => fake.addon,
+      (next) => {
+        mode = next;
+      },
+    );
+
+    expect(outcome).toEqual({
+      kind: 'fallback',
+      mode: 'dom-fallback',
+      reason: 'webgl_context_lost_during_attach',
+    });
+    expect(mode).toBe('dom-fallback');
+    expect(pool.activeCount()).toBe(0);
+    expect(pool.hasActiveSlot('slot-sync-loss')).toBe(false);
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores stale onContextLoss from an evicted or replaced addon', () => {
+    const pool = new WebglContextPool(4);
+    const first = makeFakeWebglAddon();
+    const second = makeFakeWebglAddon();
+    let mode: RendererMode = 'dom-fallback';
+
+    pool.acquire('slot-reuse', makeFakeTerminal(), () => first.addon, (next) => {
+      mode = next;
+    });
+    pool.release('slot-reuse');
+    pool.acquire('slot-reuse', makeFakeTerminal(), () => second.addon, (next) => {
+      mode = next;
+    });
+
+    first.triggerContextLoss();
+
+    expect(mode).toBe('webgl');
+    expect(pool.hasActiveSlot('slot-reuse')).toBe(true);
+    expect(second.dispose).not.toHaveBeenCalled();
+  });
+
   it('preserves Windows IME composition and handles Shift+Enter & smart Ctrl+C/V', () => {
     expect(
       decideTerminalKeyAction({
@@ -168,5 +220,28 @@ describe('WebGL Context Pool & Terminal Input Policy', () => {
         hasSelection: false,
       }),
     ).toEqual({ kind: 'paste-clipboard' });
+  });
+
+  it('falls back to clipboard.readText when clipboard.read rejects or is absent', async () => {
+    const onText = vi.fn();
+    const onImage = vi.fn();
+    const onFailure = vi.fn();
+
+    await readSmartClipboardPayload(onText, onImage, onFailure, {
+      read: vi.fn(async () => {
+        throw new Error('NotAllowedError');
+      }),
+      readText: vi.fn(async () => 'fallback text'),
+    });
+    expect(onText).toHaveBeenCalledWith('fallback text');
+    expect(onImage).not.toHaveBeenCalled();
+    expect(onFailure).not.toHaveBeenCalled();
+
+    onText.mockClear();
+    await readSmartClipboardPayload(onText, onImage, onFailure, {
+      readText: vi.fn(async () => 'plain text without read()'),
+    });
+    expect(onText).toHaveBeenCalledWith('plain text without read()');
+    expect(onFailure).not.toHaveBeenCalled();
   });
 });

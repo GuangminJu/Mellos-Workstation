@@ -4,7 +4,7 @@ import { decodePtyServerControlFrame, decodeServerEventEnvelope } from '../api/e
 import { DaemonEventsSocket } from '../api/eventsSocket';
 import { encodeNodeSegment } from '../api/nodePathEncoding';
 import { decodeAntiDemoFinding, decodeMetricsBundle } from '../api/telemetryDecoders';
-import { decodeTreeSnapshot } from '../api/workspaceDecoders';
+import { decodeNodeDiffGateSnapshot, decodeTreeSnapshot } from '../api/workspaceDecoders';
 import { createRejectionPayload } from '../domain/governance';
 import { DaemonKey, WsTicket, parsePtyId } from '../domain/identifiers';
 import { err } from '../domain/result';
@@ -272,6 +272,53 @@ describe('Boundary Parsing & Security Invariants', () => {
       'metrics',
     );
     expect(legacyStringPayload.ok).toBe(false);
+  });
+
+  it('decodes NodeDiffGateSnapshot with optional concurrent_sibling_paths defaulting to []', () => {
+    const withSiblings = decodeNodeDiffGateSnapshot(
+      {
+        node_id: 'source/game-core',
+        changed_files: ['Source/GameCore/Combat/Damage.cpp'],
+        scope_gate_passed: true,
+        violations: [],
+        sandbox_violations: [],
+        concurrent_sibling_paths: ['Source/Rendering/Passes/Fog.cpp'],
+        anti_demo_findings: [],
+      },
+      'diff_gate',
+    );
+    expect(withSiblings.ok).toBe(true);
+    if (!withSiblings.ok) return;
+    expect(withSiblings.value.concurrent_sibling_paths).toEqual(['Source/Rendering/Passes/Fog.cpp']);
+
+    const omittedSiblings = decodeNodeDiffGateSnapshot(
+      {
+        node_id: 'source/game-core',
+        changed_files: ['Source/GameCore/Combat/Damage.cpp'],
+        scope_gate_passed: true,
+        violations: [],
+        sandbox_violations: [],
+        anti_demo_findings: [],
+      },
+      'diff_gate',
+    );
+    expect(omittedSiblings.ok).toBe(true);
+    if (!omittedSiblings.ok) return;
+    expect(omittedSiblings.value.concurrent_sibling_paths).toEqual([]);
+
+    const invalidSiblings = decodeNodeDiffGateSnapshot(
+      {
+        node_id: 'source/game-core',
+        changed_files: [],
+        scope_gate_passed: true,
+        violations: [],
+        sandbox_violations: [],
+        concurrent_sibling_paths: [42],
+        anti_demo_findings: [],
+      },
+      'diff_gate',
+    );
+    expect(invalidSiblings.ok).toBe(false);
   });
 
   it('aborts WebSocket connections without opening unauthenticated sockets on ticket failure', async () => {
