@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use mellos_adapters::adapter::{
     AdapterError, AgentAdapter, HeadlessReviewRequest, LaunchRequest, LoopbackDaemonUrl,
-    SecretEnvVar, SessionStartMode, resolve_adapter,
+    McpBridgeConfig, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
 use mellos_adapters::agy::AgyAdapter;
 use mellos_adapters::claude::ClaudeAdapter;
@@ -27,6 +27,7 @@ fn request(start_mode: SessionStartMode, sandbox: bool) -> LaunchRequest {
         additional_dirs: Vec::new(),
         model_override: None,
         sandbox,
+        mcp_bridge: None,
     }
 }
 
@@ -209,4 +210,114 @@ fn handoff_enforces_ten_line_cap_and_failover_hotswap_selects_backup() {
         ),
         Err(HandoffError::NoFallbackAgentAvailable { .. })
     ));
+}
+
+#[test]
+fn mcp_bridge_wires_claude_and_codex_without_hooks_or_codex_home_mutation() {
+    let tmp = TempDir::new().unwrap();
+    let runtime_dir = tmp.path().join("rt_launch_01");
+    let mellos_bin = PathBuf::from(r"C:\Program Files\Mellos\mellos.exe");
+
+    let mut req = request(SessionStartMode::Fresh, false);
+    req.mcp_bridge = Some(McpBridgeConfig {
+        mellos_bin: mellos_bin.clone(),
+        runtime_dir: runtime_dir.clone(),
+    });
+
+    // Capabilities truthfully advertise MCP launch flag & bracketed paste support.
+    let claude_caps = ClaudeAdapter::default().capabilities();
+    assert!(claude_caps.mcp_via_launch_flag && claude_caps.supports_bracketed_paste);
+    let codex_caps = CodexAdapter::default().capabilities();
+    assert!(codex_caps.mcp_via_launch_flag && codex_caps.supports_bracketed_paste);
+    let agy_caps = AgyAdapter::default().capabilities();
+    assert!(!agy_caps.mcp_via_launch_flag && agy_caps.supports_bracketed_paste);
+
+    // Claude emits ephemeral claude-mcp.json + --mcp-config (zero hooks).
+    let claude_spec = ClaudeAdapter::default()
+        .build_interactive_launch(
+            &req,
+            SecretEnvVar::new("MELLOS_TOKEN", "tok_claude_mcp_123").unwrap(),
+        )
+        .unwrap();
+    let mcp_flag_idx = claude_spec
+        .args
+        .iter()
+        .position(|a| a == "--mcp-config")
+        .expect("Claude should pass --mcp-config when mcp_bridge is Some");
+    assert_eq!(
+        claude_spec.args[mcp_flag_idx + 1],
+        runtime_dir.join("claude-mcp.json").display().to_string()
+    );
+    assert!(!has(&claude_spec.args, "--settings"));
+    assert_eq!(claude_spec.ephemeral_files.len(), 1);
+    assert_eq!(claude_spec.ephemeral_files[0].rel_path.as_str(), "claude-mcp.json");
+    let mcp_json: serde_json::Value =
+        serde_json::from_str(&claude_spec.ephemeral_files[0].content).unwrap();
+    assert_eq!(
+        mcp_json["mcpServers"]["mellos"]["command"],
+        mellos_bin.display().to_string()
+    );
+    assert_eq!(
+        mcp_json["mcpServers"]["mellos"]["args"],
+        serde_json::json!(["mcp"])
+    );
+
+    // Codex passes -c mcp_servers.mellos.* with ZERO CODEX_HOME override and ZERO secret values on argv.
+    let codex_spec = CodexAdapter::default()
+        .build_interactive_launch(
+            &req,
+            SecretEnvVar::new("MELLOS_TOKEN", "tok_codex_secret_never_on_argv").unwrap(),
+        )
+        .unwrap();
+    assert!(!codex_spec.env.contains_key("CODEX_HOME"));
+    assert_eq!(codex_spec.ephemeral_files.len(), 0);
+    assert!(codex_spec.args.iter().any(|a| {
+        a == r"mcp_servers.mellos.command='C:\Program Files\Mellos\mellos.exe'"
+    }));
+    assert!(codex_spec.args.iter().any(|a| a == "mcp_servers.mellos.args=['mcp']"));
+    assert!(
+        codex_spec
+            .args
+            .iter()
+            .any(|a| a.starts_with("mcp_servers.mellos.env_vars=[") && a.contains("'MELLOS_TOKEN'"))
+    );
+    assert!(
+        !codex_spec
+            .args
+            .iter()
+            .any(|a| a.contains("tok_codex_secret_never_on_argv"))
+    );
+
+    // Agy keeps zero ephemeral files and stays on `mellos tool`.
+    let agy_spec = AgyAdapter::default()
+        .build_interactive_launch(
+            &req,
+            SecretEnvVar::new("MELLOS_TOKEN", "tok_agy_123").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(agy_spec.ephemeral_files.len(), 0);
+    assert!(!has(&agy_spec.args, "--mcp-config"));
+
+    // Generic custom agents default supports_bracketed_paste = false, configurable to true.
+    let custom_toml = r#"
+schema_version = 1
+
+[agents.plainbot]
+program = "plainbot"
+start_args = ["--dir", "{dir}"]
+
+[agents.tuibot]
+program = "tuibot"
+start_args = ["--dir", "{dir}"]
+supports_bracketed_paste = true
+"#;
+    let reg = CustomAgentRegistry::parse_toml(custom_toml).unwrap();
+    let plain_caps = resolve_adapter(&AgentKind::parse("plainbot").unwrap(), &reg)
+        .unwrap()
+        .capabilities();
+    assert!(!plain_caps.supports_bracketed_paste && !plain_caps.mcp_via_launch_flag);
+    let tui_caps = resolve_adapter(&AgentKind::parse("tuibot").unwrap(), &reg)
+        .unwrap()
+        .capabilities();
+    assert!(tui_caps.supports_bracketed_paste && !tui_caps.mcp_via_launch_flag);
 }

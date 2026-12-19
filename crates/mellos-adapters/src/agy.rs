@@ -37,6 +37,8 @@ impl AgentAdapter for AgyAdapter {
             continue_last_in_dir: true,
             headless: true,
             sandbox: true,
+            mcp_via_launch_flag: false,
+            supports_bracketed_paste: true,
         }
     }
 

@@ -3,6 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use mellos_pty::input_injection::{
+    InputDeliveryMode, TerminalInputState, encode_message_for_mode, encode_pasted_message,
+    encode_plain_line_message,
+};
 use mellos_pty::job_object::JobObject;
 use mellos_pty::protocol::{
     MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_COLS, MIN_PTY_ROWS, PtyClientControlFrame, PtyDimensions,
@@ -353,5 +357,68 @@ async fn real_conpty_propagates_utf8_env_defaults() {
     assert!(
         text.contains("PY=utf-8") && text.contains("LANG=C.UTF-8"),
         "expected UTF-8 env defaults in ConPTY child, got: {text:?}"
+    );
+}
+
+#[test]
+fn input_injection_handles_bracketed_paste_chunk_split_and_plain_line_startup_grace() {
+    use std::time::Instant;
+
+    let t0 = Instant::now();
+    let quiet = Duration::from_millis(500);
+    let grace = Duration::from_millis(1200);
+
+    // 1. BracketedPaste waits for ESC[?2004h even if split across chunks, and obeys quiet window.
+    let mut bp_state = TerminalInputState::new(t0);
+    assert!(!bp_state.accepts_message_with_mode(
+        t0 + Duration::from_secs(5),
+        quiet,
+        InputDeliveryMode::BracketedPaste,
+    ));
+    bp_state.observe_output(b"banner \x1b[?20", t0 + Duration::from_millis(100));
+    assert!(!bp_state.bracketed_paste());
+    bp_state.observe_output(b"04h> ", t0 + Duration::from_millis(200));
+    assert!(bp_state.bracketed_paste());
+    // Not quiet yet at +500ms from t0 (only 300ms since last output).
+    assert!(!bp_state.accepts_message(t0 + Duration::from_millis(500), quiet));
+    // Quiet at +700ms (500ms since last output).
+    assert!(bp_state.accepts_message(t0 + Duration::from_millis(700), quiet));
+    // Disabling bracketed paste stops delivery again.
+    bp_state.observe_output(b"\x1b[?2004l", t0 + Duration::from_millis(800));
+    assert!(!bp_state.bracketed_paste());
+    assert!(!bp_state.accepts_message(t0 + Duration::from_secs(5), quiet));
+
+    // 2. PlainLine mode for generic CLIs that never emit ESC[?2004h waits for startup_grace + quiet
+    //    and never starves forever.
+    let mut plain_state = TerminalInputState::new(t0);
+    let plain_mode = InputDeliveryMode::PlainLine {
+        startup_grace: grace,
+    };
+    plain_state.observe_output(b"ready> ", t0 + Duration::from_millis(100));
+    // Quiet at +700ms (600ms since output), but still before 1200ms startup_grace.
+    assert!(!plain_state.accepts_message_with_mode(t0 + Duration::from_millis(700), quiet, plain_mode));
+    // Past both startup_grace (1200ms) and quiet (500ms) -> ready!
+    assert!(plain_state.accepts_message_with_mode(t0 + Duration::from_millis(1300), quiet, plain_mode));
+    // Recent user typing resets quiet window.
+    plain_state.observe_input(t0 + Duration::from_millis(1250));
+    assert!(!plain_state.accepts_message_with_mode(t0 + Duration::from_millis(1400), quiet, plain_mode));
+    assert!(plain_state.accepts_message_with_mode(t0 + Duration::from_millis(1800), quiet, plain_mode));
+
+    // 3. Encoding: BracketedPaste wraps in ESC[200~...ESC[201~\r; PlainLine flattens into one safe line + \r.
+    let pasted = encode_message_for_mode(
+        "line1\n\x1b[201~line2",
+        InputDeliveryMode::BracketedPaste,
+    );
+    assert_eq!(pasted, encode_pasted_message("line1\n\x1b[201~line2"));
+    assert_eq!(pasted, b"\x1b[200~line1\rline2\x1b[201~\r");
+
+    let plain = encode_plain_line_message("[MELLOS]\r\nline1\n\x07line2\n");
+    assert_eq!(plain, b"[MELLOS] line1 line2\r");
+    assert_eq!(plain_state.encode_message("hello\nworld", plain_mode), b"hello world\r");
+    // If a PlainLine CLI actually emits ESC[?2004h, state.encode_message upgrades to bracketed paste.
+    plain_state.observe_output(b"\x1b[?2004h", t0 + Duration::from_millis(1900));
+    assert_eq!(
+        plain_state.encode_message("hello\nworld", plain_mode),
+        b"\x1b[200~hello\rworld\x1b[201~\r"
     );
 }

@@ -1,6 +1,6 @@
 //! Mellos Workstation single-binary CLI (`mellos`):
 //! - Right-click / IDE open router & direct binary WS terminal attach
-//! - Typed subcommands for every governance tool: the one channel a managed agent reports through
+//! - Lightweight stdio JSON-RPC 2.0 MCP server (`mellos mcp`) & typed governance CLI (`mellos tool`)
 //! - Windows Explorer HKCU shell setup and workspace init
 
 #![forbid(unsafe_code)]
@@ -10,9 +10,10 @@ pub mod credentials;
 pub mod daemon_bootstrap;
 pub mod daemon_client;
 pub mod init_cmd;
-pub mod tool_catalog;
+pub mod mcp_server;
 pub mod open_cmd;
 pub mod shell_cmds;
+pub mod tool_catalog;
 pub mod tool_cmds;
 
 use std::path::PathBuf;
@@ -27,6 +28,7 @@ use crate::daemon_bootstrap::{
 };
 use crate::daemon_client::AgentDaemonClient;
 use crate::init_cmd::{InitOptions, run_init_command};
+use crate::mcp_server::run_mcp_stdio_loop;
 use crate::open_cmd::{OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
@@ -61,6 +63,8 @@ pub enum CliCommand {
     },
     /// Attach the local terminal directly to a live PTY session over binary WebSocket.
     Attach { pty_id: String },
+    /// Run the stdio JSON-RPC 2.0 MCP server exposing all 13 governance tools.
+    Mcp,
     /// Print every governance tool with the JSON schema of its payload.
     Tools,
     /// Invoke any governance tool directly by canonical name and JSON payload.
@@ -242,6 +246,25 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 Ok(outcome) => outcome.exit_code.unwrap_or(0),
                 Err(err) => {
                     eprintln!("mellos attach: {err}");
+                    1
+                }
+            }
+        }
+
+        CliCommand::Mcp => {
+            let client = match load_agent_client(&paths) {
+                Ok(c) => c,
+                Err(msg) => {
+                    eprintln!("mellos mcp: {msg}");
+                    return 1;
+                }
+            };
+            let stdin = tokio::io::BufReader::new(tokio::io::stdin());
+            let stdout = tokio::io::stdout();
+            match run_mcp_stdio_loop(stdin, stdout, &client).await {
+                Ok(()) => 0,
+                Err(err) => {
+                    eprintln!("mellos mcp: {err}");
                     1
                 }
             }

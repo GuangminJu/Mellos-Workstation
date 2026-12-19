@@ -20,15 +20,16 @@ use mellos_cli::daemon_client::{
     OpenPathResponse,
 };
 use mellos_cli::init_cmd::{InitError, InitOptions, run_init_command};
-use mellos_cli::tool_catalog::{GOVERNANCE_TOOL_NAMES, all_tools};
+use mellos_cli::mcp_server::run_mcp_stdio_loop;
 use mellos_cli::open_cmd::{
     OpenCommandOutcome, OpenOptions, build_desktop_launch_args, normalize_open_path,
     run_open_command,
 };
 use mellos_cli::shell_cmds::{IdeTarget, run_ide_snippet};
+use mellos_cli::tool_catalog::{GOVERNANCE_TOOL_NAMES, all_tools};
 use mellos_cli::tool_cmds::{OrderAction, ToolCommandError, ToolInvocation, execute_tool_invocation};
 use mellos_cli::{Cli, CliCommand};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -483,4 +484,91 @@ async fn attach_pty_redacts_ws_ticket_when_websocket_connect_fails() {
         !rendered.contains("wst_super_secret_ticket_xyz"),
         "ws ticket leaked into error message: {rendered}"
     );
+}
+
+#[tokio::test]
+async fn mcp_server_handles_initialize_tools_list_all_13_and_tools_call_forwarding() {
+    let parsed_mcp = Cli::try_parse_from(["mellos", "mcp"]).unwrap();
+    assert!(matches!(parsed_mcp.command, CliCommand::Mcp));
+
+    let tool_reply = json!({
+        "ok": true,
+        "tool": "share_thought",
+        "result": {
+            "thought_id": "tht_mcp_01",
+            "pulse_color": "red",
+            "soft_paused": true,
+            "voice_queued": true
+        }
+    })
+    .to_string();
+    let (daemon_url, server_handle) = spawn_one_shot_http_server("200 OK", tool_reply).await;
+
+    let client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&daemon_url).unwrap(),
+        RedactedSessionToken::parse("tok_mcp_bearer_secret").unwrap(),
+    )
+    .unwrap();
+
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"share_thought","arguments":{"level":"red","category":"generality_erosion","summary":"Special-case branches piling up","evidence":["Source/GameCore/Combat.cpp"]}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}"#,
+        "\n",
+    );
+
+    let mut output_bytes = Vec::new();
+    run_mcp_stdio_loop(input.as_bytes(), &mut output_bytes, &client)
+        .await
+        .unwrap();
+
+    let captured_http = server_handle.await.unwrap();
+    assert!(captured_http.contains("POST /api/v1/agent/tool/share_thought"));
+    assert!(
+        captured_http
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok_mcp_bearer_secret")
+    );
+
+    let lines: Vec<Value> = String::from_utf8(output_bytes)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    // Notification emits no response -> exactly 5 responses for IDs 1, 2, 3, 4, 5.
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "mellos-mcp");
+    assert_eq!(lines[1]["id"], 2);
+
+    // tools/list must expose all 13 canonical governance tools matching tool_catalog.
+    let listed_tools = lines[2]["result"]["tools"].as_array().unwrap();
+    assert_eq!(listed_tools.len(), 13);
+    let listed_names: Vec<&str> = listed_tools
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed_names, GOVERNANCE_TOOL_NAMES);
+
+    // tools/call forwarded cleanly to POST /api/v1/agent/tool/share_thought.
+    assert_eq!(lines[3]["id"], 4);
+    assert_eq!(lines[3]["result"]["isError"], false);
+    assert!(
+        lines[3]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("tht_mcp_01")
+    );
+
+    // Unknown tool fails cleanly with JSON-RPC -32602 Invalid params.
+    assert_eq!(lines[4]["id"], 5);
+    assert_eq!(lines[4]["error"]["code"], -32602);
 }

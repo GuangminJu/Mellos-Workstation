@@ -38,6 +38,8 @@ pub struct CustomAgentSpec {
     pub sandbox_args: Option<Vec<String>>,
     pub headless_args: Option<Vec<String>>,
     pub extra_env: BTreeMap<String, String>,
+    /// Whether this custom CLI enables terminal bracketed paste (`ESC[?2004h`). Defaults `false`.
+    pub supports_bracketed_paste: bool,
 }
 
 /// Registry of parsed custom CLI agents.
@@ -125,6 +127,7 @@ impl CustomAgentRegistry {
                 sandbox_args: raw_entry.sandbox_args,
                 headless_args: raw_entry.headless_args,
                 extra_env,
+                supports_bracketed_paste: raw_entry.supports_bracketed_paste,
             });
         }
 
@@ -151,6 +154,8 @@ struct RawCustomAgentEntry {
     headless_args: Option<Vec<String>>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    supports_bracketed_paste: bool,
 }
 
 /// Configurable adapter for any custom CLI registered in `agents.toml`.
@@ -189,6 +194,8 @@ impl AgentAdapter for GenericAdapter {
             continue_last_in_dir: self.spec.continue_args.is_some(),
             headless: self.spec.headless_args.is_some(),
             sandbox: self.spec.sandbox_args.is_some(),
+            mcp_via_launch_flag: false,
+            supports_bracketed_paste: self.spec.supports_bracketed_paste,
         }
     }
 
