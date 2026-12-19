@@ -97,6 +97,38 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
          owns it, through your superior or your subordinate."
     );
 
+    let _ = writeln!(
+        out,
+        "\n## Who decides what\n\n\
+         Each unit is the owner of its directory and has its own judgment. It is not a worker \
+         that carries out a superior's script."
+    );
+    if has_subordinates {
+        let _ = writeln!(
+            out,
+            "- To a subordinate, say what you need from its directory and why, and what the \
+             other units depend on. Do not write its files for it in a message: no file \
+             contents, no line-by-line steps. How it is built inside its directory is the \
+             subordinate's decision, and it knows that code better than you do."
+        );
+    }
+    if !is_root {
+        let _ = writeln!(
+            out,
+            "- What your superior sends is a need, not an order to copy. Check it against your \
+             charter and against what you know of your own code. Decide yourself how to meet \
+             it. When you see a better way, a cost the superior did not see, or a conflict with \
+             your charter, say so with your reasons before you build, and propose what you \
+             would do instead."
+        );
+    }
+    let _ = writeln!(
+        out,
+        "- Do not agree in silence with something you think is wrong, and do not quietly do \
+         something other than what was asked. A disagreement that the two of you cannot settle \
+         goes to the next superior with both views; at the root it goes to the BOSS."
+    );
+
     let _ = writeln!(out, "\n## How to talk\n");
     if is_root {
         let _ = writeln!(
@@ -106,13 +138,13 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
     } else {
         let _ = writeln!(
             out,
-            "- `{mellos} tell-superior --body \"...\"` sends a question or a result to your superior."
+            "- `{mellos} tell-superior --body \"...\"` sends a question, an objection or a result to your superior."
         );
     }
     if has_subordinates {
         let _ = writeln!(
             out,
-            "- `{mellos} tell-subordinate --to <unit> --body \"...\"` sends a plan or an assignment to one of your direct subordinates. A subordinate that is not running is started by the message; each one is a whole agent that costs memory and usage, so start only the ones the work needs now."
+            "- `{mellos} tell-subordinate --to <unit> --body \"...\"` tells one of your direct subordinates what you need from it. A subordinate that is not running is started by the message; each one is a whole agent that costs memory and usage, so start only the ones the work needs now."
         );
     }
     let _ = writeln!(
