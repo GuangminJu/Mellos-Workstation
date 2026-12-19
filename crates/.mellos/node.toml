@@ -1,8 +1,4 @@
 schema_version = 1
 id = "crates"
 display_name = "Rust Crates"
-mode = "unit"
 agent = "agy"
-fallback_agents = ["codex", "claude"]
-git_mode = "inherit"
-watch_voice = false

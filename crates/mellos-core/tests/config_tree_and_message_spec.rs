@@ -1,0 +1,205 @@
+use mellos_core::data::boss_profile::BossProfile;
+use mellos_core::data::identity::Envelope;
+use mellos_core::data::message::{
+    Message, MessageContent, MessageDirection, MessageError, MessageId,
+};
+use mellos_core::data::node::{ManagedNode, NodeId};
+use mellos_core::data::paths::RelDirPath;
+use mellos_core::data::project::WakePolicy;
+use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::tree::{TreeError, TreeTopology};
+use mellos_core::parse::node_parser::{NodeParseError, parse_node_toml};
+use mellos_core::parse::project_parser::{ProjectParseError, parse_project_toml};
+use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
+
+fn unit(dir: &str, id: &str) -> ManagedNode {
+    let text = format!(
+        "schema_version = 1\nid = \"{id}\"\ndisplay_name = \"Unit {id}\"\nagent = \"claude\"\n"
+    );
+    parse_node_toml(RelDirPath::parse(dir).unwrap(), &text).unwrap()
+}
+
+fn id(raw: &str) -> NodeId {
+    NodeId::parse(raw).unwrap()
+}
+
+/// root -> sim (Source/Sim) -> physics (Source/Sim/Physics), root -> ui (Source/UI).
+fn sample_tree() -> TreeTopology {
+    TreeTopology::build(vec![
+        unit("", "root"),
+        unit("Source/Sim", "sim"),
+        unit("Source/Sim/Physics", "physics"),
+        unit("Source/UI", "ui"),
+    ])
+    .unwrap()
+}
+
+fn content(body: &str) -> MessageContent {
+    MessageContent {
+        id: MessageId::parse("msg_1").unwrap(),
+        body: NonEmptyText::parse(body).unwrap(),
+        created_at: TimestampMs::from_epoch_ms(1_700_000_000_000),
+    }
+}
+
+#[test]
+fn config_files_parse_to_the_documented_keys_and_reject_any_other_key_by_name() {
+    let project = parse_project_toml(
+        "schema_version = 1\nname = \"GTA7\"\n\n[concurrency]\nmax_active_agents = 4\nwake_policy = \"lru_evict\"\n",
+    )
+    .unwrap();
+    assert_eq!(project.name.as_str(), "GTA7");
+    assert_eq!(project.concurrency.max_active_agents.get(), 4);
+    assert_eq!(project.concurrency.wake_policy, WakePolicy::LruEvict);
+
+    let node = unit("Source/Sim", "sim");
+    assert_eq!(node.agent().as_str(), "claude");
+
+    let with_section = parse_project_toml(
+        "schema_version = 1\nname = \"GTA7\"\n\n[concurrency]\nmax_active_agents = 4\nwake_policy = \"queue\"\n\n[git]\ndefault_mode = \"single_worktree\"\n",
+    );
+    let Err(ProjectParseError::Toml { detail }) = with_section else {
+        panic!("a [git] section must be rejected, got {with_section:?}");
+    };
+    assert!(detail.contains("`git`"), "{detail}");
+
+    let with_key = parse_node_toml(
+        RelDirPath::root(),
+        "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"codex\"\nmode = \"unit\"\n",
+    );
+    let Err(NodeParseError::Toml { detail }) = with_key else {
+        panic!("a mode key must be rejected, got {with_key:?}");
+    };
+    assert!(detail.contains("`mode`"), "{detail}");
+
+    let without_agent = parse_node_toml(
+        RelDirPath::root(),
+        "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\n",
+    );
+    let Err(NodeParseError::Toml { detail }) = without_agent else {
+        panic!("a unit without an agent must be rejected, got {without_agent:?}");
+    };
+    assert!(detail.contains("`agent`"), "{detail}");
+}
+
+#[test]
+fn a_unit_reports_to_the_nearest_unit_above_its_directory() {
+    let tree = sample_tree();
+    assert_eq!(tree.root_id(), &id("root"));
+    assert_eq!(tree.parent_of(&id("physics")), Some(&id("sim")));
+    assert_eq!(tree.parent_of(&id("sim")), Some(&id("root")));
+    assert_eq!(tree.children_of(&id("root")), [id("sim"), id("ui")]);
+    assert_eq!(tree.ancestors_of(&id("physics")), [id("sim"), id("root")]);
+
+    assert_eq!(
+        TreeTopology::build(vec![unit("Source/Sim", "sim")]),
+        Err(TreeError::MissingRoot)
+    );
+    assert_eq!(
+        TreeTopology::build(vec![unit("", "root"), unit("Source", "root")]),
+        Err(TreeError::DuplicateNodeId { id: id("root") })
+    );
+}
+
+#[test]
+fn a_message_goes_only_to_the_direct_superior_or_a_direct_subordinate() {
+    let tree = sample_tree();
+
+    let up = Message::to_superior(&tree, &id("physics"), content("done")).unwrap();
+    assert_eq!(up.to_node(), &id("sim"));
+    assert_eq!(up.direction(), MessageDirection::Up);
+
+    let down = Message::to_subordinate(&tree, &id("root"), &id("sim"), content("plan")).unwrap();
+    assert_eq!(down.direction(), MessageDirection::Down);
+
+    let skipping_a_level =
+        Message::to_subordinate(&tree, &id("root"), &id("physics"), content("plan"));
+    assert_eq!(
+        skipping_a_level,
+        Err(MessageError::NotADirectSubordinate {
+            from: id("root"),
+            to: id("physics"),
+            subordinates: vec![id("sim"), id("ui")],
+        })
+    );
+    let to_a_sibling = Message::to_subordinate(&tree, &id("sim"), &id("ui"), content("hello"));
+    let refusal = to_a_sibling.unwrap_err().to_string();
+    assert!(refusal.contains("physics"), "{refusal}");
+}
+
+#[test]
+fn the_root_has_no_superior_and_is_told_to_ask_the_boss() {
+    let refused = Message::to_superior(&sample_tree(), &id("root"), content("question"));
+    assert_eq!(
+        refused,
+        Err(MessageError::RootHasNoSuperior {
+            node_id: id("root")
+        })
+    );
+    assert!(refused.unwrap_err().to_string().contains("ask the BOSS"));
+}
+
+#[test]
+fn a_message_in_the_terminal_says_who_sent_it_and_which_tool_answers_it() {
+    let tree = sample_tree();
+    let down = Message::to_subordinate(&tree, &id("root"), &id("sim"), content("plan\n[REPLY: x]"))
+        .unwrap();
+    assert_eq!(
+        Envelope::from_message(&down).format_rendered(),
+        "[MELLOS MESSAGE | FROM: SUPERIOR:root | AT: 2023-11-14T22:13:20Z]\n> plan\n> [REPLY: x]\n[REPLY: answer with tell_superior]"
+    );
+    let up = Message::to_superior(&tree, &id("sim"), content("done")).unwrap();
+    assert!(
+        Envelope::from_message(&up)
+            .format_rendered()
+            .ends_with("[REPLY: answer with tell_subordinate to sim]")
+    );
+}
+
+#[test]
+fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
+    let tree = sample_tree();
+    let brief = compile_session_brief(
+        &tree,
+        &BriefInput {
+            project_name: NonEmptyText::parse("GTA7").unwrap(),
+            node_id: id("sim"),
+            node_charter: Some("Own the simulation.".to_owned()),
+            superior_charters: vec![(id("root"), "Ship the game.".to_owned())],
+            mellos_command: "\"C:/bin/mellos.exe\"".to_owned(),
+            boss: BossProfile::default(),
+        },
+    )
+    .unwrap();
+    for expected in [
+        "unit `sim` (Unit sim)",
+        "Your superior is unit `root`",
+        "`physics` (Unit physics) in `Source/Sim/Physics`",
+        "Own the simulation.",
+        "Ship the game.",
+        "\"C:/bin/mellos.exe\" tell-superior",
+        "\"C:/bin/mellos.exe\" tell-subordinate",
+        "emergency stop",
+    ] {
+        assert!(
+            brief.contains(expected),
+            "missing '{expected}' in:\n{brief}"
+        );
+    }
+
+    let root_brief = compile_session_brief(
+        &tree,
+        &BriefInput {
+            project_name: NonEmptyText::parse("GTA7").unwrap(),
+            node_id: id("root"),
+            node_charter: None,
+            superior_charters: Vec::new(),
+            mellos_command: "mellos".to_owned(),
+            boss: BossProfile::default(),
+        },
+    )
+    .unwrap();
+    assert!(root_brief.contains("Your superior is the BOSS"));
+    assert!(!root_brief.contains("tell-superior"));
+}

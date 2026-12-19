@@ -1,6 +1,5 @@
 mod daemon_config;
 mod daemon_launcher;
-mod ptt_bridge;
 mod tray;
 mod window_launch;
 
@@ -8,7 +7,6 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::daemon_config::DaemonConnectionPayload;
 use crate::daemon_launcher::{DaemonLaunchReport, DEFAULT_DAEMON_LAUNCH_TIMEOUT};
-use crate::ptt_bridge::{register_ptt_shortcut, ShortcutBindOutcome};
 use crate::window_launch::{
     build_popup_label, build_popup_relative_url, parse_launch_args, FocusTargetEvent, LaunchIntent,
     NonEmptyId,
@@ -81,11 +79,6 @@ fn focus_main_window(
     let nd = node.and_then(|value| NonEmptyId::parse(&value));
     let clicked = clicked_path.and_then(|value| NonEmptyId::parse(&value));
     activate_main_window(&app, ws, nd, clicked)
-}
-
-#[tauri::command]
-fn bind_ptt_shortcut(app: AppHandle, shortcut: String) -> ShortcutBindOutcome {
-    register_ptt_shortcut(&app, &shortcut)
 }
 
 fn ensure_popup_window(
@@ -161,7 +154,6 @@ fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let intent = parse_launch_args(argv);
             apply_launch_intent(app, intent);
@@ -212,8 +204,7 @@ pub fn run() {
             open_popup_window,
             set_window_always_on_top,
             focus_main_window,
-            take_initial_focus_target,
-            bind_ptt_shortcut
+            take_initial_focus_target
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mellos Workstation desktop shell");

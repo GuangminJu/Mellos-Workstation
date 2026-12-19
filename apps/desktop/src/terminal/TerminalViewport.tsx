@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -6,10 +6,10 @@ import '@xterm/xterm/css/xterm.css';
 import type { DaemonClient } from '../api/daemonClient';
 import type { PtyId } from '../domain/identifiers';
 import { t } from '../i18n/translate';
-import { DirectPtySocket, type PtyStreamStatus } from './ptySocket';
+import { DirectPtySocket } from './ptySocket';
 import { readSmartClipboardPayload } from './clipboardPaste';
 import { decideTerminalKeyAction } from './terminalInputPolicy';
-import { type RendererMode, type WebglContextPool } from './webglPool';
+import type { WebglContextPool } from './webglPool';
 
 const RESIZE_DEBOUNCE_MS = 50;
 
@@ -42,48 +42,25 @@ export interface TerminalViewportProps {
   readonly client: DaemonClient | null;
   readonly ptyId: PtyId | null;
   readonly webglPool: WebglContextPool;
-  readonly visible?: boolean;
-  readonly previewLines?: readonly string[] | null;
+  readonly previewLines: readonly string[] | null;
   readonly onScreenshotPaste?: (file: File) => void;
-  readonly onStatusChange?: (status: PtyStreamStatus, renderer: RendererMode) => void;
   readonly onError: (text: string) => void;
 }
 
 export function TerminalViewport(props: TerminalViewportProps) {
-  const {
-    slotId,
-    client,
-    ptyId,
-    webglPool,
-    visible = true,
-    previewLines = null,
-    onScreenshotPaste,
-    onStatusChange,
-    onError,
-  } = props;
+  const { slotId, client, ptyId, webglPool, previewLines, onScreenshotPaste, onError } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<DirectPtySocket | null>(null);
 
-  const [streamStatus, setStreamStatus] = useState<PtyStreamStatus>(
-    previewLines ? 'live' : ptyId ? 'connecting' : 'offline',
-  );
-  const [rendererMode, setRendererMode] = useState<RendererMode>('dom-fallback');
-
   const onScreenshotPasteRef = useRef(onScreenshotPaste);
   onScreenshotPasteRef.current = onScreenshotPaste;
-  const onStatusChangeRef = useRef(onStatusChange);
-  onStatusChangeRef.current = onStatusChange;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const previewLinesRef = useRef(previewLines);
   previewLinesRef.current = previewLines;
-
-  useEffect(() => {
-    onStatusChangeRef.current?.(streamStatus, rendererMode);
-  }, [streamStatus, rendererMode]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -196,25 +173,13 @@ export function TerminalViewport(props: TerminalViewportProps) {
   useEffect(() => {
     const term = terminalRef.current;
     if (!term) return;
-    if (visible) {
-      webglPool.acquire(
-        slotId,
-        term,
-        () => new WebglAddon(),
-        (mode) => {
-          setRendererMode(mode);
-        },
-      );
-      try {
-        fitAddonRef.current?.fit();
-      } catch {
-        // Ignore fit before paint.
-      }
-    } else {
-      webglPool.release(slotId);
-      setRendererMode('dom-fallback');
+    webglPool.acquire(slotId, term, () => new WebglAddon(), () => {});
+    try {
+      fitAddonRef.current?.fit();
+    } catch {
+      // Ignore fit before paint.
     }
-  }, [slotId, visible, webglPool]);
+  }, [slotId, webglPool]);
 
   // slotId and webglPool recreate the terminal; listing them here re-attaches the stream to the new instance.
   useEffect(() => {
@@ -227,13 +192,13 @@ export function TerminalViewport(props: TerminalViewportProps) {
       for (const line of previewLines) {
         term.writeln(line);
       }
-      setStreamStatus('live');
       return;
     }
 
     if (!client || !ptyId) {
-      term.writeln('\x1b[38;5;244m[mellos] Session is Dormant. Click "Wake Session" or send a BOSS message to attach live ConPTY.\x1b[0m');
-      setStreamStatus('offline');
+      term.writeln(
+        `\x1b[38;5;244m[mellos] ${t('This unit is not running. Click Wake or send it a message to start it.')}\x1b[0m`,
+      );
       return;
     }
 
@@ -265,9 +230,10 @@ export function TerminalViewport(props: TerminalViewportProps) {
         }
       },
       onStatusChanged(status, detail) {
-        setStreamStatus(status);
         if (status === 'offline' && detail) {
-          term.writeln(`\r\n\x1b[38;5;244m[mellos] ${detail}; reconnecting…\x1b[0m`);
+          term.writeln(
+            `\r\n\x1b[38;5;244m[mellos] ${t('{detail}; reconnecting…', { detail })}\x1b[0m`,
+          );
         }
       },
       onProtocolError(detail) {

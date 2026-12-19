@@ -5,9 +5,7 @@ members = [
     "crates/mellos-store",
     "crates/mellos-pty",
     "crates/mellos-win-shell",
-    "crates/mellos-voice",
     "crates/mellos-adapters",
-    "crates/mellos-metrics",
     "crates/mellos-daemon",
     "crates/mellos-cli",
 ]
@@ -25,10 +23,8 @@ mellos-adapters = { path = "crates/mellos-adapters" }
 mellos-cli = { path = "crates/mellos-cli" }
 mellos-core = { path = "crates/mellos-core" }
 mellos-daemon = { path = "crates/mellos-daemon" }
-mellos-metrics = { path = "crates/mellos-metrics" }
 mellos-pty = { path = "crates/mellos-pty" }
 mellos-store = { path = "crates/mellos-store" }
-mellos-voice = { path = "crates/mellos-voice" }
 mellos-win-shell = { path = "crates/mellos-win-shell" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

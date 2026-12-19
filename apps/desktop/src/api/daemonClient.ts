@@ -1,33 +1,110 @@
-import type { DaemonKey } from '../domain/identifiers';
-import { createControlEndpoints, type ControlEndpoints } from './controlEndpoints';
-import { createGovernanceEndpoints, type GovernanceEndpoints } from './governanceEndpoints';
-import { createHttpTransport } from './httpTransport';
-import { createSessionEndpoints, type SessionEndpoints } from './sessionEndpoints';
-import { createWorkspaceEndpoints, type WorkspaceEndpoints } from './workspaceEndpoints';
+import {
+  WsTicket,
+  parseAttachmentId,
+  parseNodeId,
+  parsePtyId,
+  type AttachmentId,
+  type DaemonKey,
+  type NodeId,
+  type PtyId,
+  type WorkspaceId,
+} from '../domain/identifiers';
+import type { UnitMessage } from '../domain/message';
+import { err, ok, type Result } from '../domain/result';
+import {
+  RUNTIME_STATES,
+  type RuntimeState,
+  type TreeSnapshot,
+  type UnitCharter,
+} from '../domain/tree';
+import type { WorkspaceSummary } from '../domain/workspace';
+import {
+  asRecord,
+  readArray,
+  readBoolean,
+  readBrand,
+  readEnum,
+  readNullableNumber,
+  readNullableString,
+  readNumber,
+  readString,
+} from './decodePrimitives';
+import { createHttpTransport, type ApiError } from './httpTransport';
+import {
+  decodeTreeSnapshot,
+  decodeUnitCharter,
+  decodeUnitMessage,
+  decodeWorkspaceSummary,
+} from './treeDecoders';
 
-export type { ApiError } from './httpTransport';
-export type { BuildSubmissionResponse, PttTranscriptResponse } from './controlEndpoints';
-export type {
-  RuleConflictRequest,
-  RuleConflictResponse,
-  WorkOrdersResponse,
-} from './governanceEndpoints';
-export type {
-  BossMessageResponse,
-  HandoffResponse,
-  ScreenshotUploadResponse,
-  SwitchAgentResponse,
-  WakeNodeResponse,
-} from './sessionEndpoints';
-export type { HealthResponse, WsTicketResponse } from './workspaceEndpoints';
+export interface WakeOutcome {
+  readonly pty_id: PtyId;
+  readonly runtime_state: RuntimeState;
+  readonly session_id: string | null;
+}
 
-export type DaemonClient = WorkspaceEndpoints &
-  SessionEndpoints &
-  GovernanceEndpoints &
-  ControlEndpoints & {
-    readonly baseUrl: string;
-    readonly wsBaseUrl: string;
-  };
+export interface TerminalReadiness {
+  readonly awaiting_boss_key: boolean;
+  readonly queued_terminal_messages: number;
+}
+
+export interface NewUnitRequest {
+  readonly parent_node_id: NodeId;
+  /** Relative to the repository root, like a unit's own `rel_dir`. */
+  readonly rel_dir: string;
+  readonly display_name: string;
+  readonly agent: string;
+  readonly mission: string;
+}
+
+export interface DaemonClient {
+  readonly baseUrl: string;
+  readonly wsBaseUrl: string;
+  getHealth(): Promise<Result<null, ApiError>>;
+  issueWsTicket(): Promise<Result<WsTicket, ApiError>>;
+  listWorkspaces(): Promise<Result<readonly WorkspaceSummary[], ApiError>>;
+  getTree(workspaceId: WorkspaceId): Promise<Result<TreeSnapshot, ApiError>>;
+  setBossFamiliarity(
+    workspaceId: WorkspaceId,
+    percent: number | null,
+  ): Promise<Result<number | null, ApiError>>;
+  setEmergencyBrake(
+    workspaceId: WorkspaceId,
+    active: boolean,
+  ): Promise<Result<{ readonly active: boolean; readonly reason: string | null }, ApiError>>;
+  createUnit(workspaceId: WorkspaceId, request: NewUnitRequest): Promise<Result<NodeId, ApiError>>;
+  wakeNode(workspaceId: WorkspaceId, nodeId: NodeId): Promise<Result<WakeOutcome, ApiError>>;
+  /** Answers whether the message is already in the unit's terminal; false means it is queued. */
+  sendBossMessage(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+    request: {
+      readonly message: string;
+      readonly clicked_path: string | null;
+      readonly attachment_ids: readonly AttachmentId[];
+    },
+  ): Promise<Result<boolean, ApiError>>;
+  uploadScreenshot(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+    request: { readonly mime_type: string; readonly data_base64: string },
+  ): Promise<Result<AttachmentId, ApiError>>;
+  confirmTerminalReady(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+  ): Promise<Result<TerminalReadiness, ApiError>>;
+  getCharter(workspaceId: WorkspaceId, nodeId: NodeId): Promise<Result<UnitCharter, ApiError>>;
+  listMessages(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+    limit: number,
+  ): Promise<Result<readonly UnitMessage[], ApiError>>;
+}
+
+/** The root unit's id is `.`, which a URL path segment cannot carry. */
+export function encodeNodeSegment(nodeId: NodeId): string {
+  return nodeId === '.' ? '~root' : encodeURIComponent(nodeId);
+}
 
 export function createHttpDaemonClient(options: {
   readonly baseUrl: string;
@@ -36,12 +113,169 @@ export function createHttpDaemonClient(options: {
   readonly fetchImpl?: typeof fetch;
 }): DaemonClient {
   const transport = createHttpTransport(options);
+  const workspacePath = (workspaceId: WorkspaceId) =>
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+  const nodePath = (workspaceId: WorkspaceId, nodeId: NodeId) =>
+    `${workspacePath(workspaceId)}/nodes/${encodeNodeSegment(nodeId)}`;
+
   return {
-    baseUrl: transport.baseUrl,
-    wsBaseUrl: transport.wsBaseUrl,
-    ...createWorkspaceEndpoints(transport),
-    ...createSessionEndpoints(transport),
-    ...createGovernanceEndpoints(transport),
-    ...createControlEndpoints(transport),
+    baseUrl: options.baseUrl,
+    wsBaseUrl: options.wsBaseUrl,
+
+    getHealth() {
+      return transport.requestJson('GET', '/api/v1/health', undefined, () => ok(null), false);
+    },
+
+    issueWsTicket() {
+      return transport.requestJson('POST', '/api/v1/auth/ws-ticket', {}, (raw) => {
+        const rec = asRecord(raw, 'ws_ticket');
+        if (!rec.ok) return rec;
+        const ticket = readString(rec.value, 'ticket', 'ws_ticket');
+        if (!ticket.ok) return ticket;
+        const parsed = WsTicket.parse(ticket.value);
+        return parsed.ok ? parsed : err({ path: 'ws_ticket.ticket', expected: 'non-empty ws ticket' });
+      });
+    },
+
+    listWorkspaces() {
+      return transport.requestJson('GET', '/api/v1/workspaces', undefined, (raw) => {
+        const rec = asRecord(raw, 'workspaces');
+        if (!rec.ok) return rec;
+        return readArray(rec.value, 'workspaces', 'workspaces', decodeWorkspaceSummary);
+      });
+    },
+
+    getTree(workspaceId) {
+      return transport.requestJson('GET', `${workspacePath(workspaceId)}/tree`, undefined, (raw) =>
+        decodeTreeSnapshot(raw, 'tree'),
+      );
+    },
+
+    setBossFamiliarity(workspaceId, percent) {
+      return transport.requestJson(
+        'PUT',
+        `${workspacePath(workspaceId)}/boss-familiarity`,
+        { percent },
+        (raw) => {
+          const rec = asRecord(raw, 'boss_familiarity');
+          if (!rec.ok) return rec;
+          return readNullableNumber(rec.value, 'boss_familiarity', 'boss_familiarity');
+        },
+      );
+    },
+
+    setEmergencyBrake(workspaceId, active) {
+      return transport.requestJson(
+        'PUT',
+        `${workspacePath(workspaceId)}/emergency-brake`,
+        { active, reason: null },
+        (raw) => {
+          const rec = asRecord(raw, 'emergency_brake');
+          if (!rec.ok) return rec;
+          const nowActive = readBoolean(rec.value, 'active', 'emergency_brake');
+          if (!nowActive.ok) return nowActive;
+          const nowReason = readNullableString(rec.value, 'reason', 'emergency_brake');
+          if (!nowReason.ok) return nowReason;
+          return ok({ active: nowActive.value, reason: nowReason.value });
+        },
+      );
+    },
+
+    createUnit(workspaceId, request) {
+      return transport.requestJson(
+        'POST',
+        `${workspacePath(workspaceId)}/nodes/create`,
+        request,
+        (raw) => {
+          const rec = asRecord(raw, 'nodes_create');
+          if (!rec.ok) return rec;
+          return readBrand(rec.value, 'node_id', 'nodes_create', parseNodeId);
+        },
+      );
+    },
+
+    wakeNode(workspaceId, nodeId) {
+      return transport.requestJson('POST', `${nodePath(workspaceId, nodeId)}/wake`, {}, (raw) => {
+        const rec = asRecord(raw, 'wake');
+        if (!rec.ok) return rec;
+        const ptyId = readBrand(rec.value, 'pty_id', 'wake', parsePtyId);
+        if (!ptyId.ok) return ptyId;
+        const runtimeState = readEnum(rec.value, 'runtime_state', RUNTIME_STATES, 'wake');
+        if (!runtimeState.ok) return runtimeState;
+        const sessionId = readNullableString(rec.value, 'session_id', 'wake');
+        if (!sessionId.ok) return sessionId;
+        return ok({
+          pty_id: ptyId.value,
+          runtime_state: runtimeState.value,
+          session_id: sessionId.value,
+        });
+      });
+    },
+
+    sendBossMessage(workspaceId, nodeId, request) {
+      return transport.requestJson(
+        'POST',
+        `${nodePath(workspaceId, nodeId)}/boss-message`,
+        request,
+        (raw) => {
+          const rec = asRecord(raw, 'boss_message');
+          if (!rec.ok) return rec;
+          return readBoolean(rec.value, 'delivered', 'boss_message');
+        },
+      );
+    },
+
+    uploadScreenshot(workspaceId, nodeId, request) {
+      return transport.requestJson(
+        'POST',
+        `${nodePath(workspaceId, nodeId)}/screenshot`,
+        request,
+        (raw) => {
+          const rec = asRecord(raw, 'screenshot');
+          if (!rec.ok) return rec;
+          return readBrand(rec.value, 'attachment_id', 'screenshot', parseAttachmentId);
+        },
+      );
+    },
+
+    confirmTerminalReady(workspaceId, nodeId) {
+      return transport.requestJson(
+        'POST',
+        `${nodePath(workspaceId, nodeId)}/confirm-terminal-ready`,
+        {},
+        (raw) => {
+          const rec = asRecord(raw, 'confirm_terminal_ready');
+          if (!rec.ok) return rec;
+          const awaiting = readBoolean(rec.value, 'awaiting_boss_key', 'confirm_terminal_ready');
+          if (!awaiting.ok) return awaiting;
+          const queued = readNumber(rec.value, 'queued_terminal_messages', 'confirm_terminal_ready');
+          if (!queued.ok) return queued;
+          return ok({ awaiting_boss_key: awaiting.value, queued_terminal_messages: queued.value });
+        },
+      );
+    },
+
+    getCharter(workspaceId, nodeId) {
+      return transport.requestJson(
+        'GET',
+        `${nodePath(workspaceId, nodeId)}/charter`,
+        undefined,
+        (raw) => decodeUnitCharter(raw, 'charter'),
+      );
+    },
+
+    listMessages(workspaceId, nodeId, limit) {
+      const query = new URLSearchParams({ node: nodeId, limit: String(limit) });
+      return transport.requestJson(
+        'GET',
+        `${workspacePath(workspaceId)}/messages?${query.toString()}`,
+        undefined,
+        (raw) => {
+          const rec = asRecord(raw, 'messages');
+          if (!rec.ok) return rec;
+          return readArray(rec.value, 'messages', 'messages', decodeUnitMessage);
+        },
+      );
+    },
   };
 }

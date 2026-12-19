@@ -6,25 +6,17 @@ type Brand<T, Name extends string> = T & { readonly [brandSymbol]: Name };
 
 export type WorkspaceId = Brand<string, 'WorkspaceId'>;
 export type NodeId = Brand<string, 'NodeId'>;
-export type ThoughtId = Brand<string, 'ThoughtId'>;
-export type WorkOrderId = Brand<string, 'WorkOrderId'>;
-export type OrderGroupId = Brand<string, 'OrderGroupId'>;
-export type WaiverId = Brand<string, 'WaiverId'>;
-export type ApprovalId = Brand<string, 'ApprovalId'>;
+export type MessageId = Brand<string, 'MessageId'>;
 export type PtyId = Brand<string, 'PtyId'>;
-export type BuildRunId = Brand<string, 'BuildRunId'>;
 export type AttachmentId = Brand<string, 'AttachmentId'>;
 export type IsoTimestamp = Brand<string, 'IsoTimestamp'>;
 
 export interface IdentifierError {
-  readonly kind: 'empty_identifier' | 'invalid_control_chars';
+  readonly kind: 'empty_identifier' | 'invalid_control_chars' | 'not_a_timestamp';
   readonly field: string;
 }
 
-function parseNonEmptyBrand<T extends string>(
-  raw: string,
-  field: string,
-): Result<T, IdentifierError> {
+function parseNonEmptyText(raw: string, field: string): Result<string, IdentifierError> {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return err({ kind: 'empty_identifier', field });
@@ -32,56 +24,47 @@ function parseNonEmptyBrand<T extends string>(
   if (/[\0\r\n]/.test(trimmed)) {
     return err({ kind: 'invalid_control_chars', field });
   }
-  return ok(trimmed as T);
+  return ok(trimmed);
+}
+
+function parseBrand<T extends string>(raw: string, field: string): Result<T, IdentifierError> {
+  const parsed = parseNonEmptyText(raw, field);
+  return parsed.ok ? ok(parsed.value as T) : parsed;
 }
 
 export const parseWorkspaceId = (raw: string, field = 'workspace_id') =>
-  parseNonEmptyBrand<WorkspaceId>(raw, field);
-export const parseNodeId = (raw: string, field = 'node_id') =>
-  parseNonEmptyBrand<NodeId>(raw, field);
-export const parseThoughtId = (raw: string, field = 'thought_id') =>
-  parseNonEmptyBrand<ThoughtId>(raw, field);
-export const parseWorkOrderId = (raw: string, field = 'work_order_id') =>
-  parseNonEmptyBrand<WorkOrderId>(raw, field);
-export const parseOrderGroupId = (raw: string, field = 'group_id') =>
-  parseNonEmptyBrand<OrderGroupId>(raw, field);
-export const parseWaiverId = (raw: string, field = 'waiver_id') =>
-  parseNonEmptyBrand<WaiverId>(raw, field);
-export const parseApprovalId = (raw: string, field = 'approval_id') =>
-  parseNonEmptyBrand<ApprovalId>(raw, field);
-export const parsePtyId = (raw: string, field = 'pty_id') =>
-  parseNonEmptyBrand<PtyId>(raw, field);
-export const parseBuildRunId = (raw: string, field = 'run_id') =>
-  parseNonEmptyBrand<BuildRunId>(raw, field);
+  parseBrand<WorkspaceId>(raw, field);
+export const parseNodeId = (raw: string, field = 'node_id') => parseBrand<NodeId>(raw, field);
+export const parseMessageId = (raw: string, field = 'id') => parseBrand<MessageId>(raw, field);
+export const parsePtyId = (raw: string, field = 'pty_id') => parseBrand<PtyId>(raw, field);
 export const parseAttachmentId = (raw: string, field = 'attachment_id') =>
-  parseNonEmptyBrand<AttachmentId>(raw, field);
-export const parseIsoTimestamp = (raw: string, field = 'timestamp') =>
-  parseNonEmptyBrand<IsoTimestamp>(raw, field);
+  parseBrand<AttachmentId>(raw, field);
 
-export class DaemonKey {
-  readonly #secret: string;
+export function parseIsoTimestamp(
+  raw: string,
+  field = 'timestamp',
+): Result<IsoTimestamp, IdentifierError> {
+  const parsed = parseNonEmptyText(raw, field);
+  if (!parsed.ok) return parsed;
+  if (Number.isNaN(Date.parse(parsed.value))) {
+    return err({ kind: 'not_a_timestamp', field });
+  }
+  return ok(parsed.value as IsoTimestamp);
+}
 
-  private constructor(secret: string) {
-    this.#secret = secret;
+class Secret {
+  readonly #value: string;
+
+  protected constructor(value: string) {
+    this.#value = value;
   }
 
-  public static parse(raw: string): Result<DaemonKey, IdentifierError> {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) {
-      return err({ kind: 'empty_identifier', field: 'daemon_key' });
-    }
-    if (/[\0\r\n]/.test(trimmed)) {
-      return err({ kind: 'invalid_control_chars', field: 'daemon_key' });
-    }
-    return ok(new DaemonKey(trimmed));
-  }
-
-  public toHeaderValue(): string {
-    return this.#secret;
+  protected reveal(): string {
+    return this.#value;
   }
 
   public toString(): string {
-    return 'DaemonKey([REDACTED])';
+    return '[REDACTED]';
   }
 
   public toJSON(): string {
@@ -89,33 +72,24 @@ export class DaemonKey {
   }
 }
 
-export class WsTicket {
-  readonly #ticket: string;
-
-  private constructor(ticket: string) {
-    this.#ticket = ticket;
+export class DaemonKey extends Secret {
+  public static parse(raw: string): Result<DaemonKey, IdentifierError> {
+    const parsed = parseNonEmptyText(raw, 'daemon_key');
+    return parsed.ok ? ok(new DaemonKey(parsed.value)) : parsed;
   }
 
+  public toHeaderValue(): string {
+    return this.reveal();
+  }
+}
+
+export class WsTicket extends Secret {
   public static parse(raw: string): Result<WsTicket, IdentifierError> {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) {
-      return err({ kind: 'empty_identifier', field: 'ticket' });
-    }
-    if (/[\0\r\n]/.test(trimmed)) {
-      return err({ kind: 'invalid_control_chars', field: 'ticket' });
-    }
-    return ok(new WsTicket(trimmed));
+    const parsed = parseNonEmptyText(raw, 'ticket');
+    return parsed.ok ? ok(new WsTicket(parsed.value)) : parsed;
   }
 
   public toQueryValue(): string {
-    return this.#ticket;
-  }
-
-  public toString(): string {
-    return 'WsTicket([REDACTED])';
-  }
-
-  public toJSON(): string {
-    return '[REDACTED]';
+    return this.reveal();
   }
 }

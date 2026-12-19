@@ -5,26 +5,22 @@ use thiserror::Error;
 pub enum StoreError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("unsupported database schema version {found} (max supported: {supported})")]
-    UnsupportedSchemaVersion { found: u32, supported: u32 },
+    #[error(
+        "unsupported database schema version {found} (this build reads {current} and migrates from {oldest})"
+    )]
+    UnsupportedSchemaVersion {
+        found: u32,
+        oldest: u32,
+        current: u32,
+    },
     #[error("corrupt stored record in table '{table}', column '{column}': {detail}")]
     CorruptRecord {
         table: &'static str,
         column: &'static str,
         detail: String,
     },
-    #[error("json serialization/deserialization failed for '{context}': {source}")]
-    Json {
-        context: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
     #[error("requested record not found in '{table}'")]
     NotFound { table: &'static str },
-    #[error("invalid state transition in '{table}': {detail}")]
-    InvalidState { table: &'static str, detail: String },
-    #[error("waiver operation violates domain invariant: {0}")]
-    WaiverInvariant(#[from] mellos_core::data::waiver::WaiverError),
 }
 
 impl StoreError {

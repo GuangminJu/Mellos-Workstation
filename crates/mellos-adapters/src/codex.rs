@@ -2,17 +2,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::AgentKind;
-use mellos_core::data::paths::RelFilePath;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, EphemeralFile, HeadlessReviewRequest, LaunchRequest, LaunchSpec,
-    SecretEnvVar, SessionStartMode,
+    AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
 };
 use crate::capabilities::AdapterCapabilities;
 
 /// Adapter for the `codex` CLI (flags checked against local `codex --help`, 0.159.2):
-/// `--dangerously-bypass-approvals-and-sandbox` never prompts; with the sandbox on,
-/// `-a never -s workspace-write` never prompts either. `resume --last` picks the most recent
+/// `--dangerously-bypass-approvals-and-sandbox` never prompts. `resume --last` picks the most recent
 /// session of the current directory (`--all` would disable that filter).
 /// `--no-daemon` keeps each hosted node isolated under its ConPTY Job Object and prevents
 /// Windows elevated (`High` integrity) launch failures against a non-elevated background server.
@@ -76,8 +73,6 @@ impl AgentAdapter for CodexAdapter {
         AdapterCapabilities {
             continue_last_in_dir: true,
             fresh_session_starts_at_prompt: false,
-            headless: true,
-            sandbox: true,
         }
     }
 
@@ -99,19 +94,7 @@ impl AgentAdapter for CodexAdapter {
         // Otherwise Codex can open on an update menu whose default runs `npm install -g`.
         args.push("-c".to_owned());
         args.push("check_for_update_on_startup=false".to_owned());
-        if request.sandbox {
-            args.extend(["-a", "never", "-s", "workspace-write"].map(str::to_owned));
-        } else {
-            args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
-        }
-        if let Some(model) = &request.model_override {
-            args.push("-m".to_owned());
-            args.push(model.as_str().to_owned());
-        }
-        for extra_dir in &request.additional_dirs {
-            args.push("--add-dir".to_owned());
-            args.push(extra_dir.display().to_string());
-        }
+        args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
 
         let spec = LaunchSpec {
             agent: AgentKind::Codex,
@@ -120,7 +103,6 @@ impl AgentAdapter for CodexAdapter {
             working_dir: request.working_dir.clone(),
             env: BTreeMap::new(),
             secret_env: Vec::new(),
-            ephemeral_files: Vec::new(),
         };
         Ok(spec.with_mellos_env(
             &request.node_id,
@@ -128,48 +110,5 @@ impl AgentAdapter for CodexAdapter {
             &request.daemon_url,
             session_token,
         ))
-    }
-
-    fn build_headless_review(
-        &self,
-        request: &HeadlessReviewRequest,
-    ) -> Result<LaunchSpec, AdapterError> {
-        let (program, mut args) = resolve_windows_codex_command(&self.program);
-        let schema_rel = RelFilePath::parse("codex-review-schema.json").map_err(|err| {
-            AdapterError::InvalidRuntimePath {
-                reason: err.to_string(),
-            }
-        })?;
-        let schema_abs = request.runtime_dir.join(schema_rel.as_str());
-
-        args.push("exec".to_owned());
-        args.push("-C".to_owned());
-        args.push(request.working_dir.display().to_string());
-        args.push("-s".to_owned());
-        args.push("read-only".to_owned());
-        args.push("--json".to_owned());
-        args.push("--ephemeral".to_owned());
-        args.push("--output-schema".to_owned());
-        args.push(schema_abs.display().to_string());
-
-        if let Some(model) = &request.model_override {
-            args.push("-m".to_owned());
-            args.push(model.as_str().to_owned());
-        }
-
-        args.push(request.prompt.as_str().to_owned());
-
-        Ok(LaunchSpec {
-            agent: AgentKind::Codex,
-            program,
-            args,
-            working_dir: request.working_dir.clone(),
-            env: BTreeMap::new(),
-            secret_env: Vec::new(),
-            ephemeral_files: vec![EphemeralFile {
-                rel_path: schema_rel,
-                content: request.json_schema.as_str().to_owned(),
-            }],
-        })
     }
 }

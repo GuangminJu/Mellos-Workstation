@@ -68,38 +68,6 @@ export function readBoolean(record: JsonRecord, key: string, path: string): Resu
   return ok(value);
 }
 
-export function readOptionalBoolean(
-  record: JsonRecord,
-  key: string,
-  path: string,
-  fallback = false,
-): Result<boolean, DecodeError> {
-  const value = record[key];
-  if (value === undefined) {
-    return ok(fallback);
-  }
-  if (typeof value !== 'boolean') {
-    return err({ path: `${path}.${key}`, expected: 'boolean | undefined' });
-  }
-  return ok(value);
-}
-
-export function readOptionalNumber(
-  record: JsonRecord,
-  key: string,
-  path: string,
-  fallback = 0,
-): Result<number, DecodeError> {
-  const value = record[key];
-  if (value === undefined) {
-    return ok(fallback);
-  }
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return err({ path: `${path}.${key}`, expected: 'finite number | undefined' });
-  }
-  return ok(value);
-}
-
 export function readEnum<T extends string>(
   record: JsonRecord,
   key: string,
@@ -114,26 +82,6 @@ export function readEnum<T extends string>(
     return err({ path: `${path}.${key}`, expected: allowed.join(' | ') });
   }
   return ok(raw.value as T);
-}
-
-export function readStringArray(
-  record: JsonRecord,
-  key: string,
-  path: string,
-): Result<readonly string[], DecodeError> {
-  const raw = record[key];
-  if (!Array.isArray(raw)) {
-    return err({ path: `${path}.${key}`, expected: 'string[]' });
-  }
-  const result: string[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (typeof item !== 'string') {
-      return err({ path: `${path}.${key}[${i}]`, expected: 'string' });
-    }
-    result.push(item);
-  }
-  return ok(result);
 }
 
 export function readArray<T>(

@@ -1,0 +1,166 @@
+# Mellos Workstation: the minimal shape
+
+This replaces the earlier architecture and wire-protocol documents. Where they disagree with
+this file, this file is right and the other text is to be deleted.
+
+## What the product is
+
+1. One agent terminal per directory unit. The BOSS (the person) talks only to the root unit.
+2. Adjacent levels pass messages without the BOSS carrying them: a unit tells its direct
+   superior or one of its direct subordinates, and Mellos types the message into that unit's
+   terminal. A superior that cannot answer a question asks its own superior. The root's
+   superior is the BOSS, whom it asks in its own terminal.
+3. The BOSS sees every unit at a glance: whether it is running, what it says it is doing, and
+   the recent messages between units.
+4. An emergency stop that tells every agent to stop.
+
+Kept because the BOSS asked for them separately: interface language, BOSS familiarity, the
+background daemon with tray icon, and right-click "open in Mellos".
+
+Rules an agent can follow are told to it in its session brief. Mellos does not check them.
+
+## What is removed
+
+Thoughts (levels, categories, pulses, soft pause, watchlist, conflict rulings, War Room), work
+orders (rounds, structured rejection, groups, completion), waivers, directory-delete
+approvals, file-ownership checks, contract / frozen / sandbox modes and allowed dependencies,
+scope gate and diff gate, the build runner and error attribution, metrics and anti-demo
+findings, voice (TTS, push-to-talk, watch), participation depth, git integration (worktrees,
+merge, branch watcher, cold-start diff), handoff and agent switch, the topology view, the
+decision timeline, the "apply pending configuration" gate, and the crates `mellos-metrics` and
+`mellos-voice`.
+
+## Files on disk
+
+`<repo>/.mellos/project.toml`
+
+```toml
+schema_version = 1
+name = "GTA7"
+
+[concurrency]
+max_active_agents = 4
+wake_policy = "lru_evict"
+```
+
+`<unit dir>/.mellos/node.toml`
+
+```toml
+schema_version = 1
+id = "simulation"
+display_name = "Simulation"
+agent = "claude"
+```
+
+`<unit dir>/.mellos/CHARTER.md` holds the unit's mission in free text.
+
+These are all the keys there are. A key or section that is not listed here is an error naming
+the key and the file; every unit has an agent. Mellos reads no other file under `.mellos`.
+
+A change to these files on disk takes effect by itself. If the changed files do not load, the
+running configuration stays and the error is shown in the tree snapshot (`topology_error`).
+
+## The session brief
+
+When a unit's agent starts it is told, in this order:
+
+- who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
+  direct subordinates;
+- its charter and the charters of the units above it;
+- the convention on files: a file belongs to the nearest unit at or above its directory; change
+  only your own files, and for anything else tell the unit that owns it through your superior
+  or subordinate;
+- how to talk: `tell_superior` for questions and results, `tell_subordinate` for plans and
+  assignments; answer what you can answer yourself, and pass up what you cannot, with your own
+  view attached; the root asks the BOSS in its terminal;
+- to call `report_status` when what it is doing changes;
+- the BOSS profile lines (language, familiarity) from `BossProfile::agent_instructions`;
+- that an emergency stop message means stop and wait for the BOSS;
+- the path of the `mellos` command.
+
+## HTTP, BOSS credential (`X-Mellos-Key`)
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/v1/health` | | unchanged |
+| `POST /api/v1/auth/ws-ticket` | | unchanged |
+| `POST /api/v1/daemon/stop` | | unchanged |
+| `POST /api/v1/open` | | unchanged |
+| `GET`, `PUT /api/v1/settings/language` | | unchanged |
+| `GET /api/v1/workspaces` | | `{ "workspaces": [WorkspaceSummary] }` |
+| `POST /api/v1/workspaces/open` | unchanged | unchanged |
+| `GET /api/v1/workspaces/{id}/tree` | | `TreeSnapshot` |
+| `PUT /api/v1/workspaces/{id}/boss-familiarity` | `{ "percent": 0..100 \| null }` | unchanged |
+| `PUT /api/v1/workspaces/{id}/emergency-brake` | unchanged | unchanged |
+| `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "mission" }` | `{ "node_id" }` |
+| `POST /api/v1/workspaces/{id}/nodes/{node}/wake` | unchanged | unchanged |
+| `POST /api/v1/workspaces/{id}/nodes/{node}/boss-message` | unchanged | unchanged |
+| `POST /api/v1/workspaces/{id}/nodes/{node}/screenshot` | unchanged | unchanged |
+| `POST /api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready` | unchanged | unchanged |
+| `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null }` |
+| `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
+
+Every other path that existed before is gone.
+
+```jsonc
+// WorkspaceSummary
+{ "id", "name", "repo_root",
+  "boss_familiarity": 0..100 | null,
+  "emergency_brake_active": bool, "emergency_brake_reason": string | null,
+  "max_active_agents": number, "active_agent_count": number, "wake_policy": string }
+
+// TreeSnapshot
+{ "workspace": WorkspaceSummary,
+  "nodes": [Node],
+  "unmanaged_dirs": [ /* unchanged */ ],
+  "topology_error": string | null }
+
+// Node
+{ "id", "parent_id": string | null, "children": [string], "rel_dir", "display_name",
+  "agent": string | null,
+  "runtime_state": "Dormant" | "Working" | "Waiting" | "Crashed",
+  "status_summary": string | null,   // the last text given to report_status
+  "status_at": string | null,        // RFC 3339
+  "active_pty_id": string | null, "awaiting_boss_key": bool,
+  "queued_terminal_messages": number, "session_id": string | null }
+
+// Message
+{ "id", "from_node", "to_node", "direction": "up" | "down", "body", "created_at" }
+```
+
+## Agent tools (`POST /api/v1/agent/tool/{name}`, agent token)
+
+| Tool | Input | What it does |
+|---|---|---|
+| `tell_superior` | `{ "body" }` | Sends to the caller's direct superior. Refused for the root with a message saying to ask the BOSS in the terminal. |
+| `tell_subordinate` | `{ "to", "body" }` | Sends to a direct subordinate of the caller. Refused for any other unit, naming the caller's subordinates. |
+| `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
+| `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
+| `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
+
+Sending a message stores it, publishes `MessageSent`, and types it into the recipient's
+terminal in the existing envelope format, saying who it is from and which tool answers it. A
+recipient that is not running is woken first, under the workspace's concurrency limit and wake
+policy, and gets the message when its terminal is ready. While the emergency stop is on,
+messages between units are held and are delivered when it is released.
+
+## Events (`/ws/events`)
+
+`TreeUpdated`, `NodeRuntimeChanged` (carrying the Node fields that changed, including
+`status_summary` and `status_at`), `MessageSent { message: Message }`,
+`EmergencyBrakeChanged`, `Pong`. Every other event kind is gone.
+
+## Store
+
+SQLite keeps workspaces (id, name, repo root, emergency stop, BOSS familiarity), each unit's
+last session (what is needed to continue it and to show its state after a restart), and
+messages. A migration removes the tables and columns of removed features from an existing
+database and keeps the workspaces and their familiarity setting.
+
+## Interface
+
+One view: the unit tree on the left, the selected unit's terminal in the middle, and on the
+right the selected unit's status, its recent messages, and its charter. The tree shows for
+each unit its agent, whether it is running, and its status summary. The top bar holds the
+workspace selector, the familiarity selector, the emergency stop, and the language selector.
+The quick popup window stays. Every text goes through `t()` with a Chinese entry.

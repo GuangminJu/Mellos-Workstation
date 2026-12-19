@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import type { ServerEvent } from '../domain/events';
+import type { IsoTimestamp, MessageId, NodeId, WorkspaceId } from '../domain/identifiers';
+import type { UnitMessage } from '../domain/message';
+import type { TreeSnapshot, UnitNode } from '../domain/tree';
+import { flattenUnitTree } from '../rules/unitTreeLayout';
+import {
+  INITIAL_WORKSTATION_STATE,
+  projectServerEvent,
+  selectUnit,
+  showMessages,
+  showTree,
+  type WorkstationState,
+} from '../state/workstationState';
+
+const WS = 'ws_1' as WorkspaceId;
+const ROOT = '.' as NodeId;
+const SOURCE = 'source' as NodeId;
+const CORE = 'source/core' as NodeId;
+
+function unit(id: NodeId, parent: NodeId | null, children: readonly NodeId[]): UnitNode {
+  return {
+    id,
+    parent_id: parent,
+    children,
+    rel_dir: id === ROOT ? '' : id,
+    display_name: id,
+    agent: 'claude',
+    runtime_state: 'Dormant',
+    status_summary: null,
+    status_at: null,
+    active_pty_id: null,
+    awaiting_boss_key: false,
+    queued_terminal_messages: 0,
+    session_id: null,
+  };
+}
+
+const TREE: TreeSnapshot = {
+  workspace: {
+    id: WS,
+    name: 'GTA7',
+    repo_root: 'C:/GTA7',
+    boss_familiarity: null,
+    emergency_brake_active: false,
+    emergency_brake_reason: null,
+    max_active_agents: 4,
+    active_agent_count: 0,
+  },
+  nodes: [unit(ROOT, null, [SOURCE]), unit(SOURCE, ROOT, [CORE]), unit(CORE, SOURCE, [])],
+  unmanaged_dirs: [{ rel_dir: 'source/tools', owner_node_id: SOURCE }],
+  topology_error: null,
+};
+
+function message(id: string, from: NodeId, to: NodeId, minute: number): UnitMessage {
+  return {
+    id: id as MessageId,
+    from_node: from,
+    to_node: to,
+    direction: 'up',
+    body: id,
+    created_at: `2026-12-19T08:${String(minute).padStart(2, '0')}:00Z` as IsoTimestamp,
+  };
+}
+
+function opened(selected: NodeId): WorkstationState {
+  return showTree({ ...INITIAL_WORKSTATION_STATE, activeWorkspaceId: WS }, TREE, selected);
+}
+
+function apply(state: WorkstationState, event: ServerEvent, workspaceId = WS): WorkstationState {
+  return projectServerEvent(state, { workspace_id: workspaceId, event });
+}
+
+describe('workstation state', () => {
+  it('applies a runtime change to its unit and leaves the fields it does not carry', () => {
+    const working = apply(opened(CORE), {
+      type: 'NodeRuntimeChanged',
+      node_id: CORE,
+      patch: { runtime_state: 'Working', status_summary: 'Reading the damage pipeline' },
+    });
+    const core = working.tree?.nodes.find((node) => node.id === CORE);
+    expect(core?.runtime_state).toBe('Working');
+    expect(core?.status_summary).toBe('Reading the damage pipeline');
+    expect(core?.agent).toBe('claude');
+    expect(working.tree?.nodes.find((node) => node.id === SOURCE)?.runtime_state).toBe('Dormant');
+  });
+
+  it('keeps the selected unit\u2019s messages newest first, once each, across fetch and live events', () => {
+    const live = apply(opened(CORE), { type: 'MessageSent', message: message('m3', CORE, SOURCE, 3) });
+    const fetched = showMessages(live, CORE, [
+      message('m3', CORE, SOURCE, 3),
+      message('m1', SOURCE, CORE, 1),
+    ]);
+    const later = apply(fetched, { type: 'MessageSent', message: message('m4', SOURCE, CORE, 4) });
+    expect(later.selectedMessages.map((entry) => entry.id)).toEqual(['m4', 'm3', 'm1']);
+
+    const elsewhere = apply(later, { type: 'MessageSent', message: message('m5', SOURCE, ROOT, 5) });
+    expect(elsewhere.selectedMessages).toBe(later.selectedMessages);
+
+    const stale = showMessages(selectUnit(later, SOURCE), CORE, [message('m0', CORE, SOURCE, 0)]);
+    expect(stale.selectedMessages).toEqual([]);
+  });
+
+  it('moves the selection to the root when a tree update removes the selected unit', () => {
+    const { workspace: _workspace, ...tree } = TREE;
+    const pruned = apply(opened(CORE), {
+      type: 'TreeUpdated',
+      tree: { ...tree, nodes: [unit(ROOT, null, [SOURCE]), unit(SOURCE, ROOT, [])] },
+    });
+    expect(pruned.selectedNodeId).toBe(ROOT);
+    expect(pruned.tree?.workspace.name).toBe('GTA7');
+
+    const kept = apply(opened(SOURCE), { type: 'TreeUpdated', tree });
+    expect(kept.selectedNodeId).toBe(SOURCE);
+  });
+
+  it('ignores an emergency stop of another workspace', () => {
+    const other = 'ws_2' as WorkspaceId;
+    const stop: ServerEvent = { type: 'EmergencyBrakeChanged', active: true, reason: null };
+    expect(apply(opened(ROOT), stop, other).tree?.workspace.emergency_brake_active).toBe(false);
+    expect(apply(opened(ROOT), stop).tree?.workspace.emergency_brake_active).toBe(true);
+  });
+});
+
+describe('unit tree rows', () => {
+  it('lists each unit, then its subordinates, then its unmanaged directories, and hides what is collapsed', () => {
+    const describeRow = (row: ReturnType<typeof flattenUnitTree>[number]) =>
+      row.kind === 'unit' ? `${row.depth}:${row.node.id}` : `${row.depth}:[${row.name}]`;
+    expect(flattenUnitTree(TREE, new Set()).map(describeRow)).toEqual([
+      '0:.',
+      '1:source',
+      '2:source/core',
+      '2:[tools]',
+    ]);
+    expect(flattenUnitTree(TREE, new Set([SOURCE])).map(describeRow)).toEqual(['0:.', '1:source']);
+  });
+});

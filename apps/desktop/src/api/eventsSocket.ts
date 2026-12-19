@@ -1,7 +1,9 @@
 import type { ServerEventEnvelope } from '../domain/events';
 import type { WorkspaceId } from '../domain/identifiers';
+import { t } from '../i18n/translate';
 import type { DaemonClient } from './daemonClient';
-import { decodeServerEventEnvelope } from './eventDecoders';
+import { decodeEventsFrame } from './eventDecoders';
+import { formatApiError } from './httpTransport';
 import { ReconnectBackoff } from './reconnectBackoff';
 
 export type EventsSocketStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
@@ -59,18 +61,12 @@ export class DaemonEventsSocket {
     if (this.disposed) return;
 
     if (!ticketResult.ok) {
-      const reason =
-        ticketResult.error.kind === 'http'
-          ? `WS ticket denied (${ticketResult.error.code})`
-          : ticketResult.error.kind === 'network'
-            ? `WS ticket unreachable (${ticketResult.error.message})`
-            : `WS ticket decode error (${ticketResult.error.detail.path})`;
-      this.scheduleReconnect(reason);
+      this.scheduleReconnect(formatApiError(ticketResult.error));
       return;
     }
 
     const query = new URLSearchParams();
-    query.set('ticket', ticketResult.value.ticket.toQueryValue());
+    query.set('ticket', ticketResult.value.toQueryValue());
     if (this.workspaceId) {
       query.set('workspace_id', this.workspaceId);
     }
@@ -101,30 +97,29 @@ export class DaemonEventsSocket {
           this.handlers.onDecodeError('ws', 'valid JSON text frame');
           return;
         }
-        const decoded = decodeServerEventEnvelope(parsedJson);
+        const decoded = decodeEventsFrame(parsedJson);
         if (!decoded.ok) {
           this.handlers.onDecodeError(decoded.error.path, decoded.error.expected);
           return;
         }
-        if ('kind' in decoded.value) {
-          return;
+        if (decoded.value.kind === 'event') {
+          this.handlers.onEnvelope(decoded.value.envelope);
         }
-        this.handlers.onEnvelope(decoded.value);
       };
 
       ws.onerror = () => {
         if (this.disposed) return;
-        this.handlers.onStatusChanged('reconnecting', 'Event stream connection interrupted');
+        this.handlers.onStatusChanged('reconnecting', t('Event stream connection interrupted'));
       };
 
       ws.onclose = () => {
         this.clearHeartbeat();
         this.socket = null;
         if (this.disposed) return;
-        this.scheduleReconnect('Event stream closed; retrying');
+        this.scheduleReconnect(t('Event stream closed; retrying'));
       };
     } catch {
-      this.scheduleReconnect('Unable to open event WebSocket');
+      this.scheduleReconnect(t('Unable to open the event stream'));
     }
   }
 

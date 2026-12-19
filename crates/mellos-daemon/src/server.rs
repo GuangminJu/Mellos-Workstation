@@ -1,18 +1,18 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_core::data::daemon_location::{DEFAULT_DAEMON_PORT, PORT_ENV};
 use mellos_pty::registry::PtyRegistry;
 use mellos_store::db::StoreConnection;
-use mellos_voice::winrt_tts::WinRtTtsWorker;
+use mellos_store::workspaces::WorkspaceId;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::branch_watcher::WorkspaceWatchSignal;
 use crate::events::EventHub;
 use crate::http_router::build_router;
 use crate::id_gen::now_timestamp_ms;
@@ -22,11 +22,13 @@ use crate::runtime_files::{
 };
 use crate::security::DaemonAuth;
 
+const CONFIG_SETTLE_TIME: Duration = Duration::from_millis(300);
+
 #[derive(Debug, Error)]
 pub enum DaemonStartError {
     #[error("runtime file initialization failed: {0}")]
     RuntimeFiles(#[from] RuntimeFileError),
-    #[error("SQLite WAL persistence open failed: {0}")]
+    #[error("the store did not open: {0}")]
     Store(#[from] mellos_store::error::StoreError),
     #[error("MELLOS_PORT '{raw}' is not a port number between 1 and 65535")]
     InvalidPort { raw: String },
@@ -44,7 +46,6 @@ pub struct DaemonOptions {
     pub port: u16,
     pub fallback_ephemeral_port: bool,
     pub write_discovery_file: bool,
-    pub enable_native_tts: bool,
     pub custom_agents: Option<CustomAgentRegistry>,
     pub mellos_bin: Option<PathBuf>,
 }
@@ -76,7 +77,6 @@ impl Default for DaemonOptions {
             port: DEFAULT_DAEMON_PORT,
             fallback_ephemeral_port: true,
             write_discovery_file: true,
-            enable_native_tts: cfg!(windows),
             custom_agents: None,
             mellos_bin: None,
         }
@@ -166,19 +166,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
     let mellos_bin = options
         .mellos_bin
         .unwrap_or_else(resolve_default_mellos_bin);
-    let tts_worker = if options.enable_native_tts {
-        match WinRtTtsWorker::spawn_default() {
-            Ok(worker) => Some(Arc::new(worker)),
-            Err(err) => {
-                eprintln!("mellosd: voice announcements are off: {err}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let (watch_tx, mut watch_rx) = mpsc::unbounded_channel::<WorkspaceWatchSignal>();
+    let (config_changed, mut config_events) = mpsc::unbounded_channel::<WorkspaceId>();
     let orchestrator = Arc::new(Orchestrator::new(OrchestratorInit {
         paths: paths.clone(),
         auth: Arc::new(DaemonAuth::new(daemon_key)),
@@ -188,8 +176,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
         custom_agents,
         daemon_port: addr.port(),
         mellos_bin,
-        watch_tx,
-        tts_worker,
+        config_changed,
         boss_language,
     }));
 
@@ -197,20 +184,15 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
 
     let orch_for_watcher = Arc::clone(&orchestrator);
     let watcher_task = tokio::spawn(async move {
-        while let Some(signal) = watch_rx.recv().await {
-            match signal {
-                WorkspaceWatchSignal::HeadChanged { workspace_id } => {
-                    orch_for_watcher.handle_branch_check(&workspace_id);
-                }
-                WorkspaceWatchSignal::ConfigChanged { workspace_id } => {
-                    if let Err(err) = orch_for_watcher.note_disk_config_change(&workspace_id) {
-                        eprintln!(
-                            "mellosd: cannot compare governance files for {}: {}",
-                            workspace_id.as_str(),
-                            err.message
-                        );
-                    }
-                }
+        while let Some(workspace_id) = config_events.recv().await {
+            // An editor saves a file in several steps and a unit has more than one file.
+            tokio::time::sleep(CONFIG_SETTLE_TIME).await;
+            while config_events.try_recv().is_ok() {}
+            if let Err(err) = orch_for_watcher.reload_workspace(&workspace_id) {
+                eprintln!(
+                    "mellosd: cannot reload workspace {workspace_id}: {}",
+                    err.message
+                );
             }
         }
     });

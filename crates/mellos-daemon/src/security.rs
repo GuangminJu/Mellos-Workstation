@@ -15,7 +15,7 @@ use crate::id_gen::{generate_secret_hex_256, now_timestamp_ms};
 pub const HEADER_MELLOS_KEY: &str = "x-mellos-key";
 pub const WS_TICKET_TTL_MS: u64 = 30_000;
 
-/// Strict loopback Origin whitelist (`wire-protocol.md §1.3`).
+/// Strict loopback Origin whitelist.
 #[must_use]
 pub fn is_allowed_origin(raw: &str) -> bool {
     let origin = raw.trim();
@@ -45,7 +45,6 @@ pub fn is_allowed_origin(raw: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentPrincipal {
     pub workspace_id: WorkspaceId,
-    pub branch: NonEmptyText,
     pub node_id: NodeId,
     /// Mellos's id for one agent process launch; unrelated to the agent's own conversation id.
     pub launch_id: NonEmptyText,
@@ -179,7 +178,7 @@ struct BoundAgentToken {
     principal: AgentPrincipal,
 }
 
-/// In-memory registry binding each spawned agent's `MELLOS_TOKEN` to `(workspace, branch, node, session)`.
+/// In-memory registry binding each spawned agent's `MELLOS_TOKEN` to its workspace, unit and launch.
 pub struct AgentTokenRegistry {
     entries: Mutex<Vec<BoundAgentToken>>,
 }
@@ -225,7 +224,6 @@ impl AgentTokenRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.retain(|entry| {
             !(entry.principal.workspace_id == principal.workspace_id
-                && entry.principal.branch == principal.branch
                 && entry.principal.node_id == principal.node_id)
         });
         guard.push(BoundAgentToken { token, principal });
@@ -248,27 +246,13 @@ impl AgentTokenRegistry {
         matched
     }
 
-    /// Revokes any active token bound to `(workspace_id, branch, node_id)`.
-    pub fn revoke_node(&self, workspace_id: &WorkspaceId, branch: &NonEmptyText, node_id: &NodeId) {
+    pub fn revoke_node(&self, workspace_id: &WorkspaceId, node_id: &NodeId) {
         let mut guard = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.retain(|entry| {
-            !(entry.principal.workspace_id == *workspace_id
-                && entry.principal.branch == *branch
-                && entry.principal.node_id == *node_id)
-        });
-    }
-
-    /// Revokes all active tokens for a workspace's previous branch on branch switch.
-    pub fn revoke_branch(&self, workspace_id: &WorkspaceId, branch: &NonEmptyText) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|entry| {
-            !(entry.principal.workspace_id == *workspace_id && entry.principal.branch == *branch)
+            !(entry.principal.workspace_id == *workspace_id && entry.principal.node_id == *node_id)
         });
     }
 }
@@ -488,7 +472,6 @@ mod tests {
 
         let principal = AgentPrincipal {
             workspace_id: WorkspaceId::parse("ws_test_1234").expect("ws"),
-            branch: NonEmptyText::parse("main").expect("branch"),
             node_id: NodeId::parse("source/game-core").expect("node"),
             launch_id: NonEmptyText::parse("sess_1").expect("sess"),
         };

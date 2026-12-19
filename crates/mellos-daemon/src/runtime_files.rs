@@ -87,7 +87,6 @@ pub struct RuntimePaths {
     pub daemon_json_path: PathBuf,
     pub db_path: PathBuf,
     pub tmp_dir: PathBuf,
-    pub worktrees_dir: PathBuf,
     pub boss_language_path: PathBuf,
 }
 
@@ -110,7 +109,6 @@ impl RuntimePaths {
             daemon_json_path: data_dir.join("daemon.json"),
             db_path: data_dir.join("mellos.db"),
             tmp_dir: data_dir.join("tmp"),
-            worktrees_dir: data_dir.join("worktrees"),
             boss_language_path: data_dir.join("language"),
             data_dir,
         }
@@ -141,7 +139,7 @@ impl RuntimePaths {
     }
 
     pub fn ensure_dirs(&self) -> Result<(), RuntimeFileError> {
-        for dir in [&self.data_dir, &self.tmp_dir, &self.worktrees_dir] {
+        for dir in [&self.data_dir, &self.tmp_dir] {
             fs::create_dir_all(dir).map_err(|source| RuntimeFileError::Io {
                 path: dir.display().to_string(),
                 source,

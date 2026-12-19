@@ -1,8 +1,13 @@
 import type { DaemonClient } from '../api/daemonClient';
-import { decodePtyServerControlFrame } from '../api/eventDecoders';
-import type { PtyClientControlFrame, PtyServerControlFrame } from '../domain/events';
-import type { PtyId } from '../domain/identifiers';
+import { formatApiError } from '../api/httpTransport';
 import { ReconnectBackoff } from '../api/reconnectBackoff';
+import type { PtyId } from '../domain/identifiers';
+import { t } from '../i18n/translate';
+import {
+  decodePtyServerControlFrame,
+  type PtyClientControlFrame,
+  type PtyServerControlFrame,
+} from './ptyControlFrames';
 
 export type PtyStreamStatus = 'connecting' | 'replaying' | 'live' | 'exited' | 'offline';
 
@@ -42,18 +47,12 @@ export class DirectPtySocket {
     if (this.disposed) return;
 
     if (!ticketResult.ok) {
-      const reason =
-        ticketResult.error.kind === 'http'
-          ? `PTY auth ticket rejected (${ticketResult.error.code})`
-          : ticketResult.error.kind === 'network'
-            ? `PTY auth ticket unreachable (${ticketResult.error.message})`
-            : `PTY auth ticket decode error (${ticketResult.error.detail.path})`;
-      this.scheduleReconnect(reason);
+      this.scheduleReconnect(formatApiError(ticketResult.error));
       return;
     }
 
     const query = new URLSearchParams();
-    query.set('ticket', ticketResult.value.ticket.toQueryValue());
+    query.set('ticket', ticketResult.value.toQueryValue());
     const url = `${this.client.wsBaseUrl}/ws/pty/${encodeURIComponent(this.ptyId)}?${query.toString()}`;
 
     let ws: WebSocket;
@@ -61,7 +60,9 @@ export class DirectPtySocket {
       ws = new WebSocket(url);
     } catch (error) {
       this.scheduleReconnect(
-        `Unable to open direct PTY stream (${error instanceof Error ? error.message : String(error)})`,
+        t('Unable to open the terminal stream ({error})', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
       );
       return;
     }
@@ -81,20 +82,23 @@ export class DirectPtySocket {
         return;
       }
       if (typeof event.data !== 'string') {
-        this.handlers.onProtocolError('PTY stream sent a non-text, non-binary frame');
+        this.handlers.onProtocolError(t('The terminal stream sent a frame that is neither text nor binary'));
         return;
       }
       let parsed: unknown;
       try {
         parsed = JSON.parse(event.data);
       } catch {
-        this.handlers.onProtocolError('PTY control frame is not valid JSON');
+        this.handlers.onProtocolError(t('A terminal control frame is not valid JSON'));
         return;
       }
       const frame = decodePtyServerControlFrame(parsed);
       if (!frame.ok) {
         this.handlers.onProtocolError(
-          `Malformed PTY control frame at ${frame.error.path} (expected ${frame.error.expected})`,
+          t('Malformed terminal control frame at {path} (expected {expected})', {
+            path: frame.error.path,
+            expected: frame.error.expected,
+          }),
         );
         return;
       }
@@ -124,7 +128,7 @@ export class DirectPtySocket {
         this.socket = null;
       }
       if (this.disposed || this.exited) return;
-      this.scheduleReconnect(`Direct PTY stream closed (code ${event.code})`);
+      this.scheduleReconnect(t('Terminal stream closed (code {code})', { code: event.code }));
     };
   }
 

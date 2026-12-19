@@ -1,33 +1,6 @@
 schema_version = 1
 name = "Mellos Workstation"
 
-[git]
-default_mode = "single_worktree"
-auto_push = false
-
-[governance]
-max_order_rounds = 3
-soft_pause_on_red = true
-max_recommended_depth = 3
-default_participation = "lead"
-
 [concurrency]
 max_active_agents = 4
 wake_policy = "lru_evict"
-idle_sleep_minutes = 30
-
-[build]
-build_cmd = "cargo check --workspace"
-test_cmd = "cargo test --workspace"
-singleflight = true
-
-[voice]
-enabled = true
-announce_policy = "red_and_watched"
-tts_provider = "winrt"
-asr_provider = "none"
-ptt_hotkey = "Alt+Space"
-
-[metrics]
-languages = ["rust", "ts"]
-anti_demo_reviewer_agent = "codex"

@@ -1,4 +1,4 @@
-use mellos_core::data::paths::{DirSegment, PathError, RelDirPath, RelFilePath, RelGlob, RepoRoot};
+use mellos_core::data::paths::{PathError, RelDirPath, RepoRoot};
 use mellos_core::data::secret::{DaemonKey, SecretError, SessionToken};
 use mellos_core::data::timestamp::{TimestampError, TimestampMs};
 
@@ -46,114 +46,39 @@ fn relative_paths_normalize_windows_separators_and_reject_escapes() {
     assert!(root.is_root());
     assert_eq!(root.parent(), None);
 
-    let file = RelFilePath::parse(r"Source\GameCore\Combat\Damage.cpp").expect("valid file");
-    assert_eq!(file.as_str(), "Source/GameCore/Combat/Damage.cpp");
-    assert_eq!(file.file_name(), "Damage.cpp");
-    assert_eq!(file.extension(), Some("cpp"));
-    assert_eq!(file.parent_dir(), dir);
-    assert!(dir.contains_file(&file));
+    assert!(RelDirPath::parse("Source").unwrap().is_ancestor_of(&dir));
+    assert!(!dir.is_ancestor_of(&dir));
 
     assert_eq!(
-        RelFilePath::parse("../outside.rs"),
+        RelDirPath::parse("Source/../../etc"),
         Err(PathError::ParentTraversal)
     );
     assert_eq!(
-        RelFilePath::parse("Source/../../etc/passwd"),
-        Err(PathError::ParentTraversal)
-    );
-    assert_eq!(
-        RelFilePath::parse(".git/HEAD"),
-        Err(PathError::ReservedControlDir {
-            segment: ".git".to_owned()
-        })
-    );
-    assert_eq!(
-        RelFilePath::parse("Source/.GIT/config"),
-        Err(PathError::ReservedControlDir {
-            segment: ".GIT".to_owned()
-        })
-    );
-    assert_eq!(
-        RelFilePath::parse("Source/.mellos/node.toml"),
-        Err(PathError::ReservedControlDir {
-            segment: ".mellos".to_owned()
-        })
-    );
-    assert_eq!(
-        RelFilePath::parse("Source/.MELLOS/node.toml"),
+        RelDirPath::parse("Source/.MELLOS"),
         Err(PathError::ReservedControlDir {
             segment: ".MELLOS".to_owned()
         })
     );
     assert_eq!(
-        RelFilePath::parse(".git./HEAD"),
+        RelDirPath::parse(".git./hooks"),
         Err(PathError::TrailingDotOrSpace {
             segment: ".git.".to_owned()
         })
     );
     assert_eq!(
-        RelFilePath::parse("Source/nul.txt"),
+        RelDirPath::parse("Source/nul.txt"),
         Err(PathError::DeviceName {
             segment: "nul.txt".to_owned()
         })
     );
     assert_eq!(
-        RelFilePath::parse("/etc/passwd"),
+        RelDirPath::parse(r"C:\Windows\System32"),
         Err(PathError::AbsoluteNotAllowed)
     );
     assert_eq!(
-        RelFilePath::parse(r"C:\Windows\System32\cmd.exe"),
-        Err(PathError::AbsoluteNotAllowed)
-    );
-    assert_eq!(
-        RelFilePath::parse("Source/GameCore/"),
-        Err(PathError::TrailingSlashOnFile)
-    );
-    assert_eq!(
-        RelFilePath::parse("."),
-        Err(PathError::RootNotAllowedForFile)
-    );
-    assert_eq!(
-        RelFilePath::parse("Source/stream:ads.txt"),
+        RelDirPath::parse("Source/stream:ads"),
         Err(PathError::ForbiddenChar { ch: ':' })
     );
-}
-
-#[test]
-fn dir_segment_rejects_separators_and_reserved_names() {
-    assert_eq!(DirSegment::parse("a/b"), Err(PathError::SeparatorInSegment));
-    assert_eq!(
-        DirSegment::parse(".mellos"),
-        Err(PathError::ReservedControlDir {
-            segment: ".mellos".to_owned()
-        })
-    );
-    assert_eq!(DirSegment::parse(".."), Err(PathError::ParentTraversal));
-    let seg = DirSegment::parse("Audio").expect("valid dir segment");
-    assert_eq!(
-        RelDirPath::parse("Source")
-            .unwrap()
-            .join_segment(&seg)
-            .as_str(),
-        "Source/Audio"
-    );
-}
-
-#[test]
-fn rel_glob_matches_wildcards_and_detects_child_subtree_invasion() {
-    let header_glob = RelGlob::parse("Public/**/*.h").expect("valid glob");
-    assert!(header_glob.matches_file(&RelFilePath::parse("Public/Core.h").unwrap()));
-    assert!(header_glob.matches_file(&RelFilePath::parse("Public/Combat/Damage.h").unwrap()));
-    assert!(!header_glob.matches_file(&RelFilePath::parse("Private/Damage.h").unwrap()));
-
-    let char_class = RelGlob::parse("src/v[1-3]_?.rs").expect("char class glob");
-    assert!(char_class.matches_file(&RelFilePath::parse("src/v2_a.rs").unwrap()));
-    assert!(!char_class.matches_file(&RelFilePath::parse("src/v4_a.rs").unwrap()));
-
-    assert!(matches!(
-        RelGlob::parse("src/[unclosed.rs"),
-        Err(PathError::InvalidGlobSyntax { .. })
-    ));
 }
 
 #[test]

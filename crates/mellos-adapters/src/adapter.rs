@@ -3,7 +3,6 @@ use std::fmt;
 use std::path::PathBuf;
 
 use mellos_core::data::node::{AgentKind, NodeId};
-use mellos_core::data::paths::RelFilePath;
 use mellos_core::data::text::NonEmptyText;
 use serde::Serialize;
 use thiserror::Error;
@@ -17,22 +16,12 @@ use crate::generic::{CustomAgentRegistry, GenericAdapter};
 /// Structured failure returned by adapter planning, launch preparation, or boundary parsing.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AdapterError {
-    #[error("adapter '{agent}' does not support headless read-only review execution")]
-    HeadlessUnsupported { agent: AgentKind },
     #[error("custom agent '{agent}' is not registered in agents.toml")]
     UnknownCustomAgent { agent: AgentKind },
     #[error("invalid daemon url '{url}': must start with http://127.0.0.1:")]
     InvalidDaemonUrl { url: String },
-    #[error("invalid runtime path: {reason}")]
-    InvalidRuntimePath { reason: String },
     #[error("session token cannot be empty or contain whitespace/control characters")]
     InvalidSessionToken,
-    #[error("io failure while preparing runtime files at '{path}': {detail}")]
-    Io { path: String, detail: String },
-    #[error(
-        "agent '{agent}' has no sandbox mode; turn the node's sandbox off or pick another agent"
-    )]
-    SandboxUnsupported { agent: AgentKind },
     #[error("agent '{agent}' cannot continue its last session; start it fresh")]
     ContinueUnsupported { agent: AgentKind },
 }
@@ -119,13 +108,6 @@ impl Drop for SecretEnvVar {
     }
 }
 
-/// Ephemeral file to be written under `%LOCALAPPDATA%\mellos\runtime\<session_id>\` before spawning.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EphemeralFile {
-    pub rel_path: RelFilePath,
-    pub content: String,
-}
-
 /// How an interactive agent session starts. Every node runs in its own directory, and each
 /// supported CLI resumes "the most recent conversation in this directory", so Mellos never
 /// needs the agent's own session id.
@@ -135,8 +117,8 @@ pub enum SessionStartMode {
     ContinueLastInDir,
 }
 
-/// Request passed to an `AgentAdapter` to construct an interactive ConPTY launch.
-/// Mellos talks to the agent only through its terminal; the launch adds no hooks or config.
+/// Mellos talks to the agent only through its terminal; the launch adds no hooks or config,
+/// and every agent runs without permission prompts so Mellos can type into an idle terminal.
 #[derive(Debug)]
 pub struct LaunchRequest {
     pub node_id: NodeId,
@@ -144,24 +126,8 @@ pub struct LaunchRequest {
     pub working_dir: PathBuf,
     pub daemon_url: LoopbackDaemonUrl,
     pub start_mode: SessionStartMode,
-    pub additional_dirs: Vec<PathBuf>,
-    pub model_override: Option<NonEmptyText>,
-    /// Run inside the agent's own OS sandbox. Off by default: agents run without permission
-    /// prompts, so Mellos can type into an idle terminal without answering a prompt.
-    pub sandbox: bool,
 }
 
-/// Request passed to an `AgentAdapter` for headless, strictly read-only review execution (e.g. Track-B Anti-Demo).
-#[derive(Debug, Clone)]
-pub struct HeadlessReviewRequest {
-    pub working_dir: PathBuf,
-    pub runtime_dir: PathBuf,
-    pub prompt: NonEmptyText,
-    pub json_schema: NonEmptyText,
-    pub model_override: Option<NonEmptyText>,
-}
-
-/// Fully resolved command, arguments, environment, and ephemeral runtime files ready for ConPTY or process spawn.
 #[derive(Debug)]
 pub struct LaunchSpec {
     pub agent: AgentKind,
@@ -170,12 +136,10 @@ pub struct LaunchSpec {
     pub working_dir: PathBuf,
     pub env: BTreeMap<String, String>,
     pub secret_env: Vec<SecretEnvVar>,
-    /// Files written under the runtime directory before spawning; only headless reviews use them.
-    pub ephemeral_files: Vec<EphemeralFile>,
 }
 
 impl LaunchSpec {
-    /// Attaches the environment `mellos tool` reads when the agent reports back:
+    /// Attaches the environment the `mellos` command reads when the agent calls a tool:
     /// `MELLOS_MODULE_ID`, `MELLOS_LAUNCH_ID`, `MELLOS_DAEMON_URL` and the redacted `MELLOS_TOKEN`.
     #[must_use]
     pub fn with_mellos_env(
@@ -206,10 +170,6 @@ pub trait AgentAdapter: fmt::Debug + Send + Sync {
         &self,
         request: &LaunchRequest,
         session_token: SecretEnvVar,
-    ) -> Result<LaunchSpec, AdapterError>;
-    fn build_headless_review(
-        &self,
-        request: &HeadlessReviewRequest,
     ) -> Result<LaunchSpec, AdapterError>;
 }
 

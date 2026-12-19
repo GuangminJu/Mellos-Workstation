@@ -135,42 +135,29 @@ pub struct WsTicketResponse {
     pub expires_at: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenUiMode {
-    FocusMain,
-    Popup,
-    TerminalAttach,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OpenPathRequest {
     pub abs_path: String,
-    pub ui_mode: OpenUiMode,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenOutcomeKind {
-    AttachedLive,
-    ResumedDormant,
-    StartedFresh,
-    UnmanagedDirectory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct OpenPathResponse {
-    pub outcome: OpenOutcomeKind,
-    pub workspace_id: Option<String>,
-    pub branch: Option<String>,
-    pub node_id: Option<String>,
+pub struct OpenedUnit {
+    pub workspace_id: String,
+    pub node_id: String,
     pub clicked_rel_path: Option<String>,
-    pub agent: Option<String>,
-    pub pty_id: Option<String>,
+    pub agent: String,
+    pub pty_id: String,
     pub session_id: Option<String>,
-    pub popup_url: Option<String>,
+    pub popup_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum OpenPathResponse {
+    UnmanagedDirectory,
+    AttachedLive(OpenedUnit),
+    ResumedDormant(OpenedUnit),
+    StartedFresh(OpenedUnit),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

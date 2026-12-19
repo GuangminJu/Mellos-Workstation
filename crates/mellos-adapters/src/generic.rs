@@ -6,8 +6,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, HeadlessReviewRequest, LaunchRequest, LaunchSpec, SecretEnvVar,
-    SessionStartMode,
+    AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
 };
 use crate::capabilities::AdapterCapabilities;
 
@@ -34,9 +33,6 @@ pub struct CustomAgentSpec {
     pub start_args: Vec<String>,
     /// Arguments that continue the most recent session of the working directory.
     pub continue_args: Option<Vec<String>>,
-    /// Arguments appended when the node asks for the agent's sandbox.
-    pub sandbox_args: Option<Vec<String>>,
-    pub headless_args: Option<Vec<String>>,
     pub extra_env: BTreeMap<String, String>,
 }
 
@@ -122,8 +118,6 @@ impl CustomAgentRegistry {
                 program: PathBuf::from(program_trimmed),
                 start_args: raw_entry.start_args,
                 continue_args: raw_entry.continue_args,
-                sandbox_args: raw_entry.sandbox_args,
-                headless_args: raw_entry.headless_args,
                 extra_env,
             });
         }
@@ -147,14 +141,11 @@ struct RawCustomAgentEntry {
     #[serde(default)]
     start_args: Vec<String>,
     continue_args: Option<Vec<String>>,
-    sandbox_args: Option<Vec<String>>,
-    headless_args: Option<Vec<String>>,
     #[serde(default)]
     env: BTreeMap<String, String>,
 }
 
-/// Configurable adapter for any custom CLI registered in `agents.toml`.
-/// Participates in full governance via isomorphic `mellos tool <name>` CLI subcommands.
+/// Adapter for any custom CLI registered in `agents.toml`.
 #[derive(Debug, Clone)]
 pub struct GenericAdapter {
     spec: CustomAgentSpec,
@@ -167,23 +158,11 @@ impl GenericAdapter {
     }
 }
 
-fn expand_template(
-    args: &[String],
-    working_dir: &std::path::Path,
-    prompt: Option<&str>,
-) -> Vec<String> {
+fn expand_template(args: &[String], working_dir: &std::path::Path) -> Vec<String> {
     let dir_str = working_dir.display().to_string();
-    let mut out = Vec::with_capacity(args.len());
-    for raw in args {
-        if raw == "{prompt}" && prompt.is_none() {
-            continue;
-        }
-        out.push(
-            raw.replace("{dir}", &dir_str)
-                .replace("{prompt}", prompt.unwrap_or("")),
-        );
-    }
-    out
+    args.iter()
+        .map(|raw| raw.replace("{dir}", &dir_str))
+        .collect()
 }
 
 impl AgentAdapter for GenericAdapter {
@@ -195,8 +174,6 @@ impl AgentAdapter for GenericAdapter {
         AdapterCapabilities {
             continue_last_in_dir: self.spec.continue_args.is_some(),
             fresh_session_starts_at_prompt: false,
-            headless: self.spec.headless_args.is_some(),
-            sandbox: self.spec.sandbox_args.is_some(),
         }
     }
 
@@ -213,15 +190,7 @@ impl AgentAdapter for GenericAdapter {
                 .as_ref()
                 .ok_or_else(|| AdapterError::ContinueUnsupported { agent: self.kind() })?,
         };
-        let mut args = expand_template(template, &request.working_dir, None);
-        if request.sandbox {
-            let sandbox = self
-                .spec
-                .sandbox_args
-                .as_ref()
-                .ok_or_else(|| AdapterError::SandboxUnsupported { agent: self.kind() })?;
-            args.extend(expand_template(sandbox, &request.working_dir, None));
-        }
+        let args = expand_template(template, &request.working_dir);
 
         let spec = LaunchSpec {
             agent: self.kind(),
@@ -230,7 +199,6 @@ impl AgentAdapter for GenericAdapter {
             working_dir: request.working_dir.clone(),
             env: self.spec.extra_env.clone(),
             secret_env: Vec::new(),
-            ephemeral_files: Vec::new(),
         };
         Ok(spec.with_mellos_env(
             &request.node_id,
@@ -238,26 +206,5 @@ impl AgentAdapter for GenericAdapter {
             &request.daemon_url,
             session_token,
         ))
-    }
-
-    fn build_headless_review(
-        &self,
-        request: &HeadlessReviewRequest,
-    ) -> Result<LaunchSpec, AdapterError> {
-        let Some(tpl) = &self.spec.headless_args else {
-            return Err(AdapterError::HeadlessUnsupported { agent: self.kind() });
-        };
-
-        let args = expand_template(tpl, &request.working_dir, Some(request.prompt.as_str()));
-
-        Ok(LaunchSpec {
-            agent: self.kind(),
-            program: self.spec.program.clone(),
-            args,
-            working_dir: request.working_dir.clone(),
-            env: self.spec.extra_env.clone(),
-            secret_env: Vec::new(),
-            ephemeral_files: Vec::new(),
-        })
     }
 }

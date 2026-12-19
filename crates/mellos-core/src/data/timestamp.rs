@@ -38,11 +38,6 @@ impl TimestampMs {
     }
 
     #[must_use]
-    pub const fn is_after(self, earlier: Self) -> bool {
-        self.0 > earlier.0
-    }
-
-    #[must_use]
     pub const fn checked_add_ms(self, delta_ms: u64) -> Option<Self> {
         match self.0.checked_add(delta_ms) {
             Some(total) => Some(Self(total)),

@@ -4,31 +4,17 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// Canonical wire-protocol v1.0 error codes (`docs/plans/wire-protocol.md §1.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiErrorCode {
     Unauthorized,
     ForbiddenOrigin,
     WorkspaceNotFound,
     NodeNotFound,
-    ThoughtNotFound,
-    OrderNotFound,
-    ApprovalNotFound,
-    WaiverNotFound,
     PtyNotFound,
     InvalidRequest,
     TopologyValidationFailed,
-    InvalidNodeMode,
-    SoftPaused,
-    EmergencyBrakeActive,
     ConcurrencyCapReached,
-    SandboxIsolationViolation,
-    ScopeGateFailed,
-    RejectionIncomplete,
-    ApprovalRequired,
     AgentUnavailable,
-    BranchMismatch,
-    BuildInProgress,
     InternalError,
 }
 
@@ -40,24 +26,11 @@ impl ApiErrorCode {
             Self::ForbiddenOrigin => "FORBIDDEN_ORIGIN",
             Self::WorkspaceNotFound => "WORKSPACE_NOT_FOUND",
             Self::NodeNotFound => "NODE_NOT_FOUND",
-            Self::ThoughtNotFound => "THOUGHT_NOT_FOUND",
-            Self::OrderNotFound => "ORDER_NOT_FOUND",
-            Self::ApprovalNotFound => "APPROVAL_NOT_FOUND",
-            Self::WaiverNotFound => "WAIVER_NOT_FOUND",
             Self::PtyNotFound => "PTY_NOT_FOUND",
             Self::InvalidRequest => "INVALID_REQUEST",
             Self::TopologyValidationFailed => "TOPOLOGY_VALIDATION_FAILED",
-            Self::InvalidNodeMode => "INVALID_NODE_MODE",
-            Self::SoftPaused => "SOFT_PAUSED",
-            Self::EmergencyBrakeActive => "EMERGENCY_BRAKE_ACTIVE",
             Self::ConcurrencyCapReached => "CONCURRENCY_CAP_REACHED",
-            Self::SandboxIsolationViolation => "SANDBOX_ISOLATION_VIOLATION",
-            Self::ScopeGateFailed => "SCOPE_GATE_FAILED",
-            Self::RejectionIncomplete => "REJECTION_INCOMPLETE",
-            Self::ApprovalRequired => "APPROVAL_REQUIRED",
             Self::AgentUnavailable => "AGENT_UNAVAILABLE",
-            Self::BranchMismatch => "BRANCH_MISMATCH",
-            Self::BuildInProgress => "BUILD_IN_PROGRESS",
             Self::InternalError => "INTERNAL_ERROR",
         }
     }

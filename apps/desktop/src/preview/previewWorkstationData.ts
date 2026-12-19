@@ -1,801 +1,246 @@
 import type {
-  DirectoryDeleteApproval,
-  Thought,
-  TimelineEntry,
-  Waiver,
-  WorkOrder,
-  WorkOrderGroupSummary,
-} from '../domain/governance';
-import type {
-  ApprovalId,
-  BuildRunId,
   IsoTimestamp,
+  MessageId,
   NodeId,
-  OrderGroupId,
   PtyId,
-  ThoughtId,
-  WaiverId,
-  WorkOrderId,
   WorkspaceId,
 } from '../domain/identifiers';
-import type { BuildRunResult, MetricsBundle } from '../domain/telemetry';
-import type {
-  NodeCharterBundle,
-  NodeDiffGateSnapshot,
-  TreeNode,
-  TreeSnapshot,
-} from '../domain/topology';
-import type { WorkspaceSummary } from '../domain/workspace';
-import type { WorkstationState } from '../state/workstationState';
+import type { UnitMessage } from '../domain/message';
+import type { TreeSnapshot, UnitNode } from '../domain/tree';
 
 const WS_ID = 'ws_agame_48a1' as WorkspaceId;
-const N_ROOT = 'root' as NodeId;
-const N_DOCS = 'docs' as NodeId;
-const N_THIRD_PARTY = 'third-party' as NodeId;
+const N_ROOT = '.' as NodeId;
 const N_SOURCE = 'source' as NodeId;
 const N_SHARED = 'source/shared' as NodeId;
 const N_GAMECORE = 'source/game-core' as NodeId;
 const N_RENDERING = 'source/rendering' as NodeId;
-const N_EXPERIMENTS = 'source/experiments' as NodeId;
+const N_DOCS = 'docs' as NodeId;
 
-export interface PreviewHarnessBundle {
-  readonly state: WorkstationState;
+export interface PreviewWorkstationData {
+  readonly tree: TreeSnapshot;
+  readonly initialNodeId: NodeId;
+  readonly messages: readonly UnitMessage[];
+  readonly charters: ReadonlyMap<NodeId, string>;
   readonly transcripts: ReadonlyMap<NodeId, readonly string[]>;
 }
 
-export function createPreviewWorkstationBundle(): PreviewHarnessBundle {
-  const workspace: WorkspaceSummary = {
-    id: WS_ID,
-    name: 'AGame',
-    repo_root: 'C:/Projects/AGame',
-    branch: 'feat/attribute-modifier-v2',
-    participation_mode: 'lead',
-    boss_familiarity: null,
-    emergency_brake_active: false,
-    emergency_brake_reason: null,
-    max_active_agents: 4,
-    active_agent_count: 3,
-    wake_policy: 'lru_evict',
-    pending_boss_decisions: 4,
-    voice_config: {
-      enabled: true,
-      announce_policy: 'red_and_watched',
-      tts_provider: 'winrt',
-      tts_http: null,
-      asr_provider: 'none',
-      asr_http: null,
-      ptt_hotkey: 'Alt+Space',
-    },
-  };
+function minutesAgo(now: number, minutes: number): IsoTimestamp {
+  return new Date(now - minutes * 60_000).toISOString() as IsoTimestamp;
+}
 
-  const nodes: readonly TreeNode[] = [
+function dormantUnit(
+  unit: Pick<UnitNode, 'id' | 'parent_id' | 'children' | 'rel_dir' | 'display_name' | 'agent'>,
+): UnitNode {
+  return {
+    ...unit,
+    runtime_state: 'Dormant',
+    status_summary: null,
+    status_at: null,
+    active_pty_id: null,
+    awaiting_boss_key: false,
+    queued_terminal_messages: 0,
+    session_id: null,
+  };
+}
+
+export function createPreviewWorkstationData(now: number): PreviewWorkstationData {
+  const nodes: readonly UnitNode[] = [
     {
-      id: N_ROOT,
-      parent_id: null,
-      rel_dir: '',
-      display_name: 'AGame',
-      mode_config: { mode: 'unit', allowed_deps: [], public_api_globs: [] },
-      agent: 'claude',
-      fallback_agents: ['codex'],
-      git_mode: 'single_worktree',
-      effective_git_mode: 'single_worktree',
-      boundary_level: 'strict',
-      watch_voice: false,
-      runtime_state: 'Working',
-      gate_state: { kind: 'open' },
-      own_pulse: 'green',
-      effective_pulse: 'red',
-      bubbled_red_count: 1,
-      bubbled_yellow_count: 1,
-      unread_thoughts: 0,
+      ...dormantUnit({
+        id: N_ROOT,
+        parent_id: null,
+        children: [N_SOURCE, N_DOCS],
+        rel_dir: '',
+        display_name: 'AGame',
+        agent: 'claude',
+      }),
+      runtime_state: 'Waiting',
+      status_summary: 'Waiting for the BOSS to choose between a slot table and a third special case',
+      status_at: minutesAgo(now, 4),
       active_pty_id: 'pty_root_01' as PtyId,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: 'sess_root',
-      last_seen_commit: '9c4e21a',
-      has_handoff: false,
-      children: [N_SOURCE, N_DOCS, N_THIRD_PARTY],
+      session_id: 'sess_root_01',
     },
     {
-      id: N_SOURCE,
-      parent_id: N_ROOT,
-      rel_dir: 'Source',
-      display_name: 'Source',
-      mode_config: { mode: 'unit', allowed_deps: [], public_api_globs: [] },
-      agent: 'codex',
-      fallback_agents: ['claude'],
-      git_mode: 'inherit',
-      effective_git_mode: 'single_worktree',
-      boundary_level: 'guarded',
-      watch_voice: true,
+      ...dormantUnit({
+        id: N_SOURCE,
+        parent_id: N_ROOT,
+        children: [N_SHARED, N_GAMECORE, N_RENDERING],
+        rel_dir: 'Source',
+        display_name: 'Source',
+        agent: 'codex',
+      }),
       runtime_state: 'Working',
-      gate_state: { kind: 'open' },
-      own_pulse: 'green',
-      effective_pulse: 'red',
-      bubbled_red_count: 1,
-      bubbled_yellow_count: 1,
-      unread_thoughts: 1,
+      status_summary: 'Splitting the dual-wield work between Shared and GameCore',
+      status_at: minutesAgo(now, 9),
       active_pty_id: 'pty_source_02' as PtyId,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: 'sess_source',
-      last_seen_commit: '9c4e21a',
-      has_handoff: true,
-      children: [N_SHARED, N_GAMECORE, N_RENDERING, N_EXPERIMENTS],
+      session_id: 'sess_source_02',
     },
     {
-      id: N_SHARED,
-      parent_id: N_SOURCE,
-      rel_dir: 'Source/Shared',
-      display_name: 'Shared',
-      mode_config: {
-        mode: 'contract',
-        allowed_readers: [N_GAMECORE, N_RENDERING],
-        approver: 'boss',
-        public_api_globs: ['Public/**/*.h'],
-      },
-      agent: 'claude',
-      fallback_agents: ['agy'],
-      git_mode: 'inherit',
-      effective_git_mode: 'single_worktree',
-      boundary_level: 'strict',
-      watch_voice: true,
-      runtime_state: 'NeedsApproval',
-      gate_state: { kind: 'open' },
-      own_pulse: 'yellow',
-      effective_pulse: 'yellow',
-      bubbled_red_count: 0,
-      bubbled_yellow_count: 1,
-      unread_thoughts: 1,
-      active_pty_id: 'pty_shared_03' as PtyId,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: 'sess_shared',
-      last_seen_commit: '9c4e21a',
-      has_handoff: false,
-      children: [],
-    },
-    {
-      id: N_GAMECORE,
-      parent_id: N_SOURCE,
-      rel_dir: 'Source/GameCore',
-      display_name: 'GameCore',
-      mode_config: {
-        mode: 'unit',
-        allowed_deps: [N_SHARED],
-        public_api_globs: ['Public/**/*.h'],
-      },
-      agent: 'agy',
-      fallback_agents: ['codex', 'claude'],
-      git_mode: 'inherit',
-      effective_git_mode: 'single_worktree',
-      boundary_level: 'guarded',
-      watch_voice: true,
-      runtime_state: 'PausedForBoss',
-      gate_state: {
-        kind: 'soft_paused',
-        thought_id: 'tht_01red' as ThoughtId,
-        reason: 'Third special-case weapon slot patch detected; paused high-risk writes.',
-      },
-      own_pulse: 'red',
-      effective_pulse: 'red',
-      bubbled_red_count: 1,
-      bubbled_yellow_count: 0,
-      unread_thoughts: 2,
-      active_pty_id: 'pty_gamecore_04' as PtyId,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: 'conv_gamecore_live',
-      last_seen_commit: '9c4e21a',
-      has_handoff: true,
-      children: [],
-    },
-    {
-      id: N_RENDERING,
-      parent_id: N_SOURCE,
-      rel_dir: 'Source/Rendering',
-      display_name: 'Rendering',
-      mode_config: {
-        mode: 'unit',
-        allowed_deps: [N_SHARED],
-        public_api_globs: ['Public/**/*.h'],
-      },
-      agent: 'codex',
-      fallback_agents: ['agy'],
-      git_mode: 'per_node_worktree',
-      effective_git_mode: 'per_node_worktree',
-      boundary_level: 'strict',
-      watch_voice: false,
+      ...dormantUnit({
+        id: N_SHARED,
+        parent_id: N_SOURCE,
+        children: [],
+        rel_dir: 'Source/Shared',
+        display_name: 'Shared',
+        agent: 'claude',
+      }),
       runtime_state: 'Working',
-      gate_state: { kind: 'open' },
-      own_pulse: 'green',
-      effective_pulse: 'green',
-      bubbled_red_count: 0,
-      bubbled_yellow_count: 0,
-      unread_thoughts: 0,
-      active_pty_id: 'pty_rendering_05' as PtyId,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: 'sess_rendering',
-      last_seen_commit: '9c4e21a',
-      has_handoff: false,
-      children: [],
+      status_summary: 'Drafting IAttributeSet v2 with a 64-bit modifier mask',
+      status_at: minutesAgo(now, 2),
+      active_pty_id: 'pty_shared_03' as PtyId,
+      session_id: 'sess_shared_03',
     },
     {
-      id: N_EXPERIMENTS,
-      parent_id: N_SOURCE,
-      rel_dir: 'Source/Experiments',
-      display_name: 'Experiments',
-      mode_config: {
-        mode: 'sandbox',
-        expires_at: '2027-01-10T00:00:00Z' as IsoTimestamp,
-      },
-      agent: 'generic',
-      fallback_agents: ['codex'],
-      git_mode: 'per_node_worktree',
-      effective_git_mode: 'per_node_worktree',
-      boundary_level: 'audited',
-      watch_voice: false,
-      runtime_state: 'Dormant',
-      gate_state: { kind: 'open' },
-      own_pulse: 'green',
-      effective_pulse: 'green',
-      bubbled_red_count: 0,
-      bubbled_yellow_count: 0,
-      unread_thoughts: 0,
-      active_pty_id: null,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: null,
-      last_seen_commit: '8a11c02',
-      has_handoff: false,
-      children: [],
+      ...dormantUnit({
+        id: N_GAMECORE,
+        parent_id: N_SOURCE,
+        children: [],
+        rel_dir: 'Source/GameCore',
+        display_name: 'GameCore',
+        agent: 'agy',
+      }),
+      runtime_state: 'Waiting',
+      status_summary:
+        'Asked Source whether to add a third weapon-slot special case or build the slot table first; holding the damage pipeline change until it answers',
+      status_at: minutesAgo(now, 6),
+      active_pty_id: 'pty_gamecore_04' as PtyId,
+      awaiting_boss_key: true,
+      queued_terminal_messages: 1,
+      session_id: 'sess_gamecore_04',
     },
     {
+      ...dormantUnit({
+        id: N_RENDERING,
+        parent_id: N_SOURCE,
+        children: [],
+        rel_dir: 'Source/Rendering',
+        display_name: 'Rendering',
+        agent: 'codex',
+      }),
+      runtime_state: 'Crashed',
+      status_summary: 'Benchmarking the fog reprojection pass',
+      status_at: minutesAgo(now, 95),
+    },
+    dormantUnit({
       id: N_DOCS,
       parent_id: N_ROOT,
+      children: [],
       rel_dir: 'Docs',
       display_name: 'Docs',
-      mode_config: { mode: 'unit', allowed_deps: [], public_api_globs: [] },
       agent: 'claude',
-      fallback_agents: [],
-      git_mode: 'inherit',
-      effective_git_mode: 'single_worktree',
-      boundary_level: 'guarded',
-      watch_voice: false,
-      runtime_state: 'Dormant',
-      gate_state: { kind: 'open' },
-      own_pulse: 'green',
-      effective_pulse: 'green',
-      bubbled_red_count: 0,
-      bubbled_yellow_count: 0,
-      unread_thoughts: 0,
-      active_pty_id: null,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: null,
-      last_seen_commit: '9c4e21a',
-      has_handoff: false,
-      children: [],
-    },
-    {
-      id: N_THIRD_PARTY,
-      parent_id: N_ROOT,
-      rel_dir: 'ThirdParty',
-      display_name: 'ThirdParty',
-      mode_config: { mode: 'frozen' },
-      agent: null,
-      fallback_agents: [],
-      git_mode: 'inherit',
-      effective_git_mode: 'single_worktree',
-      boundary_level: 'strict',
-      watch_voice: false,
-      runtime_state: 'Dormant',
-      gate_state: { kind: 'open' },
-      own_pulse: 'green',
-      effective_pulse: 'green',
-      bubbled_red_count: 0,
-      bubbled_yellow_count: 0,
-      unread_thoughts: 0,
-      active_pty_id: null,
-      awaiting_boss_key: false,
-      queued_terminal_messages: 0,
-      session_id: null,
-      last_seen_commit: null,
-      has_handoff: false,
-      children: [],
-    },
+    }),
   ];
 
-  const tree: TreeSnapshot = {
-    workspace,
-    root_node_id: N_ROOT,
-    nodes,
-    unmanaged_dirs: [
-      { rel_dir: 'Source/GameCore/Combat', owner_node_id: N_GAMECORE },
-      { rel_dir: 'Source/GameCore/Inventory', owner_node_id: N_GAMECORE },
-    ],
-    dependency_edges: [
-      {
-        from_node: N_GAMECORE,
-        to_node: N_SHARED,
-        declared: true,
-        illegal: false,
-        reason: null,
-        active_order_count: 2,
-      },
-      {
-        from_node: N_RENDERING,
-        to_node: N_SHARED,
-        declared: true,
-        illegal: false,
-        reason: null,
-        active_order_count: 1,
-      },
-      {
-        from_node: N_RENDERING,
-        to_node: N_EXPERIMENTS,
-        declared: false,
-        illegal: true,
-        reason: 'Formal node source/rendering includes Sandbox header Source/Experiments/ProtoFog.h',
-        active_order_count: 0,
-      },
-    ],
-    topology_error: null,
-    disk_config_pending: null,
-  };
-
-  const thoughts: readonly Thought[] = [
+  const messages: readonly UnitMessage[] = [
     {
-      id: 'tht_01red' as ThoughtId,
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      node_id: N_GAMECORE,
-      node_display_name: 'GameCore',
-      level: 'red',
-      category: 'generality_erosion',
-      status: 'open',
-      summary:
-        'Parent order asks for a third weapon-slot special-case branch; I paused writes because this erodes our generic attribute modifier architecture.',
-      evidence: [
-        'Source/GameCore/Inventory/EquipSlot.cpp:114',
-        'Source/GameCore/Combat/DamagePipeline.cpp:82',
-        'Source/Shared/Public/IAttributeSet.h',
-      ],
-      options: [
-        {
-          id: 'opt_generic',
-          label: 'Extract generic ModifierTag pipeline',
-          tradeoff: '+1 round now, deletes 3 special cases cleanly',
-        },
-        {
-          id: 'opt_waiver',
-          label: 'Ship hotfix with 7-day BOSS waiver',
-          tradeoff: 'Hits sprint deadline, adds tracked tech debt',
-        },
-      ],
-      conflict_context: {
-        parent_node_id: N_SOURCE,
-        parent_display_name: 'Source',
-        work_order_id: 'ord_012' as WorkOrderId,
-        work_order_title: 'Ship Dual-Wield Offhand Crit Bonus for Milestone Build',
-        parent_intent:
-          'Patch EquipSlot.cpp directly so offhand daggers grant +15% crit before Friday playtest without touching Shared contract headers.',
-        parent_acceptance_criteria: [
-          'Offhand crit works in Combat test map',
-          'No ABI churn in Source/Shared',
-        ],
-        child_reason:
-          'This is the 3rd hardcoded slot exception (CHARTER §4 triggers Red at >=2). Adding another slot-ID branch duplicates damage math and breaks buff stacking invariants.',
-      },
-      boss_reply: null,
-      resolution: null,
-      created_at: '2026-12-19T03:08:10Z' as IsoTimestamp,
-      updated_at: '2026-12-19T03:11:42Z' as IsoTimestamp,
-    },
-    {
-      id: 'tht_02yellow' as ThoughtId,
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      node_id: N_SHARED,
-      node_display_name: 'Shared',
-      level: 'yellow',
-      category: 'design_tradeoff',
-      status: 'open',
-      summary:
-        'IAttributeSet v2 can expose fixed-capacity ModifierMask (zero heap alloc) or tag spans; waiting for quick BOSS preference before freezing contract.',
-      evidence: ['Source/Shared/Public/IAttributeSet.h:41'],
-      options: [
-        {
-          id: 'opt_mask',
-          label: 'Use 64-bit ModifierMask bitset',
-          tradeoff: 'Zero allocation, capped at 64 core tags',
-        },
-      ],
-      conflict_context: null,
-      boss_reply: null,
-      resolution: null,
-      created_at: '2026-12-19T03:05:20Z' as IsoTimestamp,
-      updated_at: '2026-12-19T03:09:15Z' as IsoTimestamp,
-    },
-    {
-      id: 'tht_03note' as ThoughtId,
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      node_id: N_RENDERING,
-      node_display_name: 'Rendering',
-      level: 'note',
-      category: 'progress_note',
-      status: 'open',
-      summary:
-        'Moved volumetric fog temporal reprojection into dedicated pass; frame budget down by 0.6ms on 1440p.',
-      evidence: ['Source/Rendering/Passes/FogReprojectPass.cpp'],
-      options: [],
-      conflict_context: null,
-      boss_reply: null,
-      resolution: null,
-      created_at: '2026-12-19T03:02:00Z' as IsoTimestamp,
-      updated_at: '2026-12-19T03:02:00Z' as IsoTimestamp,
-    },
-  ];
-
-  const orders: readonly WorkOrder[] = [
-    {
-      id: 'ord_012' as WorkOrderId,
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      group_id: 'grp_attr_v2' as OrderGroupId,
+      id: 'msg_05' as MessageId,
       from_node: N_SOURCE,
-      to_node: N_GAMECORE,
-      sender_identity: { role: 'manager', node_id: N_SOURCE },
-      title: 'Ship Dual-Wield Offhand Crit Bonus for Milestone Build',
-      intent: 'Enable offhand dagger crit scaling in EquipSlot without modifying Shared headers.',
-      acceptance_criteria: ['Offhand crit passes combat test', 'Zero Shared header churn'],
-      state: 'rejected',
-      round: 2,
-      max_rounds: 3,
-      rejection: {
-        violated_rule: 'CHARTER §4: >=2 special-case slot patches indicate generality erosion',
-        alternative: 'Extend IAttributeSet v2 in Source/Shared with ModifierTag table',
-        tradeoff: '+1 round now, eliminates recurring special-case combat bugs',
-      },
-      completion_summary: null,
-      verification_notes: null,
-      created_at: '2026-12-19T02:55:00Z' as IsoTimestamp,
-      updated_at: '2026-12-19T03:11:42Z' as IsoTimestamp,
+      to_node: N_ROOT,
+      direction: 'up',
+      body: 'GameCore asks: a third weapon-slot special case ships today, a slot table takes two days and removes all three. I would build the table. Which does the BOSS want?',
+      created_at: minutesAgo(now, 5),
     },
     {
-      id: 'ord_013' as WorkOrderId,
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      group_id: 'grp_attr_v2' as OrderGroupId,
+      id: 'msg_04' as MessageId,
+      from_node: N_GAMECORE,
+      to_node: N_SOURCE,
+      direction: 'up',
+      body: 'Dual-wield needs a third special case in EquipSlot.cpp (lines 74 and 96 already have two). Add it, or replace all three with a slot table first?',
+      created_at: minutesAgo(now, 7),
+    },
+    {
+      id: 'msg_03' as MessageId,
       from_node: N_SOURCE,
       to_node: N_SHARED,
-      sender_identity: { role: 'manager', node_id: N_SOURCE },
-      title: 'Draft IAttributeSet v2 Header Contract',
-      intent: 'Define immutable modifier evaluation struct shared by GameCore and Rendering.',
-      acceptance_criteria: ['POD layout verified', 'Backward-compatible adapter included'],
-      state: 'accepted',
-      round: 1,
-      max_rounds: 3,
-      rejection: null,
-      completion_summary: null,
-      verification_notes: null,
-      created_at: '2026-12-19T02:57:00Z' as IsoTimestamp,
-      updated_at: '2026-12-19T03:09:15Z' as IsoTimestamp,
+      direction: 'down',
+      body: 'Extend IAttributeSet so a modifier can name the hand it applies to. Tell me when the header is ready.',
+      created_at: minutesAgo(now, 11),
+    },
+    {
+      id: 'msg_02' as MessageId,
+      from_node: N_SOURCE,
+      to_node: N_GAMECORE,
+      direction: 'down',
+      body: 'Add the offhand critical-hit bonus for dual-wield. Shared is extending IAttributeSet for it.',
+      created_at: minutesAgo(now, 12),
+    },
+    {
+      id: 'msg_01' as MessageId,
+      from_node: N_ROOT,
+      to_node: N_SOURCE,
+      direction: 'down',
+      body: 'The BOSS wants dual-wield with an offhand critical-hit bonus in the milestone build. Plan it and assign the parts.',
+      created_at: minutesAgo(now, 26 * 60),
     },
   ];
-
-  const orderGroups: readonly WorkOrderGroupSummary[] = [
-    {
-      group_id: 'grp_attr_v2' as OrderGroupId,
-      total: 2,
-      completed: 0,
-      blocked: 1,
-      order_ids: ['ord_012' as WorkOrderId, 'ord_013' as WorkOrderId],
-    },
-  ];
-
-  const waivers: readonly Waiver[] = [
-    {
-      id: 'wvr_004' as WaiverId,
-      workspace_id: WS_ID,
-      node_id: N_GAMECORE,
-      rule: 'No temporary compatibility shim in Combat/LegacyStats.cpp',
-      reason: 'Bridge saves serialized on v1 combat snapshots during playtest weekend.',
-      scope_files: ['Source/GameCore/Combat/LegacyStats.cpp'],
-      status: 'pending_boss',
-      expires_at: '2026-12-26T00:00:00Z' as IsoTimestamp,
-      approved_by_boss_at: null,
-      created_at: '2026-12-19T03:04:00Z' as IsoTimestamp,
-    },
-  ];
-
-  const deleteApprovals: readonly DirectoryDeleteApproval[] = [
-    {
-      id: 'apr_del_09' as ApprovalId,
-      workspace_id: WS_ID,
-      requested_by_node: N_SOURCE,
-      target_rel_path: 'Source/LegacyAI',
-      target_node_id: null,
-      is_non_empty: true,
-      is_managed: true,
-      file_count: 14,
-      reason: 'Behavior trees superseded by Source/GameCore/AI state machines.',
-      status: 'pending_boss',
-      decided_at: null,
-      created_at: '2026-12-19T03:01:00Z' as IsoTimestamp,
-    },
-  ];
-
-  const timeline: readonly TimelineEntry[] = [
-    {
-      id: 'tl_03',
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      node_id: N_GAMECORE,
-      kind: 'thought_raised',
-      summary: 'GameCore raised Red Alert (generality_erosion) on ord_012; writes Soft-Paused.',
-      thought_id: 'tht_01red' as ThoughtId,
-      work_order_id: 'ord_012' as WorkOrderId,
-      group_id: 'grp_attr_v2' as OrderGroupId,
-      waiver_id: null,
-      commit_hash: null,
-      actor: { role: 'peer', node_id: N_GAMECORE },
-      created_at: '2026-12-19T03:11:42Z' as IsoTimestamp,
-    },
-    {
-      id: 'tl_02',
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      node_id: N_SHARED,
-      kind: 'boss_ruling',
-      summary: 'BOSS confirmed Shared contract stays header-only with zero heap allocations.',
-      thought_id: null,
-      work_order_id: 'ord_013' as WorkOrderId,
-      group_id: 'grp_attr_v2' as OrderGroupId,
-      waiver_id: null,
-      commit_hash: '9c4e21a8f',
-      actor: { role: 'boss', trigger: 'brief_card', clicked_path: 'Source/Shared' },
-      created_at: '2026-12-19T02:48:11Z' as IsoTimestamp,
-    },
-    {
-      id: 'tl_01',
-      workspace_id: WS_ID,
-      branch: workspace.branch,
-      node_id: N_RENDERING,
-      kind: 'commit_landed',
-      summary: 'Scope Gate passed; landed temporal fog pass optimization.',
-      thought_id: null,
-      work_order_id: null,
-      group_id: null,
-      waiver_id: null,
-      commit_hash: '71bd04c2a',
-      actor: { role: 'system', event_kind: 'scope_gate_result' },
-      created_at: '2026-12-19T02:30:05Z' as IsoTimestamp,
-    },
-  ];
-
-  const charterByNode = new Map<NodeId, NodeCharterBundle>([
-    [
-      N_GAMECORE,
-      {
-        node_id: N_GAMECORE,
-        standards_md:
-          '# AGame Global Standards (Mellos Coding)\n- Parse external inputs at boundary once.\n- Make illegal states unrepresentable.\n- Zero demo placeholders or hardcoded item-ID branches.',
-        charter_chain: [
-          {
-            node_id: N_ROOT,
-            charter_md: 'Mission: Own top-level CMake graph, global architecture & release quality.',
-          },
-          {
-            node_id: N_SOURCE,
-            charter_md: 'Mission: Decompose subsystems, guard Shared contracts, coordinate builds.',
-          },
-          {
-            node_id: N_GAMECORE,
-            charter_md:
-              'Mission: Core combat, inventory, and deterministic rules.\nAnti-Corruption Red Line: Raise Yellow/Red immediately if >=2 special-case patches accumulate.',
-          },
-        ],
-        decisions_md: '- #08: Damage pipeline must stay pure & deterministic.\n',
-        handoff_md:
-          'Objective: Refactor attribute modifiers onto IAttributeSet v2.\nBlocked: Waiting for BOSS ruling on ord_012 conflict.\nNext: Extract ModifierTag table once approved.',
-      },
-    ],
-  ]);
-
-  const diffGateByNode = new Map<NodeId, NodeDiffGateSnapshot>([
-    [
-      N_GAMECORE,
-      {
-        node_id: N_GAMECORE,
-        changed_files: [
-          'Source/GameCore/Combat/DamagePipeline.cpp',
-          'Source/GameCore/Inventory/EquipSlot.cpp',
-        ],
-        scope_gate_passed: true,
-        violations: [],
-        sandbox_violations: [],
-        worktree_branch: null,
-        worktree_ahead_commits: 0,
-        anti_demo_findings: [
-          {
-            severity: 'warning',
-            category: 'hardcode_branch',
-            rel_path: 'Source/GameCore/Inventory/EquipSlot.cpp',
-            line: 114,
-            summary: 'Hardcoded weapon slot ID 4002 duplicates crit scaling outside attribute table.',
-            reviewer_agent: 'codex',
-          },
-        ],
-      },
-    ],
-    [
-      N_RENDERING,
-      {
-        node_id: N_RENDERING,
-        changed_files: ['Source/Rendering/Passes/FogReprojectPass.cpp'],
-        scope_gate_passed: false,
-        violations: [],
-        sandbox_violations: [
-          'Source/Rendering/Passes/FogReprojectPass.cpp includes Source/Experiments/ProtoFog.h (Sandbox)',
-        ],
-        worktree_branch: 'mellos/feat_attribute-modifier-v2/source__rendering',
-        worktree_ahead_commits: 1,
-        anti_demo_findings: [],
-      },
-    ],
-  ]);
-
-  const latestBuildRun: BuildRunResult = {
-    run_id: 'bld_09' as BuildRunId,
-    kind: 'build_and_test',
-    requested_by_node: N_GAMECORE,
-    status: 'failed',
-    exit_code: 1,
-    duration_ms: 4280,
-    diagnostics: [
-      {
-        file_path: 'Source/Shared/Public/IAttributeSet.h',
-        line: 54,
-        column: 18,
-        severity: 'error',
-        message: "no member named 'ModifierMask' in 'AGame::IAttributeSet'",
-        owner_node_id: N_SHARED,
-        attribution: 'contract_breakage',
-      },
-      {
-        file_path: 'Source/GameCore/Combat/DamagePipeline.cpp',
-        line: 82,
-        column: 9,
-        severity: 'warning',
-        message: "implicit conversion from 'double' to 'float' loses precision",
-        owner_node_id: N_GAMECORE,
-        attribution: 'self_error',
-      },
-    ],
-    self_error_count: 1,
-    cross_node_error_count: 1,
-    started_at: '2026-12-19T03:09:40Z' as IsoTimestamp,
-    finished_at: '2026-12-19T03:09:44Z' as IsoTimestamp,
-  };
-
-  const metrics: MetricsBundle = {
-    workspace_id: WS_ID,
-    captured_at: '2026-12-19T03:11:45Z' as IsoTimestamp,
-    nodes: [
-      {
-        node_id: N_GAMECORE,
-        org_coupling: {
-          orders_7d: 6,
-          red_alerts_7d: 1,
-          rejections_7d: 1,
-          boundary_blocks_7d: 0,
-          expired_waivers: 0,
-        },
-        code_delta: {
-          max_function_lines_delta: 14,
-          max_nesting_delta: 1,
-          short_function_ratio: 0.12,
-          todo_hack_demo_delta: 0,
-          hotspots: [
-            {
-              rel_path: 'Source/GameCore/Inventory/EquipSlot.cpp',
-              commits_30d: 15,
-              cyclomatic_approx: 19,
-            },
-          ],
-        },
-        illegal_dependencies: [],
-        sandbox_reference_violations: [],
-        anti_demo_findings: [
-          {
-            severity: 'warning',
-            category: 'hardcode_branch',
-            rel_path: 'Source/GameCore/Inventory/EquipSlot.cpp',
-            line: 114,
-            summary: 'Hardcoded weapon slot ID 4002 duplicates crit scaling outside attribute table.',
-            reviewer_agent: 'codex',
-          },
-        ],
-      },
-    ],
-  };
-
-  const transcripts = new Map<NodeId, readonly string[]>([
-    [
-      N_GAMECORE,
-      [
-        '\x1b[38;5;39m[mellosd]\x1b[0m Attached live ConPTY stream \x1b[90m(ws://127.0.0.1:47890/ws/pty/pty_gamecore_04 · 512KB ring replayed)\x1b[0m',
-        '\x1b[38;5;114m[MELLOS MESSAGE | FROM: MANAGER:source | ORDER: ord_012]\x1b[0m Ship Dual-Wield Offhand Crit Bonus for Milestone Build',
-        '\x1b[90magy@1.6.0 (source/game-core) >\x1b[0m Inspecting Inventory/EquipSlot.cpp & Combat/DamagePipeline.cpp...',
-        '\x1b[38;5;214m[analysis]\x1b[0m Found 2 existing special-case slot overrides (lines 74, 96). Adding a 3rd violates CHARTER §4.',
-        '\x1b[38;5;203m[share_thought level=red category=generality_erosion]\x1b[0m Raised Red Alert tht_01red. High-risk file writes Soft-Paused pending BOSS ruling.',
-        '\x1b[38;5;244mWaiting for BOSS ruling or interactive guidance (read-only chat remains open)...\x1b[0m',
-      ],
-    ],
-    [
-      N_SOURCE,
-      [
-        '\x1b[38;5;39m[mellosd]\x1b[0m Attached live ConPTY stream \x1b[90m(ws://127.0.0.1:47890/ws/pty/pty_source_02)\x1b[0m',
-        '\x1b[90mcodex@0.159.2 (source) >\x1b[0m Coordinating group grp_attr_v2 across source/shared and source/game-core.',
-        '\x1b[38;5;214m[inbox]\x1b[0m ord_012 received structured rejection from source/game-core (generality_erosion).',
-        '\x1b[38;5;244mStanding by for BOSS Conflict Comparison Card ruling...\x1b[0m',
-      ],
-    ],
-    [
-      N_SHARED,
-      [
-        '\x1b[38;5;39m[mellosd]\x1b[0m Attached live ConPTY stream \x1b[90m(ws://127.0.0.1:47890/ws/pty/pty_shared_03)\x1b[0m',
-        '\x1b[90mclaude@2.1.312 (source/shared) >\x1b[0m Prepared draft IAttributeSet v2 header in Public/IAttributeSet.h.',
-        '\x1b[38;5;220m[share_thought level=yellow]\x1b[0m Ready for BOSS confirmation on 64-bit ModifierMask layout.',
-      ],
-    ],
-    [
-      N_RENDERING,
-      [
-        '\x1b[38;5;39m[mellosd]\x1b[0m Attached live ConPTY stream \x1b[90m(ws://127.0.0.1:47890/ws/pty/pty_rendering_05 · per_node_worktree)\x1b[0m',
-        '\x1b[90mcodex@0.159.2 (source/rendering) >\x1b[0m Benchmarking FogReprojectPass.cpp — frame delta -0.6ms.',
-        '\x1b[38;5;203m[scope_gate]\x1b[0m Blocked include of Source/Experiments/ProtoFog.h (Sandbox isolation rule).',
-      ],
-    ],
-  ]);
 
   return {
-    state: {
-      connectionPhase: 'preview',
-      connectionDetail: 'Isolated Visual Preview Harness (?preview=1) — Production API client idle',
-      wsStatus: 'disconnected',
-      workspaces: [workspace],
-      activeWorkspaceId: WS_ID,
-      tree,
-      selectedNodeId: N_GAMECORE,
-      splitSecondaryNodeId: N_SOURCE,
-      thoughts,
-      orders,
-      orderGroups,
-      waivers,
-      deleteApprovals,
-      timeline,
-      metrics,
-      charterByNode,
-      diffGateByNode,
-      latestBuildRun,
-      buildLogTail: '',
-      activeUtterance: {
-        utteranceId: 'utt_01',
-        nodeId: N_GAMECORE,
-        nodeDisplayName: 'GameCore',
-        priority: 'red',
-        spokenText:
-          'GameCore red alert: third weapon-slot special case detected, paused writes pending your ruling.',
-        state: 'speaking',
+    tree: {
+      workspace: {
+        id: WS_ID,
+        name: 'AGame',
+        repo_root: 'C:/Projects/AGame',
+        boss_familiarity: 25,
+        emergency_brake_active: false,
+        emergency_brake_reason: null,
+        max_active_agents: 4,
+        active_agent_count: 4,
       },
-      pttActive: false,
-      pttShortcut: 'Alt+Space',
-      lastNotice: null,
+      nodes,
+      unmanaged_dirs: [
+        { rel_dir: 'Source/Tools', owner_node_id: N_SOURCE },
+        { rel_dir: 'ThirdParty', owner_node_id: N_ROOT },
+      ],
+      topology_error: null,
     },
-    transcripts,
+    initialNodeId: N_GAMECORE,
+    messages,
+    charters: new Map([
+      [N_ROOT, '# AGame\n\nShip the milestone build. Decide what the game does; leave how to the units.'],
+      [
+        N_SOURCE,
+        '# Source\n\nOwns everything under Source/. Splits work between Shared, GameCore and Rendering and keeps their interfaces consistent.',
+      ],
+      [N_SHARED, '# Shared\n\nOwns the interfaces other units build on. Changes here are announced to Source first.'],
+      [
+        N_GAMECORE,
+        '# GameCore\n\nOwns combat, inventory and attributes.\n\n- Prefer one general mechanism over special cases.\n- Ask Source before changing anything under Source/Shared.',
+      ],
+      [N_RENDERING, '# Rendering\n\nOwns the frame: passes, materials and their performance budget.'],
+    ]),
+    transcripts: new Map([
+      [
+        N_ROOT,
+        [
+          '\x1b[90mclaude (AGame) >\x1b[0m Source reports a design choice for dual-wield.',
+          'A third special case ships today; a slot table takes two days and removes all three.',
+          '\x1b[38;5;214mWhich do you want?\x1b[0m',
+        ],
+      ],
+      [
+        N_SOURCE,
+        [
+          '\x1b[90mcodex (Source) >\x1b[0m Assigned the attribute interface to Shared and the bonus to GameCore.',
+          '\x1b[38;5;114m[message from GameCore]\x1b[0m Add a third special case, or build a slot table first?',
+          'Passed up to AGame with my view: build the table.',
+        ],
+      ],
+      [
+        N_SHARED,
+        [
+          '\x1b[90mclaude (Source/Shared) >\x1b[0m Drafting Public/IAttributeSet.h v2.',
+          'ModifierMask widened to 64 bits; hand selector takes the top two.',
+        ],
+      ],
+      [
+        N_GAMECORE,
+        [
+          '\x1b[90magy (Source/GameCore) >\x1b[0m Reading Inventory/EquipSlot.cpp and Combat/DamagePipeline.cpp.',
+          'Found two slot special cases already (lines 74 and 96).',
+          '\x1b[38;5;114m[tell_superior]\x1b[0m Asked Source: third special case, or slot table first?',
+          '\x1b[38;5;244mWaiting for the answer.\x1b[0m',
+        ],
+      ],
+    ]),
   };
 }

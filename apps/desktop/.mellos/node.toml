@@ -1,10 +1,4 @@
 schema_version = 1
 id = "apps/desktop"
-display_name = "Mellos Desktop Studio"
-mode = "unit"
+display_name = "Mellos Desktop"
 agent = "claude"
-fallback_agents = ["agy", "codex"]
-git_mode = "inherit"
-watch_voice = true
-allowed_deps = ["docs"]
-public_api_globs = ["src/api/**/*.ts", "src/domain/**/*.ts"]

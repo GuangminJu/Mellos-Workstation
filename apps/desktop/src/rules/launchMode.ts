@@ -1,11 +1,8 @@
 import { parseNodeId, parseWorkspaceId, type NodeId, type WorkspaceId } from '../domain/identifiers';
 
-export type MainViewKind = 'studio' | 'topology' | 'war-room';
-
 export type AppLaunchRoute =
   | {
       readonly kind: 'main';
-      readonly initialView: MainViewKind;
       readonly initialWorkspaceId: WorkspaceId | null;
       readonly initialNodeId: NodeId | null;
       readonly isPreviewHarness: boolean;
@@ -30,29 +27,19 @@ export function parseLaunchRoute(search: string): AppLaunchRoute {
   const parsedNode = rawNode ? parseNodeId(rawNode) : null;
   const nodeId = parsedNode && parsedNode.ok ? parsedNode.value : null;
 
-  const mode = params.get('mode');
-  if (mode === 'popup' && workspaceId && nodeId) {
-    const rawClicked = params.get('clicked_path');
+  if (params.get('mode') === 'popup' && workspaceId && nodeId) {
+    const clickedPath = params.get('clicked_path')?.trim() ?? '';
     return {
       kind: 'popup',
       workspaceId,
       nodeId,
-      clickedPath: rawClicked && rawClicked.trim().length > 0 ? rawClicked.trim() : null,
+      clickedPath: clickedPath.length > 0 ? clickedPath : null,
       isPreviewHarness,
     };
   }
 
-  const rawView = params.get('view');
-  let initialView: MainViewKind = 'studio';
-  if (rawView === 'topology') {
-    initialView = 'topology';
-  } else if (rawView === 'war-room') {
-    initialView = 'war-room';
-  }
-
   return {
     kind: 'main',
-    initialView,
     initialWorkspaceId: workspaceId,
     initialNodeId: nodeId,
     isPreviewHarness,

@@ -1,7 +1,5 @@
-//! Mellos Workstation single-binary CLI (`mellos`):
-//! - Right-click / IDE open router & direct binary WS terminal attach
-//! - Typed subcommands for every governance tool: the one channel a managed agent reports through
-//! - Windows Explorer HKCU shell setup and workspace init
+//! The `mellos` command: opens the unit that owns a path, attaches a terminal, gives a managed
+//! agent its tools, sets up the Explorer menu, and makes a directory a workspace.
 
 #![forbid(unsafe_code)]
 
@@ -26,22 +24,15 @@ use crate::daemon_bootstrap::{
     DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status, stop_daemon,
 };
 use crate::daemon_client::AgentDaemonClient;
-use crate::init_cmd::{DEFAULT_INIT_AGENT, DEFAULT_INIT_GIT_MODE, InitOptions, run_init_command};
+use crate::init_cmd::{DEFAULT_INIT_AGENT, InitOptions, run_init_command};
 use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
 };
-use crate::tool_cmds::{
-    DirAction, OrderAction, StatusAction, ThoughtAction, ToolInvocation, WaiverAction,
-    execute_tool_invocation,
-};
+use crate::tool_cmds::{ToolCommand, ToolInvocation, execute_tool_invocation};
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "mellos",
-    version,
-    about = "Mellos Workstation CLI: right-click attach and governance tools"
-)]
+#[command(name = "mellos", version, about = "Mellos Workstation CLI")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: CliCommand,
@@ -49,15 +40,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum CliCommand {
-    /// Open or attach to the live directory agent governing <path>.
+    /// Open the terminal of the unit that owns <path>.
     Open {
         path: PathBuf,
         #[arg(long)]
         popup: bool,
         #[arg(long)]
         terminal: bool,
-        #[arg(long)]
-        agent: Option<String>,
         /// Set by the Explorer right-click entry: a folder that is not a workspace yet is
         /// offered initialization, and because the console closes with the process, a run
         /// that opened nothing waits for Enter before exiting.
@@ -66,51 +55,10 @@ pub enum CliCommand {
     },
     /// Attach the local terminal directly to a live PTY session over binary WebSocket.
     Attach { pty_id: String },
-    /// Print every governance tool with the JSON schema of its payload.
+    /// Print every tool of a managed agent with the JSON schema of its input.
     Tools,
-    /// Invoke any governance tool directly by canonical name and JSON payload.
-    Tool {
-        name: String,
-        #[arg(long = "json", default_value = "{}")]
-        json_payload: String,
-    },
-    /// Share or resolve thoughts (pulse signals).
-    Thought {
-        #[command(subcommand)]
-        action: ThoughtAction,
-    },
-    /// Report node runtime status.
-    Status {
-        #[command(subcommand)]
-        action: StatusAction,
-    },
-    /// Manager directory lifecycle governance commands.
-    Dir {
-        #[command(subcommand)]
-        action: DirAction,
-    },
-    /// Work order lifecycle commands.
-    Order {
-        #[command(subcommand)]
-        action: OrderAction,
-    },
-    /// Rule waiver commands.
-    Waiver {
-        #[command(subcommand)]
-        action: WaiverAction,
-    },
-    /// Inspect directory organization topology and active alerts.
-    Topology {
-        #[arg(long, default_value = "full")]
-        scope: String,
-    },
-    /// Run serialized singleflight build/test with compiler error attribution.
-    Build {
-        #[arg(long, default_value = "build_and_test")]
-        kind: String,
-        #[arg(long, default_value_t = false)]
-        no_wait: bool,
-    },
+    #[command(flatten)]
+    Tool(ToolCommand),
     /// Install zero-admin HKCU Windows Explorer right-click menu entries.
     ShellInstall {
         /// Also register the optional `--popup` Quick Chat context-menu verb.
@@ -142,15 +90,13 @@ pub enum CliCommand {
         #[command(subcommand)]
         action: DaemonAction,
     },
-    /// Initialize minimal valid `.mellos/` governance files in a repository root.
+    /// Make a directory a workspace of one root unit.
     Init {
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
         #[arg(long, default_value = DEFAULT_INIT_AGENT)]
         agent: String,
-        #[arg(long, default_value = DEFAULT_INIT_GIT_MODE)]
-        git_mode: String,
         #[arg(long)]
         force: bool,
     },
@@ -215,15 +161,13 @@ async fn open_path(
     }
 }
 
-/// Writes the `.mellos/` governance files, reporting the outcome on the console.
 fn init_workspace(options: &InitOptions) -> bool {
     match run_init_command(options) {
         Ok(outcome) => {
             print_json(&outcome);
             eprintln!(
-                "mellos init: agents are launched with their approval prompts disabled. \
-                 Governance guards against mistakes, not against a hijacked agent; \
-                 see the trust model section of the README before opening a node."
+                "mellos init: agents are launched with their approval prompts disabled; \
+                 see the trust model section of the README before opening a unit."
             );
             true
         }
@@ -270,13 +214,13 @@ pub async fn run_cli(cli: Cli) -> i32 {
             path,
             popup,
             terminal,
-            agent,
             from_explorer,
         } => {
             if std::env::var_os("MELLOS_TOKEN").is_some() {
                 eprintln!(
                     "mellos open: this opens a window on the BOSS's screen and is not for agents. \
-                     A work order wakes the node it is addressed to; use `mellos order` instead."
+                     A message starts the unit it is addressed to; use `mellos tell-subordinate` \
+                     or `mellos tell-superior` instead."
                 );
                 return 1;
             }
@@ -284,7 +228,6 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 path,
                 popup,
                 terminal,
-                agent,
             };
             let mut attempt = open_path(&paths, &cli_exe, &options).await;
             if from_explorer
@@ -335,30 +278,7 @@ pub async fn run_cli(cli: Cli) -> i32 {
             0
         }
 
-        CliCommand::Tool { name, json_payload } => {
-            run_agent_tool(&paths, ToolInvocation::raw_tool(&name, &json_payload)).await
-        }
-        CliCommand::Thought { action } => {
-            run_agent_tool(&paths, ToolInvocation::from_thought(action)).await
-        }
-        CliCommand::Status { action } => {
-            run_agent_tool(&paths, Ok(ToolInvocation::from_status(action))).await
-        }
-        CliCommand::Dir { action } => {
-            run_agent_tool(&paths, ToolInvocation::from_dir(action)).await
-        }
-        CliCommand::Order { action } => {
-            run_agent_tool(&paths, ToolInvocation::from_order(action)).await
-        }
-        CliCommand::Waiver { action } => {
-            run_agent_tool(&paths, Ok(ToolInvocation::from_waiver(action))).await
-        }
-        CliCommand::Topology { scope } => {
-            run_agent_tool(&paths, Ok(ToolInvocation::topology(&scope))).await
-        }
-        CliCommand::Build { kind, no_wait } => {
-            run_agent_tool(&paths, Ok(ToolInvocation::build(&kind, !no_wait))).await
-        }
+        CliCommand::Tool(command) => run_agent_tool(&paths, &command.into()).await,
 
         CliCommand::ShellInstall { popup, base_key } => {
             match run_shell_install(&cli_exe, popup, base_key.as_deref()) {
@@ -451,14 +371,12 @@ pub async fn run_cli(cli: Cli) -> i32 {
             path,
             name,
             agent,
-            git_mode,
             force,
         } => {
             let options = InitOptions {
                 path,
                 name,
                 agent,
-                git_mode,
                 force,
             };
             i32::from(!init_workspace(&options))
@@ -466,31 +384,21 @@ pub async fn run_cli(cli: Cli) -> i32 {
     }
 }
 
-async fn run_agent_tool(
-    paths: &DaemonRuntimePaths,
-    invocation: Result<ToolInvocation, crate::tool_cmds::ToolCommandError>,
-) -> i32 {
-    let invocation = match invocation {
-        Ok(inv) => inv,
-        Err(err) => {
-            eprintln!("mellos tool: {err}");
-            return 1;
-        }
-    };
+async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation) -> i32 {
     let client = match load_agent_client(paths) {
         Ok(c) => c,
         Err(msg) => {
-            eprintln!("mellos tool: {msg}");
+            eprintln!("mellos {}: {msg}", invocation.tool_name);
             return 1;
         }
     };
-    match execute_tool_invocation(&client, &invocation).await {
+    match execute_tool_invocation(&client, invocation).await {
         Ok(resp) => {
             print_json(&resp);
             i32::from(!resp.ok)
         }
         Err(err) => {
-            eprintln!("mellos tool: {err}");
+            eprintln!("mellos {}: {err}", invocation.tool_name);
             1
         }
     }

@@ -50,8 +50,7 @@ impl BossLanguage {
     pub fn agent_instruction(self) -> String {
         format!(
             "The BOSS's language is {name}. Write everything a person reads in {name}: your \
-             replies in this terminal, thoughts, work orders and their replies, handoff notes \
-             and charters. Code, identifiers, file names and commit messages stay as the \
+             replies in this terminal, messages to other units, status reports and charters. Code, identifiers, file names and commit messages stay as the \
              project already writes them.",
             name = self.name()
         )

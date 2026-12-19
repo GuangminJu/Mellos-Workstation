@@ -1,22 +1,4 @@
 schema_version = 1
 id = "docs"
 display_name = "Architecture & Protocol Specs"
-mode = "contract"
 agent = "agy"
-fallback_agents = ["codex"]
-git_mode = "inherit"
-watch_voice = true
-allowed_readers = [
-    "crates/mellos-core",
-    "crates/mellos-store",
-    "crates/mellos-pty",
-    "crates/mellos-win-shell",
-    "crates/mellos-voice",
-    "crates/mellos-adapters",
-    "crates/mellos-metrics",
-    "crates/mellos-daemon",
-    "crates/mellos-cli",
-    "apps/desktop",
-]
-approver = "boss"
-public_api_globs = ["plans/2026-12-19-mellos-workstation-architecture.md", "plans/wire-protocol.md"]

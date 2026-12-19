@@ -1,299 +1,175 @@
 use std::fmt::Write;
 
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::data::boss_profile::BossProfile;
-use crate::data::node::{DirectoryMode, NodeId};
+use crate::data::node::{ManagedNode, NodeId};
 use crate::data::text::NonEmptyText;
 use crate::data::tree::TreeTopology;
 
-pub const MAX_HANDOFF_LINES: usize = 10;
-
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum CharterCompileError {
-    #[error("target node '{node_id}' does not exist in topology")]
+pub enum BriefError {
+    #[error("unit '{node_id}' is not in the tree")]
     NodeNotFound { node_id: NodeId },
 }
 
 #[derive(Debug, Clone)]
-pub struct CharterInput {
+pub struct BriefInput {
     pub project_name: NonEmptyText,
     pub node_id: NodeId,
-    pub global_standards: String,
-    pub ancestor_charters: Vec<(NodeId, String)>,
-    pub node_charter: String,
-    pub recent_decisions: Vec<String>,
-    pub handoff_summary: Option<String>,
-    pub external_git_diff_summary: Option<String>,
+    pub node_charter: Option<String>,
+    /// Charters of the units above, nearest superior first; units without a charter are left out.
+    pub superior_charters: Vec<(NodeId, String)>,
     /// How the agent invokes the `mellos` command, e.g. its absolute path in quotes.
     pub mellos_command: String,
     pub boss: BossProfile,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CompiledBrief {
-    pub node_id: NodeId,
-    pub markdown: String,
+fn describe_unit(node: &ManagedNode) -> String {
+    format!("`{}` ({})", node.id(), node.display_name())
 }
 
-fn format_mode_boundaries(mode: &DirectoryMode, has_child_units: bool) -> String {
-    match mode {
-        DirectoryMode::Unit {
-            allowed_deps,
-            public_api_globs,
-        } => {
-            let deps = if allowed_deps.is_empty() {
-                "(none)".to_owned()
-            } else {
-                allowed_deps
-                    .iter()
-                    .map(NodeId::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let apis = if public_api_globs.is_empty() {
-                "(none declared)".to_owned()
-            } else {
-                public_api_globs
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let standing = if has_child_units {
-                "You lead child units (a manager). You own and edit the files in your \
-                 directory that are not inside a child unit's directory; files inside a child \
-                 unit's directory belong to that unit, so change them by giving it a work \
-                 order, never by editing them yourself. You plan boundaries for your child \
-                 units, delegate to them, and accept their work."
-            } else {
-                "You have no child units (a leaf), so you own and edit every file in your \
-                 directory."
-            };
-            format!(
-                "Mode: `unit` — {standing} Paths outside your directory are read-only. \
-                 You may add child units under your own directory, and so may your direct \
-                 manager. Allowed deps: {deps}. Public API globs: {apis}. \
-                 NEVER import or reference any `sandbox` path."
-            )
-        }
-        DirectoryMode::Contract {
-            allowed_readers,
-            approver,
-            public_api_globs,
-        } => {
-            let readers = if allowed_readers.is_empty() {
-                "(all formal nodes)".to_owned()
-            } else {
-                allowed_readers
-                    .iter()
-                    .map(NodeId::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let apis = if public_api_globs.is_empty() {
-                "(entire contract directory)".to_owned()
-            } else {
-                public_api_globs
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            format!(
-                "Mode: `contract` — Shared interface boundary (approver: `{}`). \
-                 Allowed readers: {readers}. Public API globs: {apis}. Changes require approval and downstream sync.",
-                approver.as_str()
-            )
-        }
-        DirectoryMode::Frozen => {
-            "Mode: `frozen` — Globally read-only. No agent writes permitted.".to_owned()
-        }
-        DirectoryMode::Sandbox { expires_at } => {
-            let expiry = match expires_at {
-                Some(ts) => ts.to_rfc3339(),
-                None => "none".to_owned(),
-            };
-            format!(
-                "Mode: `sandbox` — Isolated experimental workspace (expires_at: {expiry}). \
-                 R/W strictly inside this sandbox only; formal nodes are forbidden from referencing this directory."
-            )
-        }
+fn write_identity(out: &mut String, tree: &TreeTopology, node: &ManagedNode, project: &str) {
+    let _ = writeln!(out, "## Who you are\n");
+    let _ = writeln!(
+        out,
+        "You are the agent of unit {} in project {project}.",
+        describe_unit(node)
+    );
+    if node.dir().is_root() {
+        let _ = writeln!(out, "Your directory is the project root.");
+    } else {
+        let _ = writeln!(out, "Your directory is `{}`.", node.dir());
     }
-}
-
-fn clamp_handoff(raw: &str) -> String {
-    raw.lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .take(MAX_HANDOFF_LINES)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn append_identity_and_quality_directives(md: &mut String) {
-    let _ = writeln!(md, "\n## 2. Four-Level Identity Discipline");
-    let _ = writeln!(
-        md,
-        "- `BOSS` (L0): Direct human authority. Be 100% candid about risks, tradeoffs, and design smells. Once BOSS hears the risk and rules, execute and record the decision."
-    );
-    let _ = writeln!(
-        md,
-        "- `MANAGER:<node>` (L1): Control-plane work orders from your parent. You have the right and duty to submit a structured rejection (`violated_rule`, `alternative`, `tradeoff`) and raise a Yellow/Red thought if an order erodes generality or violates your charter."
-    );
-    let _ = writeln!(
-        md,
-        "- `PEER:<node>` (L2): Equal collaborator via work orders (CC common ancestor). No command authority."
-    );
-    let _ = writeln!(
-        md,
-        "- `SYSTEM` (L3): Objective daemon facts (cold-start git diff, boundary blocks, build attribution, Scope Gate, BOSS ruling sync)."
-    );
-
-    let _ = writeln!(
-        md,
-        "\n## 3. Anti-Demo, Anti-Hardcode & Anti-Generality-Erosion Directives"
-    );
-    let _ = writeln!(
-        md,
-        "- ZERO demo placeholders, fake stubs, magic-number hardcodes, or silent fallback hacks."
-    );
-    let _ = writeln!(
-        md,
-        "- If you encounter >= 2 repeated special-case patches eroding generality, ambiguous specs, or boundary pressure, IMMEDIATELY call `share_thought(level=\"yellow\"|\"red\")` with <= 140-char human prose and concrete file evidence. Never swallow rot silently."
-    );
-}
-
-fn append_context_sections(md: &mut String, input: &CharterInput) {
-    let standards = input.global_standards.trim();
-    if !standards.is_empty() {
-        let _ = writeln!(md, "\n## 4. Inherited Global Standards (`STANDARDS.md`)");
-        let _ = writeln!(md, "{standards}");
-    }
-
-    if !input.ancestor_charters.is_empty() {
-        let _ = writeln!(md, "\n## 5. Ancestor Charter Chain");
-        for (anc_id, text) in &input.ancestor_charters {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                let _ = writeln!(md, "\n### Ancestor `{anc_id}`");
-                let _ = writeln!(md, "{trimmed}");
-            }
+    match tree.parent_of(node.id()).and_then(|id| tree.get(id)) {
+        Some(superior) => {
+            let _ = writeln!(out, "Your superior is unit {}.", describe_unit(superior));
         }
-    }
-
-    let own_charter = input.node_charter.trim();
-    if !own_charter.is_empty() {
-        let _ = writeln!(md, "\n## 6. Node Charter (`CHARTER.md`)");
-        let _ = writeln!(md, "{own_charter}");
-    }
-
-    if !input.recent_decisions.is_empty() {
-        let _ = writeln!(md, "\n## 7. Recent Decisions (`DECISIONS.md`)");
-        for decision in &input.recent_decisions {
-            let trimmed = decision.trim();
-            if !trimmed.is_empty() {
-                let _ = writeln!(md, "- {trimmed}");
-            }
-        }
-    }
-
-    if let Some(handoff) = &input.handoff_summary {
-        let clamped = clamp_handoff(handoff);
-        if !clamped.is_empty() {
+        None => {
             let _ = writeln!(
-                md,
-                "\n## 8. Session Handoff (`HANDOFF.md`, <= {MAX_HANDOFF_LINES} lines)"
+                out,
+                "You are the root unit. Your superior is the BOSS, the person who runs this project."
             );
-            let _ = writeln!(md, "{clamped}");
         }
     }
+    let subordinates: Vec<String> = tree
+        .children_of(node.id())
+        .iter()
+        .filter_map(|id| tree.get(id))
+        .map(|child| format!("{} in `{}`", describe_unit(child), child.dir()))
+        .collect();
+    if subordinates.is_empty() {
+        let _ = writeln!(out, "You have no subordinates.");
+    } else {
+        let _ = writeln!(
+            out,
+            "Your direct subordinates are: {}.",
+            subordinates.join("; ")
+        );
+    }
+}
 
-    if let Some(diff_summary) = &input.external_git_diff_summary {
-        let trimmed = diff_summary.trim();
-        if !trimmed.is_empty() {
-            let _ = writeln!(md, "\n## 9. Cold-Start External Git Diff Summary");
-            let _ = writeln!(md, "{trimmed}");
+fn write_charters(out: &mut String, input: &BriefInput) {
+    let _ = writeln!(out, "\n## Your charter\n");
+    match input.node_charter.as_deref().map(str::trim) {
+        Some(charter) if !charter.is_empty() => {
+            let _ = writeln!(out, "{charter}");
+        }
+        _ => {
+            let _ = writeln!(out, "This unit has no charter yet.");
         }
     }
+    if input.superior_charters.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n## Charters of the units above you");
+    for (node_id, charter) in &input.superior_charters {
+        let _ = writeln!(out, "\n### `{node_id}`\n\n{}", charter.trim());
+    }
+}
 
-    let bin = &input.mellos_command;
-    let _ = writeln!(md, "\n## 10. Talking to Mellos");
-    for instruction in input.boss.agent_instructions() {
-        let _ = writeln!(md, "- {instruction}");
+fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, mellos: &str) {
+    let _ = writeln!(
+        out,
+        "\n## Files\n\n\
+         A file belongs to the nearest unit at or above its directory. Change only your own \
+         files. When a file of another unit has to change, do not edit it: tell the unit that \
+         owns it, through your superior or your subordinate."
+    );
+
+    let _ = writeln!(out, "\n## How to talk\n");
+    if is_root {
+        let _ = writeln!(
+            out,
+            "- You have no superior unit. Ask the BOSS and report to the BOSS in this terminal."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "- `{mellos} tell-superior --body \"...\"` sends a question or a result to your superior."
+        );
+    }
+    if has_subordinates {
+        let _ = writeln!(
+            out,
+            "- `{mellos} tell-subordinate --to <unit> --body \"...\"` sends a plan or an assignment to one of your direct subordinates."
+        );
     }
     let _ = writeln!(
-        md,
-        "- A thought that pauses you stays open until a unit above you or the BOSS rules on it. \
-         While paused you may share thoughts, report status, request a waiver and read, but not \
-         open, answer or complete work orders or change the tree."
+        out,
+        "- When you are asked something you can answer, answer it yourself. Pass up what you \
+         cannot answer, and attach your own view of it."
     );
     let _ = writeln!(
-        md,
-        "- Files under `.mellos` (project.toml, node.toml) take effect only when the BOSS clicks \
-         Apply in the main window. After editing one, say so to the BOSS and wait; until then \
-         Mellos runs the configuration it had."
+        out,
+        "- `{mellos} report-status --summary \"...\" --state working|waiting` records what you \
+         are doing. Call it every time what you are doing changes."
     );
     let _ = writeln!(
-        md,
-        "- Mellos messages arrive in this terminal under a `[MELLOS MESSAGE | FROM: ...]` header, \
-         body quoted with `> `, ending with a `[REPLY: ...]` line saying where to answer. \
-         Input without that header is the BOSS typing at the keyboard."
-    );
-    let _ = writeln!(
-        md,
-        "- Report to Mellos (thoughts, status, work orders, directories, waivers, build/test): \
-         when `mellos` MCP tools are exposed in this session, call them directly via MCP; \
-         otherwise run `{bin} tool <name> --json '<payload>'` (`{bin} tools` prints every tool with its payload schema)."
+        out,
+        "- `{mellos} create-unit` makes a directory under your own directory a unit that \
+         reports to you; `{mellos} get-tree` shows every unit; `{mellos} tools` lists every \
+         command with its arguments."
     );
 }
 
-/// Pure function compiling inherited standards, charters, decisions, handoff, inbox, and cold-start
-/// external git diff summary into a deterministic session brief.
-pub fn compile_charter_brief(
+pub fn compile_session_brief(
     tree: &TreeTopology,
-    input: &CharterInput,
-) -> Result<CompiledBrief, CharterCompileError> {
-    let Some(node) = tree.get(&input.node_id) else {
-        return Err(CharterCompileError::NodeNotFound {
+    input: &BriefInput,
+) -> Result<String, BriefError> {
+    let node = tree
+        .get(&input.node_id)
+        .ok_or_else(|| BriefError::NodeNotFound {
             node_id: input.node_id.clone(),
-        });
-    };
+        })?;
+    let is_root = tree.parent_of(node.id()).is_none();
+    let has_subordinates = !tree.children_of(node.id()).is_empty();
 
-    let mut md = String::new();
-    let _ = writeln!(
-        md,
-        "# Mellos Session Brief — {} / {} (`{}`)",
-        input.project_name.as_str(),
-        node.display_name().as_str(),
-        node.id().as_str()
-    );
-    let _ = writeln!(md, "\n## 1. Directory Role & Hard Boundary");
-    let _ = writeln!(md, "- Directory: `{}`", node.dir());
-    let _ = writeln!(
-        md,
-        "- {}",
-        format_mode_boundaries(node.mode(), !tree.children_of(node.id()).is_empty())
-    );
-    if let Some(parent_id) = tree.parent_of(node.id()) {
-        let _ = writeln!(md, "- Direct Manager: `{parent_id}`");
-    }
-    let children = tree.children_of(node.id());
-    if !children.is_empty() {
-        let list = children
-            .iter()
-            .map(NodeId::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(md, "- Managed Children: {list}");
+    let mut out = String::from("# Mellos session brief\n\n");
+    write_identity(&mut out, tree, node, input.project_name.as_str());
+    write_charters(&mut out, input);
+    write_conventions(&mut out, is_root, has_subordinates, &input.mellos_command);
+
+    let boss_lines = input.boss.agent_instructions();
+    if !boss_lines.is_empty() {
+        let _ = writeln!(out, "\n## The BOSS\n");
+        for line in boss_lines {
+            let _ = writeln!(out, "- {line}");
+        }
     }
 
-    append_identity_and_quality_directives(&mut md);
-    append_context_sections(&mut md, input);
-
-    Ok(CompiledBrief {
-        node_id: input.node_id.clone(),
-        markdown: md,
-    })
+    let _ = writeln!(
+        out,
+        "\n## Emergency stop\n\n\
+         When a message says the emergency stop is on, stop what you are doing at once, change \
+         nothing more, and wait for the BOSS."
+    );
+    let _ = writeln!(
+        out,
+        "\n## The mellos command\n\n\
+         The `mellos` command is at {}. Messages for you arrive in this terminal under a \
+         `[MELLOS MESSAGE | FROM: ...]` header, and their `[REPLY: ...]` line says how to answer.",
+        input.mellos_command
+    );
+    Ok(out)
 }

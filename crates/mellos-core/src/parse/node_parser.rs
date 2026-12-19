@@ -1,273 +1,64 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::data::node::{
-    AgentKind, AgentKindError, ContractApprover, DirectoryMode, GitMode, ManagedNode,
-    ManagedNodeParams, NodeError, NodeId, NodeIdError,
-};
-use crate::data::paths::{PathError, RelDirPath, RelGlob};
+use crate::data::node::{AgentKind, AgentKindError, ManagedNode, NodeId, NodeIdError};
+use crate::data::paths::RelDirPath;
 use crate::data::project::SchemaVersion;
 use crate::data::text::NonEmptyText;
-use crate::data::timestamp::{TimestampError, TimestampMs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NodeParseError {
-    #[error("invalid TOML syntax in node.toml: {detail}")]
-    TomlSyntax { detail: String },
+    #[error("node.toml does not parse: {detail}")]
+    Toml { detail: String },
     #[error("unsupported node.toml schema_version: {version}")]
     UnsupportedSchemaVersion { version: u32 },
     #[error("invalid node id: {source}")]
     InvalidNodeId { source: NodeIdError },
     #[error("display_name cannot be empty")]
     EmptyDisplayName,
-    #[error("invalid node mode '{value}'")]
-    InvalidMode { value: String },
     #[error("invalid agent '{value}': {source}")]
     InvalidAgent {
         value: String,
         source: AgentKindError,
     },
-    #[error("invalid fallback_agents entry '{value}': {source}")]
-    InvalidFallbackAgent {
-        value: String,
-        source: AgentKindError,
-    },
-    #[error("invalid git_mode '{value}'")]
-    InvalidGitMode { value: String },
-    #[error("invalid allowed_deps entry '{value}': {source}")]
-    InvalidAllowedDep { value: String, source: NodeIdError },
-    #[error("invalid allowed_readers entry '{value}': {source}")]
-    InvalidAllowedReader { value: String, source: NodeIdError },
-    #[error("invalid contract approver '{value}' (expected 'parent' or 'boss')")]
-    InvalidContractApprover { value: String },
-    #[error("invalid glob '{value}' in field '{field}': {source}")]
-    InvalidGlob {
-        field: &'static str,
-        value: String,
-        source: PathError,
-    },
-    #[error("invalid sandbox expires_at timestamp: {source}")]
-    InvalidSandboxExpiry { source: TimestampError },
-    #[error("field '{field}' is not permitted for directory mode '{mode}'")]
-    UnexpectedFieldForMode {
-        mode: &'static str,
-        field: &'static str,
-    },
-    #[error("node invariant violation: {source}")]
-    NodeInvariant {
-        #[from]
-        source: NodeError,
-    },
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawTimestamp {
-    Rfc3339(String),
-    EpochMs(u64),
-}
-
-impl RawTimestamp {
-    fn parse(self) -> Result<TimestampMs, TimestampError> {
-        match self {
-            Self::Rfc3339(s) => TimestampMs::parse_rfc3339(&s),
-            Self::EpochMs(ms) => Ok(TimestampMs::from_epoch_ms(ms)),
-        }
-    }
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RawNodeFile {
-    /// Node files written before every node owned the files of its own directory list the
-    /// few files a manager could write. The list no longer means anything.
-    #[serde(default, rename = "own_writable_globs")]
-    _own_writable_globs: serde::de::IgnoredAny,
     schema_version: u32,
     id: String,
     display_name: String,
-    mode: String,
-    agent: Option<String>,
-    #[serde(default)]
-    fallback_agents: Vec<String>,
-    #[serde(default = "default_git_mode")]
-    git_mode: String,
-    #[serde(default)]
-    watch_voice: bool,
-    #[serde(default)]
-    agent_sandbox: bool,
-    allowed_deps: Option<Vec<String>>,
-    public_api_globs: Option<Vec<String>>,
-    allowed_readers: Option<Vec<String>>,
-    approver: Option<String>,
-    expires_at: Option<RawTimestamp>,
+    agent: String,
 }
 
-fn default_git_mode() -> String {
-    "inherit".to_owned()
-}
-
-fn reject_if_some<T>(
-    opt: Option<&T>,
-    mode: &'static str,
-    field: &'static str,
-) -> Result<(), NodeParseError> {
-    if opt.is_some() {
-        return Err(NodeParseError::UnexpectedFieldForMode { mode, field });
-    }
-    Ok(())
-}
-
-fn parse_globs(
-    raw: Option<Vec<String>>,
-    field: &'static str,
-) -> Result<Vec<RelGlob>, NodeParseError> {
-    let Some(list) = raw else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(list.len());
-    for item in list {
-        let glob = RelGlob::parse(&item).map_err(|source| NodeParseError::InvalidGlob {
-            field,
-            value: item,
-            source,
-        })?;
-        out.push(glob);
-    }
-    Ok(out)
-}
-
-fn parse_unit_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(raw.allowed_readers.as_ref(), "unit", "allowed_readers")?;
-    reject_if_some(raw.approver.as_ref(), "unit", "approver")?;
-    reject_if_some(raw.expires_at.as_ref(), "unit", "expires_at")?;
-    let mut allowed_deps = Vec::new();
-    for dep in raw.allowed_deps.take().unwrap_or_default() {
-        let dep_id = NodeId::parse(&dep)
-            .map_err(|source| NodeParseError::InvalidAllowedDep { value: dep, source })?;
-        allowed_deps.push(dep_id);
-    }
-    let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
-    Ok(DirectoryMode::Unit {
-        allowed_deps,
-        public_api_globs,
-    })
-}
-
-fn parse_contract_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(raw.allowed_deps.as_ref(), "contract", "allowed_deps")?;
-    reject_if_some(raw.expires_at.as_ref(), "contract", "expires_at")?;
-    let mut allowed_readers = Vec::new();
-    for reader in raw.allowed_readers.take().unwrap_or_default() {
-        let reader_id =
-            NodeId::parse(&reader).map_err(|source| NodeParseError::InvalidAllowedReader {
-                value: reader,
-                source,
-            })?;
-        allowed_readers.push(reader_id);
-    }
-    let approver = match raw.approver.take() {
-        Some(value) => ContractApprover::parse(&value)
-            .ok_or(NodeParseError::InvalidContractApprover { value })?,
-        None => ContractApprover::Parent,
-    };
-    let public_api_globs = parse_globs(raw.public_api_globs.take(), "public_api_globs")?;
-    Ok(DirectoryMode::Contract {
-        allowed_readers,
-        approver,
-        public_api_globs,
-    })
-}
-
-fn parse_frozen_mode(raw: &RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(raw.allowed_deps.as_ref(), "frozen", "allowed_deps")?;
-    reject_if_some(raw.public_api_globs.as_ref(), "frozen", "public_api_globs")?;
-    reject_if_some(raw.allowed_readers.as_ref(), "frozen", "allowed_readers")?;
-    reject_if_some(raw.approver.as_ref(), "frozen", "approver")?;
-    reject_if_some(raw.expires_at.as_ref(), "frozen", "expires_at")?;
-    Ok(DirectoryMode::Frozen)
-}
-
-fn parse_sandbox_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(raw.allowed_deps.as_ref(), "sandbox", "allowed_deps")?;
-    reject_if_some(raw.public_api_globs.as_ref(), "sandbox", "public_api_globs")?;
-    reject_if_some(raw.allowed_readers.as_ref(), "sandbox", "allowed_readers")?;
-    reject_if_some(raw.approver.as_ref(), "sandbox", "approver")?;
-    let expires_at = match raw.expires_at.take() {
-        Some(ts) => Some(
-            ts.parse()
-                .map_err(|source| NodeParseError::InvalidSandboxExpiry { source })?,
-        ),
-        None => None,
-    };
-    Ok(DirectoryMode::Sandbox { expires_at })
-}
-
-/// Parses the mode and its mode-specific fields, taking them out of `raw`.
-fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    match raw.mode.trim() {
-        // Node files written while leading child units was a stored mode say `manager` or
-        // `leaf`; both were always the same ordinary unit.
-        "unit" | "manager" | "leaf" => parse_unit_mode(raw),
-        "contract" => parse_contract_mode(raw),
-        "frozen" => parse_frozen_mode(raw),
-        "sandbox" => parse_sandbox_mode(raw),
-        other => Err(NodeParseError::InvalidMode {
-            value: other.to_owned(),
-        }),
-    }
-}
-
-/// Parses `<dir>/.mellos/node.toml` once at the boundary into a valid-by-construction `ManagedNode`.
+/// `dir` is where the file was found; the file itself does not say where it is.
 pub fn parse_node_toml(dir: RelDirPath, text: &str) -> Result<ManagedNode, NodeParseError> {
-    let raw: RawNodeFile = toml::from_str(text).map_err(|err| NodeParseError::TomlSyntax {
-        detail: err.to_string(),
+    let raw: RawNodeFile = toml::from_str(text).map_err(|err| NodeParseError::Toml {
+        detail: err.message().to_owned(),
     })?;
 
-    let _schema = SchemaVersion::parse(raw.schema_version).ok_or(
-        NodeParseError::UnsupportedSchemaVersion {
-            version: raw.schema_version,
-        },
-    )?;
-
-    let mut raw = raw;
-    let mode = parse_directory_mode(&mut raw)?;
-    let core = raw;
-
-    let id = NodeId::parse(&core.id).map_err(|source| NodeParseError::InvalidNodeId { source })?;
+    SchemaVersion::parse(raw.schema_version).ok_or(NodeParseError::UnsupportedSchemaVersion {
+        version: raw.schema_version,
+    })?;
+    let id = NodeId::parse(&raw.id).map_err(|source| NodeParseError::InvalidNodeId { source })?;
     let display_name =
-        NonEmptyText::parse(&core.display_name).map_err(|_| NodeParseError::EmptyDisplayName)?;
-    let git_mode =
-        GitMode::parse(&core.git_mode).ok_or_else(|| NodeParseError::InvalidGitMode {
-            value: core.git_mode.clone(),
-        })?;
-
-    let agent = match core.agent {
-        Some(value) => Some(
-            AgentKind::parse(&value)
-                .map_err(|source| NodeParseError::InvalidAgent { value, source })?,
-        ),
-        None => None,
-    };
-
-    let mut fallback_agents = Vec::with_capacity(core.fallback_agents.len());
-    for value in core.fallback_agents {
-        let parsed = AgentKind::parse(&value)
-            .map_err(|source| NodeParseError::InvalidFallbackAgent { value, source })?;
-        fallback_agents.push(parsed);
-    }
-
-    let node = ManagedNode::new(ManagedNodeParams {
-        id,
-        display_name,
-        dir,
-        mode,
-        agent,
-        fallback_agents,
-        git_mode,
-        watch_voice: core.watch_voice,
-        agent_sandbox: core.agent_sandbox,
+        NonEmptyText::parse(&raw.display_name).map_err(|_| NodeParseError::EmptyDisplayName)?;
+    let agent = AgentKind::parse(&raw.agent).map_err(|source| NodeParseError::InvalidAgent {
+        value: raw.agent.clone(),
+        source,
     })?;
 
-    Ok(node)
+    Ok(ManagedNode::new(id, display_name, dir, agent))
+}
+
+#[must_use]
+pub fn render_node_toml(node: &ManagedNode) -> String {
+    toml::to_string(&RawNodeFile {
+        schema_version: SchemaVersion::V1.as_u32(),
+        id: node.id().as_str().to_owned(),
+        display_name: node.display_name().as_str().to_owned(),
+        agent: node.agent().as_str().to_owned(),
+    })
+    .expect("a table of strings and integers always serializes")
 }

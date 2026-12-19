@@ -1,4 +1,4 @@
-import type { AttachmentId } from '../domain/identifiers';
+import { t } from '../i18n/translate';
 
 export interface PastedScreenshotDraft {
   readonly localId: string;
@@ -7,7 +7,6 @@ export interface PastedScreenshotDraft {
   readonly sizeBytes: number;
   readonly previewDataUrl: string;
   readonly base64Body: string;
-  readonly uploadedAttachmentId: AttachmentId | null;
 }
 
 export function extractClipboardImageFile(clipboardData: DataTransfer | null): File | null {
@@ -37,10 +36,9 @@ export function readFileAsScreenshotDraft(file: File): Promise<PastedScreenshotD
         sizeBytes: file.size,
         previewDataUrl: dataUrl,
         base64Body,
-        uploadedAttachmentId: null,
       });
     };
-    reader.onerror = () => reject(new Error('Unable to read clipboard screenshot'));
+    reader.onerror = () => reject(new Error(t('Unable to read the pasted screenshot')));
     reader.readAsDataURL(file);
   });
 }

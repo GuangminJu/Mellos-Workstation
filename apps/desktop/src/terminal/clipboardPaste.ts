@@ -1,3 +1,5 @@
+import { t } from '../i18n/translate';
+
 export type TerminalClipboardLike = Pick<Clipboard, 'readText'> & {
   read?: Clipboard['read'];
 };
@@ -11,7 +13,7 @@ export async function readSmartClipboardPayload(
     : undefined,
 ): Promise<void> {
   if (!clipboard) {
-    onFailure('Paste failed: clipboard API is unavailable in this window');
+    onFailure(t('Paste failed: the clipboard is unavailable in this window'));
     return;
   }
 
@@ -38,6 +40,8 @@ export async function readSmartClipboardPayload(
       onText(text);
     }
   } catch (error) {
-    onFailure(`Paste failed: ${error instanceof Error ? error.message : String(error)}`);
+    onFailure(
+      t('Paste failed: {error}', { error: error instanceof Error ? error.message : String(error) }),
+    );
   }
 }

@@ -17,7 +17,7 @@ export interface HttpTransport {
   readonly baseUrl: string;
   readonly wsBaseUrl: string;
   requestJson<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+    method: 'GET' | 'POST' | 'PUT',
     path: string,
     body: unknown,
     decode: (raw: unknown) => Result<T, DecodeError>,
@@ -52,7 +52,7 @@ export function createHttpTransport(options: {
     wsBaseUrl: options.wsBaseUrl,
 
     async requestJson<T>(
-      method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+      method: 'GET' | 'POST' | 'PUT',
       path: string,
       body: unknown,
       decode: (raw: unknown) => Result<T, DecodeError>,
@@ -99,7 +99,7 @@ export function createHttpTransport(options: {
         const message =
           errorObj && errorObj.ok && typeof errorObj.value['message'] === 'string'
             ? errorObj.value['message']
-            : response.statusText || 'Daemon request failed';
+            : response.statusText || t('Daemon request failed');
         return err({ kind: 'http', status: response.status, code, message });
       }
 

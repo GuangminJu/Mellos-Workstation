@@ -113,7 +113,7 @@ impl PtyDimensions {
         Ok(Self { cols, rows })
     }
 
-    /// Clamps raw client dimensions into the wire-protocol bounds `[20..=500] x [5..=200]`.
+    /// Clamps raw client dimensions into the bounds `[20..=500] x [5..=200]`.
     pub const fn clamped(cols: u16, rows: u16) -> Self {
         let clamped_cols = if cols < MIN_PTY_COLS {
             MIN_PTY_COLS
@@ -205,7 +205,7 @@ impl PtyExitInfo {
     }
 }
 
-/// Server-to-client JSON text control frames on `GET /ws/pty/:pty_id` (wire-protocol §4.2).
+/// Server-to-client JSON text control frames on `GET /ws/pty/:pty_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PtyServerControlFrame {
@@ -231,7 +231,7 @@ pub enum PtyServerControlFrame {
     },
 }
 
-/// Client-to-server JSON text control frames on `GET /ws/pty/:pty_id` (wire-protocol §4.2).
+/// Client-to-server JSON text control frames on `GET /ws/pty/:pty_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PtyClientControlFrame {

@@ -36,9 +36,9 @@ impl BossFamiliarity {
         format!(
             "The BOSS says they know about {percent}% of this project's code and internals. \
              Bring the BOSS only what someone with that knowledge can judge. The less they know, \
-             the more of the technical detail you decide yourself, inside your charter and \
-             standards, and afterwards report in plain words what changed for the product. A \
-             question or thought for the BOSS says what the product will do differently, the \
+             the more of the technical detail you decide yourself, inside your charter, \
+             and afterwards report in plain words what changed for the product. A \
+             question for the BOSS says what the product will do differently, the \
              options, and what each one costs, without file names, function names or internal \
              terms the BOSS has not used. At 0% never ask the BOSS to choose between \
              implementations.",

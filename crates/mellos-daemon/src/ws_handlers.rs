@@ -46,7 +46,7 @@ impl fmt::Debug for PtyWsQuery {
     }
 }
 
-/// `GET /ws/events` — Real-time domain event stream (`wire-protocol.md §4.1`).
+/// `GET /ws/events` — Real-time domain event stream.
 pub async fn ws_events_handler(
     ws: WebSocketUpgrade,
     State(orch): State<Arc<Orchestrator>>,
@@ -123,7 +123,7 @@ async fn drive_events_socket(
     }
 }
 
-/// `GET /ws/pty/{pty_id}` — Direct binary PTY stream (`wire-protocol.md §4.2`).
+/// `GET /ws/pty/{pty_id}` — Direct binary PTY stream.
 pub async fn ws_pty_handler(
     ws: WebSocketUpgrade,
     State(orch): State<Arc<Orchestrator>>,

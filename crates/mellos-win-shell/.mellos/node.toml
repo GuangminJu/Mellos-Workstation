@@ -1,10 +1,4 @@
 schema_version = 1
 id = "crates/mellos-win-shell"
 display_name = "mellos-win-shell"
-mode = "unit"
 agent = "claude"
-fallback_agents = ["codex", "agy"]
-git_mode = "inherit"
-watch_voice = false
-allowed_deps = ["crates/mellos-core", "docs"]
-public_api_globs = ["src/**/*.rs"]

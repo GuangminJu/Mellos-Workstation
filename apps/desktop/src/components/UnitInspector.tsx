@@ -1,0 +1,112 @@
+import { ArrowDown, ArrowUp } from 'lucide-react';
+import type { NodeId } from '../domain/identifiers';
+import type { UnitMessage } from '../domain/message';
+import { findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
+import { t, uiLanguage } from '../i18n/translate';
+import { formatMoment } from '../rules/timeDisplay';
+import { RuntimeBadge } from './RuntimeBadge';
+
+export interface UnitInspectorProps {
+  readonly tree: UnitTree;
+  readonly node: UnitNode;
+  readonly messages: readonly UnitMessage[];
+  readonly charter: UnitCharter | null;
+  readonly onSelectNode: (nodeId: NodeId) => void;
+}
+
+export function UnitInspector({ tree, node, messages, charter, onSelectNode }: UnitInspectorProps) {
+  const now = new Date();
+  const locale = uiLanguage();
+  const superior = findUnit(tree, node.parent_id);
+
+  function unitLink(nodeId: NodeId) {
+    const unit = findUnit(tree, nodeId);
+    if (!unit) return <span className="mono">{nodeId}</span>;
+    return (
+      <button type="button" className="unit-link" onClick={() => onSelectNode(unit.id)}>
+        {unit.display_name}
+      </button>
+    );
+  }
+
+  return (
+    <aside className="right-pane">
+      <section className="inspector-section">
+        <div className="pane-header">
+          <span className="pane-title">{t('Status')}</span>
+          <RuntimeBadge state={node.runtime_state} />
+        </div>
+        <div className="status-body">
+          <p className={node.status_summary ? 'status-summary' : 'status-summary none'}>
+            {node.status_summary ?? t('This unit has not reported what it is doing.')}
+          </p>
+          {node.status_at && (
+            <span className="status-meta">
+              {t('Reported {time}', { time: formatMoment(node.status_at, now, locale) })}
+            </span>
+          )}
+          <dl className="status-facts">
+            <dt>Agent</dt>
+            <dd className="mono">{node.agent ?? t('none')}</dd>
+            <dt>{t('Superior')}</dt>
+            <dd>{superior ? unitLink(superior.id) : 'BOSS'}</dd>
+            <dt>{t('Subordinates')}</dt>
+            <dd>
+              {node.children.length === 0
+                ? t('none')
+                : node.children.map((childId) => <span key={childId}>{unitLink(childId)}</span>)}
+            </dd>
+          </dl>
+        </div>
+      </section>
+
+      <section className="inspector-section grow">
+        <div className="pane-header">
+          <span className="pane-title">{t('Recent messages')}</span>
+        </div>
+        <div className="pane-scroll">
+          {messages.length === 0 ? (
+            <div className="empty-state">
+              <span>{t('No messages from or to this unit yet.')}</span>
+            </div>
+          ) : (
+            messages.map((message) => (
+              <article key={message.id} className={`message-item ${message.direction}`}>
+                <header className="message-route">
+                  <span
+                    className="message-direction"
+                    title={message.direction === 'up' ? t('To its superior') : t('To a subordinate')}
+                  >
+                    {message.direction === 'up' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+                  </span>
+                  {unitLink(message.from_node)}
+                  <span className="message-arrow">→</span>
+                  {unitLink(message.to_node)}
+                  <time className="message-time" dateTime={message.created_at}>
+                    {formatMoment(message.created_at, now, locale)}
+                  </time>
+                </header>
+                <p className="message-body">{message.body}</p>
+              </article>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="inspector-section grow">
+        <div className="pane-header">
+          <span className="pane-title">{t('Charter')}</span>
+        </div>
+        <div className="pane-scroll">
+          {charter?.charter_md ? (
+            <pre className="charter-text">{charter.charter_md}</pre>
+          ) : (
+            <div className="empty-state">
+              <span>{charter ? t('This unit has no charter.') : t('Loading…')}</span>
+            </div>
+          )}
+        </div>
+      </section>
+    </aside>
+  );
+}

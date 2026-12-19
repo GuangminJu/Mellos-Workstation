@@ -7,15 +7,13 @@ use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::parse::node_parser::parse_node_toml;
 use mellos_core::parse::project_parser::parse_project_toml;
-use mellos_core::parse::waiver_parser::parse_waivers_toml;
 
 use mellos_cli::attach_cmd::{
     AttachError, KeyAction, LocalInputEvent, attach_pty, drive_pty_ws_stream, encode_key_event,
 };
 use mellos_cli::credentials::{RedactedDaemonKey, RedactedSessionToken, RedactedWsTicket};
 use mellos_cli::daemon_client::{
-    AgentDaemonClient, BossDaemonClient, DaemonClientError, DaemonDiscovery, OpenOutcomeKind,
-    OpenPathResponse,
+    AgentDaemonClient, BossDaemonClient, DaemonClientError, DaemonDiscovery, OpenPathResponse,
 };
 use mellos_cli::init_cmd::{InitError, InitOptions, run_init_command};
 use mellos_cli::open_cmd::{
@@ -23,10 +21,8 @@ use mellos_cli::open_cmd::{
     run_open_command,
 };
 use mellos_cli::shell_cmds::{IdeTarget, run_ide_snippet};
-use mellos_cli::tool_catalog::{GOVERNANCE_TOOL_NAMES, all_tools};
-use mellos_cli::tool_cmds::{
-    OrderAction, ToolCommandError, ToolInvocation, execute_tool_invocation,
-};
+use mellos_cli::tool_catalog::all_tools;
+use mellos_cli::tool_cmds::{ToolInvocation, execute_tool_invocation};
 use mellos_cli::{Cli, CliCommand};
 use serde_json::json;
 use tempfile::tempdir;
@@ -100,59 +96,60 @@ fn credentials_redacted_and_discovery_enforces_loopback() {
 }
 
 #[test]
-fn tool_catalog_lists_every_governance_tool_with_its_payload_schema() {
+fn every_tool_command_is_in_the_catalog_with_its_input_schema() {
     let catalog = all_tools();
-    let names: Vec<&str> = catalog.iter().map(|t| t.name).collect();
-    assert_eq!(names, GOVERNANCE_TOOL_NAMES);
-    let share = catalog.iter().find(|t| t.name == "share_thought").unwrap();
+    let names: Vec<&str> = catalog.iter().map(|tool| tool.name).collect();
     assert_eq!(
-        share.input_schema["required"],
-        json!(["level", "category", "summary", "evidence"])
+        names,
+        [
+            "tell_superior",
+            "tell_subordinate",
+            "report_status",
+            "create_unit",
+            "get_tree"
+        ]
     );
+    let report = catalog
+        .iter()
+        .find(|tool| tool.name == "report_status")
+        .unwrap();
+    assert_eq!(report.input_schema["required"], json!(["summary", "state"]));
 }
 
 #[tokio::test]
-async fn isomorphic_cli_subcommands_validate_rejection_and_forward_to_daemon() {
-    // Incomplete rejection is caught at the CLI boundary.
-    let incomplete = ToolInvocation::from_order(OrderAction::Respond {
-        order_id: "ord_12".to_owned(),
-        action: "reject".to_owned(),
-        reason: "Too many special cases".to_owned(),
-        violated_rule: Some("CHARTER §4".to_owned()),
-        alternative: None,
-        tradeoff: None,
-    });
-    assert!(matches!(
-        incomplete,
-        Err(ToolCommandError::IncompleteRejection)
-    ));
-
-    // Clap parses ergonomic `mellos thought share ...` identically to MCP `share_thought`.
+async fn a_tool_command_is_forwarded_to_the_daemon_with_the_agent_token() {
     let parsed = Cli::try_parse_from([
         "mellos",
-        "thought",
-        "share",
-        "--level",
-        "yellow",
-        "--category",
-        "design_tradeoff",
-        "--summary",
-        "Considering ring-buffer alignment",
-        "--evidence",
-        "crates/mellos-pty/src/ring_buffer.rs",
+        "tell-subordinate",
+        "--to",
+        "source/game-core",
+        "--body",
+        "Add the dodge roll.",
     ])
     .unwrap();
-    let invocation = match parsed.command {
-        CliCommand::Thought { action } => ToolInvocation::from_thought(action).unwrap(),
+    let invocation: ToolInvocation = match parsed.command {
+        CliCommand::Tool(command) => command.into(),
         other => panic!("unexpected command {other:?}"),
     };
-    assert_eq!(invocation.tool_name, "share_thought");
-    assert_eq!(invocation.payload["level"], "yellow");
+    assert_eq!(invocation.tool_name, "tell_subordinate");
+    assert_eq!(invocation.payload["to"], "source/game-core");
+
+    assert!(
+        Cli::try_parse_from([
+            "mellos",
+            "report-status",
+            "--summary",
+            "idle",
+            "--state",
+            "blocked"
+        ])
+        .is_err()
+    );
 
     let reply = json!({
         "ok": true,
-        "tool": "share_thought",
-        "result": { "thought_id": "tht_cli_1" }
+        "tool": "tell_subordinate",
+        "result": { "message": { "id": "msg_cli_1" } }
     })
     .to_string();
     let (daemon_url, server_handle) = spawn_one_shot_http_server("200 OK", reply).await;
@@ -163,44 +160,38 @@ async fn isomorphic_cli_subcommands_validate_rejection_and_forward_to_daemon() {
     .unwrap();
     let resp = execute_tool_invocation(&client, &invocation).await.unwrap();
     assert!(resp.ok);
-    assert_eq!(resp.result["thought_id"], "tht_cli_1");
+    assert_eq!(resp.result["message"]["id"], "msg_cli_1");
     let captured = server_handle.await.unwrap();
-    assert!(captured.contains("POST /api/v1/agent/tool/share_thought"));
+    assert!(captured.contains("POST /api/v1/agent/tool/tell_subordinate"));
+    assert!(
+        captured
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok_cli_subcmd_01")
+    );
 }
 
 #[test]
-fn init_command_generates_valid_mellos_toml_parsed_by_mellos_core() {
+fn init_writes_a_workspace_that_loads() {
     let dir = tempdir().unwrap();
     let options = InitOptions {
         path: dir.path().to_path_buf(),
         name: Some("AGame".to_owned()),
         agent: "codex".to_owned(),
-        git_mode: "single_worktree".to_owned(),
         force: false,
     };
 
     let outcome = run_init_command(&options).unwrap();
-    assert_eq!(outcome.written_files.len(), 5);
+    assert_eq!(outcome.written_files.len(), 3);
 
     let project_text = std::fs::read_to_string(outcome.mellos_dir.join("project.toml")).unwrap();
     let node_text = std::fs::read_to_string(outcome.mellos_dir.join("node.toml")).unwrap();
-    let waivers_text = std::fs::read_to_string(outcome.mellos_dir.join("waivers.toml")).unwrap();
-
     let project = parse_project_toml(&project_text).unwrap();
     assert_eq!(project.name.as_str(), "AGame");
-    assert!(!project.git.auto_push());
-
     let root_node = parse_node_toml(RelDirPath::root(), &node_text).unwrap();
-    assert_eq!(root_node.id().as_str(), "root");
-    assert_eq!(root_node.agent().unwrap().as_str(), "codex");
-
-    let waivers = parse_waivers_toml(&waivers_text).unwrap();
-    assert_eq!(waivers.len(), 0);
-
+    assert_eq!(root_node.agent().as_str(), "codex");
     let topology = TreeTopology::build(vec![root_node]).unwrap();
     assert_eq!(topology.root_id().as_str(), "root");
 
-    // Re-running without --force refuses to clobber existing governance files.
     let second = run_init_command(&options);
     assert!(matches!(second, Err(InitError::AlreadyInitialized { .. })));
 }
@@ -212,18 +203,7 @@ async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach(
     assert!(!normalized.contains('\\'));
     assert!(!normalized.starts_with(r"\\?\"));
 
-    let unmanaged_reply = json!({
-        "outcome": "unmanaged_directory",
-        "workspace_id": null,
-        "branch": null,
-        "node_id": null,
-        "clicked_rel_path": null,
-        "agent": null,
-        "pty_id": null,
-        "session_id": null,
-        "popup_url": null
-    })
-    .to_string();
+    let unmanaged_reply = json!({ "outcome": "unmanaged_directory" }).to_string();
     let (daemon_url, server_handle) = spawn_one_shot_http_server("200 OK", unmanaged_reply).await;
     let client = BossDaemonClient::new(
         LoopbackDaemonUrl::parse(&daemon_url).unwrap(),
@@ -237,7 +217,6 @@ async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach(
             path: dir.path().to_path_buf(),
             popup: false,
             terminal: false,
-            agent: None,
         },
         Path::new("mellos.exe"),
     )
@@ -256,19 +235,19 @@ async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach(
     ));
 
     // Verify desktop launch args strictly match apps/desktop/src-tauri/src/window_launch.rs.
-    let live_resp = OpenPathResponse {
-        outcome: OpenOutcomeKind::AttachedLive,
-        workspace_id: Some("ws_agame".to_owned()),
-        branch: Some("main".to_owned()),
-        node_id: Some("source/game-core".to_owned()),
-        clicked_rel_path: Some("Source/GameCore/Combat".to_owned()),
-        agent: Some("agy".to_owned()),
-        pty_id: Some("pty_01".to_owned()),
-        session_id: Some("sess_01".to_owned()),
-        popup_url: Some(
-            "index.html?mode=popup&workspace=ws_agame&node=source%2Fgame-core&clicked_path=Source%2FGameCore%2FCombat"
-                .to_owned(),
-        ),
+    let live_reply = json!({
+        "outcome": "attached_live",
+        "workspace_id": "ws_agame",
+        "node_id": "source/game-core",
+        "clicked_rel_path": "Source/GameCore/Combat",
+        "agent": "agy",
+        "pty_id": "pty_01",
+        "session_id": "launch_01",
+        "popup_url": "index.html?mode=popup&workspace=ws_agame&node=source%2Fgame-core"
+    });
+    let OpenPathResponse::AttachedLive(live_resp) = serde_json::from_value(live_reply).unwrap()
+    else {
+        panic!("an attached_live answer");
     };
     assert_eq!(
         build_desktop_launch_args(&live_resp, true),

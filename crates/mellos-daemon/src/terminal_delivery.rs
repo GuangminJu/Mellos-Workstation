@@ -1,6 +1,6 @@
 //! Delivers Mellos messages to a live agent by typing them into its terminal, one at a time,
 //! only while the terminal is quiet and has bracketed paste on. A fresh session first waits for
-//! the BOSS's first keystroke, and non-BOSS messages wait while the node is paused.
+//! the BOSS's first keystroke, and messages between units wait while the emergency stop is on.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -21,9 +21,9 @@ const POLL: Duration = Duration::from_millis(200);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QueuedTerminalMessage {
     pub rendered: String,
-    /// `true` for BOSS messages and SYSTEM control/emergency notices (bypass Soft-Pause / Brake);
-    /// `false` for MANAGER and PEER messages (held back while `paused_non_boss` is true).
-    pub is_boss: bool,
+    /// `true` for what the BOSS and Mellos itself say; `false` for a message from another unit,
+    /// which waits while the emergency stop is on.
+    pub passes_emergency_stop: bool,
 }
 
 /// Live delivery readiness snapshot for a hosted terminal mailbox.
@@ -35,7 +35,7 @@ pub(crate) struct TerminalDeliveryStatus {
 
 enum MailboxCommand {
     Enqueue(QueuedTerminalMessage),
-    SetPauseNonBoss(bool),
+    HoldUnitMessages(bool),
     ConfirmReady,
 }
 
@@ -71,7 +71,7 @@ impl TerminalMailboxes {
         self: &Arc<Self>,
         session: Arc<PtySession>,
         awaits_boss_key: bool,
-        initially_paused: bool,
+        emergency_stop_on: bool,
         first: Vec<QueuedTerminalMessage>,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) {
@@ -81,8 +81,8 @@ impl TerminalMailboxes {
             queued_messages: first.len(),
         };
         let status = Arc::new(Mutex::new(initial_status));
-        if initially_paused {
-            tx.send(MailboxCommand::SetPauseNonBoss(true))
+        if emergency_stop_on {
+            tx.send(MailboxCommand::HoldUnitMessages(true))
                 .expect("receiver is held below");
         }
         for message in first {
@@ -107,7 +107,12 @@ impl TerminalMailboxes {
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
-    pub(crate) fn post(&self, pty_id: &PtyId, rendered: String, is_boss: bool) -> bool {
+    pub(crate) fn post(
+        &self,
+        pty_id: &PtyId,
+        rendered: String,
+        passes_emergency_stop: bool,
+    ) -> bool {
         let guard = self.lock();
         let Some(handle) = guard.get(pty_id) else {
             return false;
@@ -116,7 +121,7 @@ impl TerminalMailboxes {
             .tx
             .send(MailboxCommand::Enqueue(QueuedTerminalMessage {
                 rendered,
-                is_boss,
+                passes_emergency_stop,
             }))
             .is_ok()
         {
@@ -131,19 +136,17 @@ impl TerminalMailboxes {
         }
     }
 
-    /// Holds back (when `paused == true`) or releases (`paused == false`) queued non-BOSS
-    /// (`MANAGER`/`PEER`) messages for `pty_id`. BOSS and SYSTEM notices always bypass pause.
-    pub(crate) fn pause_non_boss(&self, pty_id: &PtyId, paused: bool) -> bool {
+    /// Holds back (`held == true`) or releases the queued messages from other units.
+    pub(crate) fn hold_unit_messages(&self, pty_id: &PtyId, held: bool) -> bool {
         self.lock().get(pty_id).is_some_and(|handle| {
             handle
                 .tx
-                .send(MailboxCommand::SetPauseNonBoss(paused))
+                .send(MailboxCommand::HoldUnitMessages(held))
                 .is_ok()
         })
     }
 
-    /// Explicitly marks a fresh terminal as ready (e.g. BOSS clicked "Ready · Deliver Brief")
-    /// without needing to send a stray keystroke into the CLI.
+    /// Marks a fresh terminal as ready without a keystroke in it.
     pub(crate) fn confirm_ready(&self, pty_id: &PtyId) -> Option<TerminalDeliveryStatus> {
         let guard = self.lock();
         let handle = guard.get(pty_id)?;
@@ -181,13 +184,13 @@ impl TerminalMailboxes {
     }
 }
 
-/// Selects the next eligible message from `pending` (respecting `paused_non_boss`), removing it.
+/// Removes and returns the next message that may be typed now.
 fn pop_next_eligible(
     pending: &mut VecDeque<QueuedTerminalMessage>,
-    paused_non_boss: bool,
+    unit_messages_held: bool,
 ) -> Option<(usize, QueuedTerminalMessage)> {
-    let idx = if paused_non_boss {
-        pending.iter().position(|msg| msg.is_boss)?
+    let idx = if unit_messages_held {
+        pending.iter().position(|msg| msg.passes_emergency_stop)?
     } else if pending.is_empty() {
         return None;
     } else {
@@ -236,7 +239,7 @@ async fn deliver(
     let mut state = TerminalInputState::new(Instant::now());
     state.observe_output(subscription.replay_bytes(), Instant::now());
     let mut pending: VecDeque<QueuedTerminalMessage> = VecDeque::new();
-    let mut paused_non_boss = false;
+    let mut unit_messages_held = false;
     let mut tick = tokio::time::interval(POLL);
 
     loop {
@@ -254,7 +257,7 @@ async fn deliver(
                     pending.push_back(message);
                     sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
                 }
-                Some(MailboxCommand::SetPauseNonBoss(paused)) => paused_non_boss = paused,
+                Some(MailboxCommand::HoldUnitMessages(held)) => unit_messages_held = held,
                 Some(MailboxCommand::ConfirmReady) => {
                     awaits_boss_key = false;
                     sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
@@ -279,7 +282,7 @@ async fn deliver(
                 if awaits_boss_key || !state.accepts_message(now, QUIET) {
                     continue;
                 }
-                let Some((idx, message)) = pop_next_eligible(&mut pending, paused_non_boss) else {
+                let Some((idx, message)) = pop_next_eligible(&mut pending, unit_messages_held) else {
                     continue;
                 };
                 match session.write_input(encode_pasted_message(&message.rendered)) {
@@ -314,34 +317,28 @@ async fn deliver(
 mod tests {
     use super::*;
 
+    fn message(rendered: &str, passes_emergency_stop: bool) -> QueuedTerminalMessage {
+        QueuedTerminalMessage {
+            rendered: rendered.to_owned(),
+            passes_emergency_stop,
+        }
+    }
+
     #[test]
-    fn paused_mailbox_holds_non_boss_while_delivering_boss_and_releases_on_unpause() {
+    fn unit_messages_wait_while_held_and_keep_their_order() {
         let mut queue = VecDeque::from([
-            QueuedTerminalMessage {
-                rendered: "peer-1".to_owned(),
-                is_boss: false,
-            },
-            QueuedTerminalMessage {
-                rendered: "boss-halt".to_owned(),
-                is_boss: true,
-            },
-            QueuedTerminalMessage {
-                rendered: "mgr-2".to_owned(),
-                is_boss: false,
-            },
+            message("from-superior", false),
+            message("stop-notice", true),
+            message("from-subordinate", false),
         ]);
 
-        // While paused, only BOSS/SYSTEM messages pop; non-BOSS stay queued in FIFO order.
-        let (_, first) = pop_next_eligible(&mut queue, true).expect("boss message delivered");
-        assert_eq!(first.rendered, "boss-halt");
+        let (_, first) = pop_next_eligible(&mut queue, true).expect("the stop notice passes");
+        assert_eq!(first.rendered, "stop-notice");
         assert!(pop_next_eligible(&mut queue, true).is_none());
-        assert_eq!(queue.len(), 2);
 
-        // Once unpaused, held non-BOSS messages drain in original order.
-        let (_, second) = pop_next_eligible(&mut queue, false).expect("peer-1 released");
-        let (_, third) = pop_next_eligible(&mut queue, false).expect("mgr-2 released");
-        assert_eq!(second.rendered, "peer-1");
-        assert_eq!(third.rendered, "mgr-2");
-        assert!(queue.is_empty());
+        let (_, second) = pop_next_eligible(&mut queue, false).expect("released");
+        let (_, third) = pop_next_eligible(&mut queue, false).expect("released");
+        assert_eq!(second.rendered, "from-superior");
+        assert_eq!(third.rendered, "from-subordinate");
     }
 }
