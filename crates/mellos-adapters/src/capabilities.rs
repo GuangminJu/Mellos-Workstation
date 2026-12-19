@@ -4,7 +4,4 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct AdapterCapabilities {
     pub continue_last_in_dir: bool,
-    /// A session with no conversation to continue opens at the input prompt, with no choice
-    /// screen (folder trust, first-run notice) in front of it.
-    pub fresh_session_starts_at_prompt: bool,
 }

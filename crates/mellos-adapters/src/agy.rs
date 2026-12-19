@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::AgentKind;
 
@@ -39,8 +39,11 @@ impl AgentAdapter for AgyAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: true,
-            fresh_session_starts_at_prompt: true,
         }
+    }
+
+    fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {
+        true
     }
 
     fn build_interactive_launch(

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::AgentKind;
 
@@ -11,15 +12,46 @@ use crate::capabilities::AdapterCapabilities;
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
 /// `--permission-mode bypassPermissions` never prompts, `--continue` resumes the most recent
 /// conversation in the current directory.
+///
+/// Claude Code 2.1 opens a fresh session at the input prompt when two things are on record in
+/// the person's own Claude files; otherwise it opens on a menu whose default is "No, exit":
+/// - `~/.claude.json` has `projects.<dir>.hasTrustDialogAccepted` for the directory or one
+///   above it (keys use forward slashes, and the drive letter's case varies);
+/// - `~/.claude/settings.json` has `skipDangerousModePermissionPrompt`, the accepted warning
+///   of bypass mode.
 #[derive(Debug, Clone)]
 pub struct ClaudeAdapter {
     program: PathBuf,
+    home: Option<PathBuf>,
+}
+
+fn read_json(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn folder_key(path: &str) -> String {
+    path.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+#[must_use]
+pub fn claude_trusts_folder(claude_json: &serde_json::Value, working_dir: &Path) -> bool {
+    let dir = folder_key(&working_dir.to_string_lossy());
+    claude_json["projects"].as_object().is_some_and(|projects| {
+        projects.iter().any(|(folder, project)| {
+            let folder = folder_key(folder);
+            project["hasTrustDialogAccepted"] == true
+                && (dir == folder || dir.starts_with(&format!("{folder}/")))
+        })
+    })
 }
 
 impl Default for ClaudeAdapter {
     fn default() -> Self {
         Self {
             program: PathBuf::from("claude"),
+            home: std::env::var_os("USERPROFILE").map(PathBuf::from),
         }
     }
 }
@@ -32,8 +64,18 @@ impl AgentAdapter for ClaudeAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: true,
-            fresh_session_starts_at_prompt: false,
         }
+    }
+
+    fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool {
+        let Some(home) = &self.home else {
+            return false;
+        };
+        let bypass_accepted = read_json(&home.join(".claude").join("settings.json"))
+            .is_some_and(|settings| settings["skipDangerousModePermissionPrompt"] == true);
+        bypass_accepted
+            && read_json(&home.join(".claude.json"))
+                .is_some_and(|claude_json| claude_trusts_folder(&claude_json, working_dir))
     }
 
     fn build_interactive_launch(

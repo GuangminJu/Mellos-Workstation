@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::{AgentKind, CustomAgentName};
 use serde::Deserialize;
@@ -173,8 +173,11 @@ impl AgentAdapter for GenericAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: self.spec.continue_args.is_some(),
-            fresh_session_starts_at_prompt: false,
         }
+    }
+
+    fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {
+        false
     }
 
     fn build_interactive_launch(

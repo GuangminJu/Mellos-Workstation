@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
@@ -166,6 +166,9 @@ impl LaunchSpec {
 pub trait AgentAdapter: fmt::Debug + Send + Sync {
     fn kind(&self) -> AgentKind;
     fn capabilities(&self) -> AdapterCapabilities;
+    /// Whether a session with no conversation to continue opens in `working_dir` at the input
+    /// prompt, with no choice screen (folder trust, first-run notice) in front of it.
+    fn fresh_session_starts_at_prompt(&self, working_dir: &Path) -> bool;
     fn build_interactive_launch(
         &self,
         request: &LaunchRequest,

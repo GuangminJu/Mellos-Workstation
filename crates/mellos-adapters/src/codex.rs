@@ -72,8 +72,11 @@ impl AgentAdapter for CodexAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             continue_last_in_dir: true,
-            fresh_session_starts_at_prompt: false,
         }
+    }
+
+    fn fresh_session_starts_at_prompt(&self, _working_dir: &Path) -> bool {
+        false
     }
 
     fn build_interactive_launch(

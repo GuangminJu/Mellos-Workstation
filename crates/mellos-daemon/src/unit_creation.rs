@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
@@ -65,6 +67,19 @@ impl Orchestrator {
             ))
         })?;
 
+        if let Some(file) = dir
+            .segments()
+            .scan(PathBuf::from(repo_root.as_str()), |path, segment| {
+                path.push(segment);
+                Some(path.clone())
+            })
+            .find(|path| path.is_file())
+        {
+            return Err(refused(format!(
+                "'{}' is a file, so '{dir}' cannot be a directory",
+                file.display()
+            )));
+        }
         write_unit_files(&repo_root, &node, &req.mission)
             .map_err(|err| ApiError::internal(format!("cannot write the unit's files: {err}")))?;
         self.reload_workspace(workspace_id)?;

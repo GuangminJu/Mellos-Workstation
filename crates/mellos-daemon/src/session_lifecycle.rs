@@ -387,12 +387,10 @@ impl Orchestrator {
         } else {
             SessionStartMode::Fresh
         };
-        // Agent CLIs open a fresh session on a choice screen (folder trust, first-run notices)
-        // whose default an injected Enter would pick; Claude's defaults to "No, exit". A
-        // continued session in the same directory starts at the input prompt, and so does a
-        // fresh one of an agent that is launched with its directory already trusted.
-        let awaits_boss_key =
-            start_mode == SessionStartMode::Fresh && !caps.fresh_session_starts_at_prompt;
+        // An injected Enter would pick the default of a choice screen in front of the prompt;
+        // a continued session in the same directory has none.
+        let awaits_boss_key = start_mode == SessionStartMode::Fresh
+            && !adapter.fresh_session_starts_at_prompt(&working_dir);
 
         let launch_id = generate_non_empty_id("launch");
         let daemon_url =

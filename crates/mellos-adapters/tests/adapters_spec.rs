@@ -6,7 +6,7 @@ use mellos_adapters::adapter::{
     resolve_adapter,
 };
 use mellos_adapters::agy::AgyAdapter;
-use mellos_adapters::claude::ClaudeAdapter;
+use mellos_adapters::claude::{ClaudeAdapter, claude_trusts_folder};
 use mellos_adapters::codex::{CodexAdapter, resolve_windows_codex_command};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
 use mellos_core::data::node::{AgentKind, NodeId};
@@ -134,4 +134,19 @@ env = { AIDER_DARK_MODE = "true" }
         LoopbackDaemonUrl::parse("http://0.0.0.0:47890"),
         Err(AdapterError::InvalidDaemonUrl { .. })
     ));
+}
+
+#[test]
+fn claude_trusts_a_folder_it_accepted_and_the_folders_under_it() {
+    let claude_json = serde_json::json!({
+        "projects": {
+            "d:/GTA7": { "hasTrustDialogAccepted": true },
+            "D:/Other": { "hasTrustDialogAccepted": false }
+        }
+    });
+    let trusts = |dir: &str| claude_trusts_folder(&claude_json, std::path::Path::new(dir));
+    assert!(trusts(r"D:\GTA7"));
+    assert!(trusts(r"D:\GTA7\Simulation\Physics"));
+    assert!(!trusts(r"D:\GTA7-copy"));
+    assert!(!trusts(r"D:\Other"));
 }
