@@ -178,6 +178,13 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
     }
     let _ = writeln!(
         out,
+        "- Open a topic in loose words before you make it precise: say roughly what you are \
+         after and ask what the other unit makes of it. What comes back shows you how it sees \
+         the matter and whether it understood you, and it keeps you from being too sure of your \
+         own first idea. Settle the details after that."
+    );
+    let _ = writeln!(
+        out,
         "- When you are asked something you can answer, answer it yourself. Pass up what you \
          cannot answer, and attach your own view of it."
     );
