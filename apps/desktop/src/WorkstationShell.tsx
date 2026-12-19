@@ -272,7 +272,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         <div className="connection-banner brake">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
             <OctagonAlert size={14} />
-            EMERGENCY BRAKE ENGAGED — All managed agent file writes are globally paused.
+            EMERGENCY BRAKE ENGAGED — Agents were told to stop; agent-to-agent messages and work order completion are held. Agent processes keep running.
             {state.tree.workspace.emergency_brake_reason
               ? ` (${state.tree.workspace.emergency_brake_reason})`
               : ''}

@@ -56,12 +56,21 @@ pnpm build
 mellos init .               # 在仓库根生成最小可用的 .mellos/ 治理文件
 mellos daemon start         # 确保本机 mellosd 在运行
 mellos open <path>          # 打开或附着到管辖 <path> 的目录负责人的活对话
-mellos topology             # 查看目录组织拓扑与当前告警
 mellos tools                # 列出全部治理工具及其 JSON Schema
 mellos shell-install        # 注册资源管理器右键菜单（HKCU，免管理员）
 ```
 
-每个子命令的参数见 `mellos <command> --help`。
+每个子命令的参数见 `mellos <command> --help`。`thought`、`status`、`dir`、`order`、`waiver`、`topology`、`build`、`tool` 是给受管 Agent 用的，需要守护进程签发的 `MELLOS_TOKEN`，人直接运行会报错。
+
+## 信任模型
+
+用之前请先知道这三点：
+
+- **Agent 默认关闭权限确认。** `claude` 以 `--permission-mode bypassPermissions` 启动，`agy` 以 `--dangerously-skip-permissions` 启动，`codex` 以 `--dangerously-bypass-approvals-and-sandbox` 启动。它们能以你的身份读写这台机器上你能读写的一切。
+- **治理防失误，不防被劫持的 Agent。** 目录模式、Scope Gate、工单和裁决是为了让配合但会犯错的 Agent 不越界、不悄悄降低质量。Agent 和你是同一个操作系统用户，被提示注入的 Agent 可以读到 `%LOCALAPPDATA%\mellos\daemon.key` 并冒用 BOSS 的裁决接口。不要让 Agent 处理你不信任的内容。
+- **急停不会挂起进程。** 它要求每个 Agent 停手，暂存 Agent 之间的消息并阻断工单完结；Agent 进程仍在运行，你可以继续和它对话。
+
+想收紧某个节点，在它的 `.mellos/node.toml` 里设 `git_mode = "per_node_worktree"`（独立工作树），或 `agent_sandbox = true`（启用 `codex` / `agy` 自带的沙盒；`claude` 没有目录沙盒，设了会拒绝启动）。
 
 ## 许可证
 

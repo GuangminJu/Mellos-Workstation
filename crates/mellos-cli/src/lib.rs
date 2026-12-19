@@ -368,6 +368,11 @@ pub async fn run_cli(cli: Cli) -> i32 {
             match run_init_command(&options) {
                 Ok(outcome) => {
                     print_json(&outcome);
+                    eprintln!(
+                        "mellos init: agents are launched with their approval prompts disabled. \
+                         Governance guards against mistakes, not against a hijacked agent; \
+                         see the trust model section of the README before opening a node."
+                    );
                     0
                 }
                 Err(err) => {

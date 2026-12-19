@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hint::black_box;
 use std::io::{Read, Write};
@@ -110,6 +110,7 @@ pub struct SpawnSpec {
     cwd: Option<PathBuf>,
     dimensions: PtyDimensions,
     env: BTreeMap<String, String>,
+    withheld_env: BTreeSet<String>,
     secret_env: Vec<SecretEnvEntry>,
     utf8_defaults: bool,
     ring_capacity: NonZeroUsize,
@@ -126,6 +127,7 @@ impl SpawnSpec {
             cwd: None,
             dimensions: PtyDimensions::default(),
             env: BTreeMap::new(),
+            withheld_env: BTreeSet::new(),
             secret_env: Vec::new(),
             utf8_defaults: true,
             ring_capacity: NonZeroUsize::new(DEFAULT_RING_CAPACITY_BYTES)
@@ -168,6 +170,13 @@ impl SpawnSpec {
     #[must_use]
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(key.into(), value.into());
+        self
+    }
+
+    /// Keeps a variable of the spawning process out of the child's environment.
+    #[must_use]
+    pub fn without_inherited_env(mut self, key: impl Into<String>) -> Self {
+        self.withheld_env.insert(key.into());
         self
     }
 
@@ -286,6 +295,9 @@ pub fn spawn_conpty(spec: &SpawnSpec) -> Result<SpawnedConPty, SpawnError> {
     }
     if let Some(cwd) = &spec.cwd {
         cmd.cwd(cwd);
+    }
+    for key in &spec.withheld_env {
+        cmd.env_remove(key);
     }
     for (key, val) in spec.effective_public_env() {
         cmd.env(key, val);

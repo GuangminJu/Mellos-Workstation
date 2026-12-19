@@ -39,7 +39,7 @@
 #### 已纳入 v1.0 必做的 10 项高 ROI 生产能力
 1. **串行 / Singleflight 构建与测试执行器 + 编译器错误归属溯源**：`mellosd` 串行化构建/测试任务避免重型构建锁互踩，并用 `resolve_owner` 将编译/测试报错路径精准归因到“本节点自错”或“跨节点/契约破坏”。
 2. **多工作区守护进程隔离 + `.git/HEAD` 分支切换监听**：单 `mellosd` 隔离服务多仓库，会话按 **`(workspace_id, branch, node_id)`** 复合键索引，切分支时自动感知并隔离旧分支会话，杜绝跨分支上下文串台。
-3. **最大并发活跃 Agent 上限 + 唤醒策略 + 顶栏急停开关（Emergency Brake）**：可配 `max_active_agents` 与唤醒淘汰/排队策略；顶栏常驻醒目急停按钮一键冻结全部写入并持久化。
+3. **最大并发活跃 Agent 上限 + 唤醒策略 + 顶栏急停开关（Emergency Brake）**：可配 `max_active_agents` 与唤醒淘汰/排队策略；顶栏常驻醒目急停按钮一键要求全部 Agent 停手、暂存非 BOSS 消息并阻断工单完结（不挂起 Agent 进程，BOSS 仍可与其对话），状态持久化。
 4. **优雅交接（`<= 10` 行 `HANDOFF.md`）+ 429/崩溃一键故障切换（Failover Hot-Swap）**：上下文膨胀时一键浓缩 `<= 10` 行交接单清爽重开；遇到限流 `429` 或进程崩溃时一键无缝切到备用 Agent（`fallback_agents`）。
 5. **崩溃/重启战场持久化（SQLite WAL）**：断电或重启后完整恢复脉搏树红黄状态、未处理警报、待批事项、工单与各节点可恢复 `session_id`。
 6. **轻量关联工单（`group_id`）**：工单增加可选 `group_id` 字段，把一次契约升级及多个下游适配工单轻量串联，无需重型分布式事务。
@@ -263,6 +263,7 @@ public_api_globs = ["Public/**/*.h"]
 
 ### 2. 双凭证路由隔离、安全边界实话实说与自动认知同步
 - **双凭证通道隔离与诚实信任边界**：Agent 进程仅接收内存绑定 `(workspace_id, branch, node_id, launch_id)` 的随机 `MELLOS_TOKEN`（`SessionToken` 编译期禁止明文打印与序列化），只能访问 `POST /api/v1/agent/tool/:name`；UI 与管理 CLI 持有 `%LOCALAPPDATA%\mellos\daemon.key`（当前用户 ACL、`X-Mellos-Key`）访问管理接口。该机制严格阻断浏览器/跨源 CSRF 与 Agent 误调 BOSS 接口；同时诚实声明：若未启用独立 OS 沙盒/容器，同操作系统用户下的本地进程在文件系统层面共享用户权限，因此代码写边界的最终防线由 `per_node_worktree` / Agent 原生沙盒 + 不可绕过的 **Scope Gate** 承担。
+- **信任模型（2026-12-19 拍板：好用为主，协作模型）**：Agent 被视为会犯错但配合的协作者，治理防的是失误、越界与质量下滑，**不防被劫持的 Agent**。Agent 与 BOSS 同为一个操作系统用户且默认关闭权限确认，能读到 `daemon.key` 的进程就能冒用 BOSS 的裁决接口（批准豁免/删除、解除急停、覆盖构建命令），双凭证隔离挡不住这一点。守护进程只做到最小暴露：`MELLOS_DAEMON_KEY`、`MELLOS_DATA_DIR`、`MELLOS_RUNTIME_DIR` 不进入 Agent 环境，Agent 只拿到自己的 `MELLOS_TOKEN` 与 `MELLOS_DAEMON_URL`。需要硬边界时，方向是让 Agent 以独立操作系统身份或容器运行，而不是换一种方式藏密钥。
 - **自动补全触发上下文与截图附件**：无论右键目录、简报卡发言还是语音指令，系统自动构造结构化信封（含可选 `Ctrl+V` 截图路径）：
   ```text
   [MELLOS EVENT | WHO: BOSS (brief_card) | TRIGGER: AGame/Source/GameCore/Combat | ACTIVE_ORDER: ord_12]

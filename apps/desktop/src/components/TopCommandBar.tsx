@@ -217,7 +217,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
         <button
           type="button"
           className={`btn danger ${emergencyActive ? 'engaged' : ''}`}
-          title="Emergency Brake — Pause all active agent write operations immediately"
+          title="Emergency Brake — Tell every agent to stop, and hold agent-to-agent messages and work order completion"
           onClick={onToggleEmergencyBrake}
         >
           <OctagonAlert size={13} />

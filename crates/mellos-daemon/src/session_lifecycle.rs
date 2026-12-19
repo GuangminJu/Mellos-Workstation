@@ -39,6 +39,7 @@ use crate::git_ops::{
 };
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext};
+use crate::runtime_files::DAEMON_PRIVATE_ENV;
 use crate::scope_gate_run::snapshot_baseline_external_digests;
 use crate::security::AgentPrincipal;
 use crate::terminal_delivery::QueuedTerminalMessage;
@@ -666,7 +667,7 @@ impl Orchestrator {
     ) -> Result<WakeNodeResponse, ApiError> {
         let now = now_timestamp_ms();
         let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
-        let spawn_spec = self.build_spawn_spec(&prep)?;
+        let spawn_spec = build_spawn_spec(&prep)?;
 
         let session = self
             .pty_registry
@@ -720,26 +721,6 @@ impl Orchestrator {
             cold_start_diff_injected: prep.cold_start_diff_injected,
             evicted_node_id,
         })
-    }
-
-    fn build_spawn_spec(&self, prep: &PreparedNodeLaunch) -> Result<SpawnSpec, ApiError> {
-        let mut spawn_spec = SpawnSpec::new(&prep.launch_spec.program.display().to_string())
-            .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
-            .with_args(prep.launch_spec.args.clone())
-            .with_cwd(prep.launch_spec.working_dir.clone())
-            .with_env(
-                "MELLOS_RUNTIME_DIR".to_owned(),
-                self.paths.data_dir.display().to_string(),
-            );
-        for (k, v) in &prep.launch_spec.env {
-            spawn_spec = spawn_spec.with_env(k.clone(), v.clone());
-        }
-        for secret in &prep.launch_spec.secret_env {
-            let entry = SecretEnvEntry::parse(secret.key(), secret.expose_for_process_spawn())
-                .map_err(|err| ApiError::internal(format!("secret env error: {err}")))?;
-            spawn_spec = spawn_spec.with_secret_env(entry);
-        }
-        Ok(spawn_spec)
     }
 
     fn record_spawned_node_state(
@@ -1199,6 +1180,25 @@ struct PreparedNodeLaunch {
     /// Rendered envelopes typed into the terminal once it is ready.
     first_messages: Vec<QueuedTerminalMessage>,
     cold_start_diff_injected: bool,
+}
+
+fn build_spawn_spec(prep: &PreparedNodeLaunch) -> Result<SpawnSpec, ApiError> {
+    let mut spawn_spec = SpawnSpec::new(&prep.launch_spec.program.display().to_string())
+        .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
+        .with_args(prep.launch_spec.args.clone())
+        .with_cwd(prep.launch_spec.working_dir.clone());
+    for key in DAEMON_PRIVATE_ENV {
+        spawn_spec = spawn_spec.without_inherited_env(key);
+    }
+    for (k, v) in &prep.launch_spec.env {
+        spawn_spec = spawn_spec.with_env(k.clone(), v.clone());
+    }
+    for secret in &prep.launch_spec.secret_env {
+        let entry = SecretEnvEntry::parse(secret.key(), secret.expose_for_process_spawn())
+            .map_err(|err| ApiError::internal(format!("secret env error: {err}")))?;
+        spawn_spec = spawn_spec.with_secret_env(entry);
+    }
+    Ok(spawn_spec)
 }
 
 fn text_sha256(text: &str) -> [u8; 32] {

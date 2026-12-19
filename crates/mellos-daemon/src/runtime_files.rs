@@ -15,6 +15,10 @@ pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LOOPBACK_HOST: &str = "127.0.0.1";
 pub const DEFAULT_DAEMON_PORT: u16 = 47890;
 pub const MAX_SCREENSHOT_BYTES: usize = 20 * 1024 * 1024;
+/// Variables that hold the BOSS key or locate its file. Agents report back with their own
+/// `MELLOS_TOKEN` and `MELLOS_DAEMON_URL`, so none of these reach an agent's environment.
+pub const DAEMON_PRIVATE_ENV: [&str; 3] =
+    ["MELLOS_DAEMON_KEY", "MELLOS_DATA_DIR", "MELLOS_RUNTIME_DIR"];
 
 #[derive(Debug, Error)]
 pub enum RuntimeFileError {
