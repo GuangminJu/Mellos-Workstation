@@ -3,12 +3,13 @@ import type { MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
 import type { UnitNode, UnitTree as UnitTreeData, UnmanagedDir } from '../domain/tree';
 import { t } from '../i18n/translate';
-import { flattenUnitTree } from '../rules/unitTreeLayout';
+import { flattenUnitTree, type UnitTreeMode } from '../rules/unitTreeLayout';
 import { RuntimeDot, runtimeLabel } from './RuntimeBadge';
 
 export interface UnitTreeProps {
   readonly tree: UnitTreeData | null;
   readonly selectedNodeId: NodeId | null;
+  readonly mode: UnitTreeMode;
   readonly toggledDirs: ReadonlySet<string>;
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onToggleDir: (relDir: string) => void;
@@ -20,7 +21,7 @@ const INDENT_STEP_PX = 16;
 const ROW_INSET_PX = 8;
 
 export function UnitTree(props: UnitTreeProps) {
-  const { tree, selectedNodeId, toggledDirs, onSelectNode, onToggleDir, onOpenUnitMenu, onMakeUnit } =
+  const { tree, selectedNodeId, mode, toggledDirs, onSelectNode, onToggleDir, onOpenUnitMenu, onMakeUnit } =
     props;
 
   if (!tree) {
@@ -33,7 +34,7 @@ export function UnitTree(props: UnitTreeProps) {
 
   return (
     <div className="unit-tree" role="tree" aria-label={t('Units')}>
-      {flattenUnitTree(tree, toggledDirs).map((row) => {
+      {flattenUnitTree(tree, toggledDirs, mode).map((row) => {
         const paddingLeft = ROW_INSET_PX + row.depth * INDENT_STEP_PX;
 
         const chevron = (

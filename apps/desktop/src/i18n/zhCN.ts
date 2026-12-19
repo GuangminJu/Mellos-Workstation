@@ -34,6 +34,9 @@ export const zhCN: Readonly<Record<string, string>> = {
 
   Units: '单元',
   '{count} running': '{count} 个运行中',
+  Folders: '目录',
+  'Only the units, each under its superior': '只显示单元，每个单元排在它的上级下面',
+  'Every folder of the project, as it lies on disk': '项目的全部文件夹，按磁盘上的结构显示',
   Working: '工作中',
   Waiting: '等待中',
   'Not running': '未运行',

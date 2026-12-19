@@ -132,18 +132,23 @@ describe('unit tree rows', () => {
     };
     const describeRow = (row: ReturnType<typeof flattenUnitTree>[number]) =>
       row.kind === 'unit' ? `${row.depth}:${row.node.id}` : `${row.depth}:[${row.name}]`;
-    expect(flattenUnitTree(tree, new Set()).map(describeRow)).toEqual([
+    expect(flattenUnitTree(tree, new Set(), 'units').map(describeRow)).toEqual([
+      '0:.',
+      '1:source',
+      '2:source/core',
+    ]);
+    expect(flattenUnitTree(tree, new Set(), 'directories').map(describeRow)).toEqual([
       '0:.',
       '1:[docs]',
       '1:source',
       '2:source/core',
       '2:[tools]',
     ]);
-    expect(flattenUnitTree(tree, new Set(['source/tools', 'source'])).map(describeRow)).toEqual([
+    expect(flattenUnitTree(tree, new Set(['source/tools', 'source']), 'directories').map(describeRow)).toEqual([
       '0:.',
       '1:[docs]',
       '1:source',
     ]);
-    expect(flattenUnitTree(tree, new Set(['docs'])).map(describeRow)).toContain('2:[img]');
+    expect(flattenUnitTree(tree, new Set(['docs']), 'directories').map(describeRow)).toContain('2:[img]');
   });
 });

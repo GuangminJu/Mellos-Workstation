@@ -8,6 +8,7 @@ import { TreeContextMenu, type UnitMenuCommand } from './components/TreeContextM
 import { UnitInspector } from './components/UnitInspector';
 import { UnitTerminalPane } from './components/UnitTerminalPane';
 import { UnitTree } from './components/UnitTree';
+import { UNIT_TREE_MODES, type UnitTreeMode } from './rules/unitTreeLayout';
 import { findUnit, type UnitNode } from './domain/tree';
 import { saveLanguage } from './i18n/languageSetting';
 import { t } from './i18n/translate';
@@ -25,6 +26,16 @@ interface NewUnitDraft {
   readonly existingRelDir: string | null;
 }
 
+const TREE_MODE_LABEL: Record<UnitTreeMode, string> = {
+  units: 'Units',
+  directories: 'Folders',
+};
+
+const TREE_MODE_HINT: Record<UnitTreeMode, string> = {
+  units: 'Only the units, each under its superior',
+  directories: 'Every folder of the project, as it lies on disk',
+};
+
 export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const webglPoolRef = useRef<WebglContextPool | null>(null);
   if (!webglPoolRef.current) {
@@ -41,6 +52,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const { state } = session;
   const { tree } = state;
 
+  const [treeMode, setTreeMode] = useState<UnitTreeMode>('units');
   const [toggledDirs, setToggledDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [unitMenu, setUnitMenu] = useState<{
     readonly x: number;
@@ -168,7 +180,21 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
       <div className="workspace-body">
         <aside className="left-pane">
           <div className="pane-header">
-            <span className="pane-title">{t('Units')}</span>
+            <div className="mode-switch" role="tablist">
+              {UNIT_TREE_MODES.map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === treeMode}
+                  className={mode === treeMode ? 'selected' : ''}
+                  title={t(TREE_MODE_HINT[mode])}
+                  onClick={() => setTreeMode(mode)}
+                >
+                  {t(TREE_MODE_LABEL[mode])}
+                </button>
+              ))}
+            </div>
             {tree && (
               <span className="pane-count tabular">
                 {t('{count} running', {
@@ -181,6 +207,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             <UnitTree
               tree={tree}
               selectedNodeId={state.selectedNodeId}
+              mode={treeMode}
               toggledDirs={toggledDirs}
               onSelectNode={session.selectNode}
               onToggleDir={toggleDir}
