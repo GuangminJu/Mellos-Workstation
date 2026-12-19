@@ -47,12 +47,11 @@ pub struct NodeLiveState {
     pub session_id: Option<NonEmptyText>,
     /// The agent of that last launch: only the same agent can continue its conversation.
     pub session_agent: Option<AgentKind>,
-    pub last_active_at: TimestampMs,
 }
 
 impl NodeLiveState {
     #[must_use]
-    pub const fn never_launched(now: TimestampMs) -> Self {
+    pub const fn never_launched() -> Self {
         Self {
             runtime_state: NodeRuntimeState::Dormant,
             status_summary: None,
@@ -60,7 +59,6 @@ impl NodeLiveState {
             active_pty_id: None,
             session_id: None,
             session_agent: None,
-            last_active_at: now,
         }
     }
 
@@ -72,7 +70,6 @@ impl NodeLiveState {
             active_pty_id: None,
             session_id: record.session_id,
             session_agent: Some(record.agent),
-            last_active_at: record.updated_at,
         }
     }
 }
@@ -321,7 +318,7 @@ impl Orchestrator {
             .into_iter()
             .map(|session| (session.node_id.clone(), NodeLiveState::from_stored(session)))
             .collect();
-        sync_node_runtime_map(&loaded, &mut nodes_runtime, now);
+        sync_node_runtime_map(&loaded, &mut nodes_runtime);
 
         let watcher = match spawn_config_watcher(
             workspace_id.clone(),
@@ -410,7 +407,7 @@ impl Orchestrator {
                 Ok(config) => {
                     ws.config = config;
                     ws.topology_error = None;
-                    sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime, now)
+                    sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime)
                 }
                 Err(err) => {
                     ws.topology_error = Some(err.to_string());
@@ -537,13 +534,6 @@ fn build_workspace_summary(ws: &WorkspaceContext) -> WorkspaceSummaryDto {
         boss_familiarity: ws.boss_familiarity,
         emergency_brake_active: ws.emergency_brake_active,
         emergency_brake_reason: ws.emergency_brake_reason.clone(),
-        max_active_agents: ws.config.project.concurrency.max_active_agents.get(),
-        active_agent_count: ws
-            .nodes_runtime
-            .values()
-            .filter(|live| live.active_pty_id.is_some())
-            .count(),
-        wake_policy: ws.config.project.concurrency.wake_policy,
     }
 }
 
@@ -552,7 +542,6 @@ fn build_workspace_summary(ws: &WorkspaceContext) -> WorkspaceSummaryDto {
 fn sync_node_runtime_map(
     config: &LoadedWorkspaceConfig,
     runtime: &mut BTreeMap<NodeId, NodeLiveState>,
-    now: TimestampMs,
 ) -> Vec<(NodeId, PtyId)> {
     let mut orphaned = Vec::new();
     runtime.retain(|node_id, live| {
@@ -565,7 +554,7 @@ fn sync_node_runtime_map(
     for node in config.topology.nodes() {
         runtime
             .entry(node.id().clone())
-            .or_insert_with(|| NodeLiveState::never_launched(now));
+            .or_insert_with(NodeLiveState::never_launched);
     }
     orphaned
 }

@@ -56,10 +56,6 @@ export function decodeWorkspaceSummary(
   if (!emergencyBrakeActive.ok) return emergencyBrakeActive;
   const emergencyBrakeReason = readNullableString(rec.value, 'emergency_brake_reason', path);
   if (!emergencyBrakeReason.ok) return emergencyBrakeReason;
-  const maxActiveAgents = readNumber(rec.value, 'max_active_agents', path);
-  if (!maxActiveAgents.ok) return maxActiveAgents;
-  const activeAgentCount = readNumber(rec.value, 'active_agent_count', path);
-  if (!activeAgentCount.ok) return activeAgentCount;
 
   return ok({
     id: id.value,
@@ -68,8 +64,6 @@ export function decodeWorkspaceSummary(
     boss_familiarity: bossFamiliarity.value,
     emergency_brake_active: emergencyBrakeActive.value,
     emergency_brake_reason: emergencyBrakeReason.value,
-    max_active_agents: maxActiveAgents.value,
-    active_agent_count: activeAgentCount.value,
   });
 }
 

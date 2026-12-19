@@ -171,11 +171,10 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         <aside className="left-pane">
           <div className="pane-header">
             <span className="pane-title">{t('Units')}</span>
-            {workspace && (
+            {tree && (
               <span className="pane-count tabular">
-                {t('{active}/{max} running', {
-                  active: workspace.active_agent_count,
-                  max: workspace.max_active_agents,
+                {t('{count} running', {
+                  count: tree.nodes.filter((node) => node.active_pty_id !== null).length,
                 })}
               </span>
             )}

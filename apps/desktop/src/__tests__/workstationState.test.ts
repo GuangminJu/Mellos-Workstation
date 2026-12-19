@@ -44,8 +44,6 @@ const TREE: TreeSnapshot = {
     boss_familiarity: null,
     emergency_brake_active: false,
     emergency_brake_reason: null,
-    max_active_agents: 4,
-    active_agent_count: 0,
   },
   nodes: [unit(ROOT, null, [SOURCE]), unit(SOURCE, ROOT, [CORE]), unit(CORE, SOURCE, [])],
   unmanaged_dirs: [{ rel_dir: 'source/tools', owner_node_id: SOURCE }],

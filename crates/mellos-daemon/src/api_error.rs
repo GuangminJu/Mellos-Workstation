@@ -13,7 +13,6 @@ pub enum ApiErrorCode {
     PtyNotFound,
     InvalidRequest,
     TopologyValidationFailed,
-    ConcurrencyCapReached,
     AgentUnavailable,
     InternalError,
 }
@@ -29,7 +28,6 @@ impl ApiErrorCode {
             Self::PtyNotFound => "PTY_NOT_FOUND",
             Self::InvalidRequest => "INVALID_REQUEST",
             Self::TopologyValidationFailed => "TOPOLOGY_VALIDATION_FAILED",
-            Self::ConcurrencyCapReached => "CONCURRENCY_CAP_REACHED",
             Self::AgentUnavailable => "AGENT_UNAVAILABLE",
             Self::InternalError => "INTERNAL_ERROR",
         }

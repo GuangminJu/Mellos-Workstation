@@ -1,7 +1,6 @@
 use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
 use mellos_core::data::paths::RelDirPath;
-use mellos_core::data::project::WakePolicy;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
@@ -34,9 +33,6 @@ pub struct WorkspaceSummaryDto {
     pub boss_familiarity: Option<BossFamiliarity>,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<NonEmptyText>,
-    pub max_active_agents: u16,
-    pub active_agent_count: usize,
-    pub wake_policy: WakePolicy,
 }
 
 /// The part of a unit that changes while the workspace runs.

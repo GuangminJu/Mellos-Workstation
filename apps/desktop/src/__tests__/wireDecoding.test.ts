@@ -16,9 +16,6 @@ const WORKSPACE = {
   boss_familiarity: null,
   emergency_brake_active: false,
   emergency_brake_reason: null,
-  max_active_agents: 4,
-  active_agent_count: 1,
-  wake_policy: 'lru_evict',
 };
 
 const ROOT_NODE = {
@@ -90,7 +87,6 @@ describe('tree snapshot', () => {
     const tree = decodeTreeSnapshot(TREE, 'tree');
     expect(tree.ok).toBe(true);
     if (!tree.ok) return;
-    expect(tree.value.workspace.max_active_agents).toBe(4);
     expect(tree.value.nodes.map((node) => node.runtime_state)).toEqual(['Working', 'Dormant']);
     expect(tree.value.nodes[0]?.status_summary).toBe('Planning the traffic rewrite');
     expect(tree.value.nodes[1]?.agent).toBeNull();

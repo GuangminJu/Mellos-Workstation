@@ -1,6 +1,2 @@
 schema_version = 1
 name = "Mellos Workstation"
-
-[concurrency]
-max_active_agents = 4
-wake_policy = "lru_evict"

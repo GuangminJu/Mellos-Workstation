@@ -37,7 +37,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Interface language, also told to every agent when it starts': '界面语言，Agent 启动时也会被告知',
 
   Units: '单元',
-  '{active}/{max} running': '{active}/{max} 运行中',
+  '{count} running': '{count} 个运行中',
   Working: '工作中',
   Waiting: '等待中',
   'Not running': '未运行',

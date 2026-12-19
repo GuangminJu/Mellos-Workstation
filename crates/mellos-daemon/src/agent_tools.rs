@@ -54,13 +54,6 @@ impl Orchestrator {
     ) -> Result<AgentToolResponse, ApiError> {
         let workspace_id = &principal.workspace_id;
         let caller = &principal.node_id;
-        // An agent that just used a tool is not the one to stop when room is needed for another.
-        self.with_workspace_mut(workspace_id, |ws| {
-            if let Some(live) = ws.nodes_runtime.get_mut(caller) {
-                live.last_active_at = now_timestamp_ms();
-            }
-            Ok(())
-        })?;
         let result = match tool_name {
             "tell_superior" => {
                 let input: TellSuperiorInput = parse_input(payload)?;

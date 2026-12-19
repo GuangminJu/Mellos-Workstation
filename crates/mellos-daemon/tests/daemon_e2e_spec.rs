@@ -69,7 +69,7 @@ fn init_sample_agame_repo(repo_dir: &Path) {
     fs::create_dir_all(repo_dir.join("Source/LegacyScratch")).expect("fixture dir");
     write_file(
         &repo_dir.join(".mellos/project.toml"),
-        "schema_version = 1\nname = \"AGame\"\n\n[concurrency]\nmax_active_agents = 4\nwake_policy = \"lru_evict\"\n",
+        "schema_version = 1\nname = \"AGame\"\n",
     );
     for (dir, id, name, charter) in [
         ("", "root", "AGame", "# Root\nOwn the whole game.\n"),

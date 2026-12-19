@@ -5,7 +5,6 @@ use mellos_core::data::message::{
 };
 use mellos_core::data::node::{ManagedNode, NodeId};
 use mellos_core::data::paths::RelDirPath;
-use mellos_core::data::project::WakePolicy;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::{TreeError, TreeTopology};
@@ -45,19 +44,14 @@ fn content(body: &str) -> MessageContent {
 
 #[test]
 fn config_files_parse_to_the_documented_keys_and_reject_any_other_key_by_name() {
-    let project = parse_project_toml(
-        "schema_version = 1\nname = \"GTA7\"\n\n[concurrency]\nmax_active_agents = 4\nwake_policy = \"lru_evict\"\n",
-    )
-    .unwrap();
+    let project = parse_project_toml("schema_version = 1\nname = \"GTA7\"\n").unwrap();
     assert_eq!(project.name.as_str(), "GTA7");
-    assert_eq!(project.concurrency.max_active_agents.get(), 4);
-    assert_eq!(project.concurrency.wake_policy, WakePolicy::LruEvict);
 
     let node = unit("Source/Sim", "sim");
     assert_eq!(node.agent().as_str(), "claude");
 
     let with_section = parse_project_toml(
-        "schema_version = 1\nname = \"GTA7\"\n\n[concurrency]\nmax_active_agents = 4\nwake_policy = \"queue\"\n\n[git]\ndefault_mode = \"single_worktree\"\n",
+        "schema_version = 1\nname = \"GTA7\"\n\n[git]\ndefault_mode = \"single_worktree\"\n",
     );
     let Err(ProjectParseError::Toml { detail }) = with_section else {
         panic!("a [git] section must be rejected, got {with_section:?}");

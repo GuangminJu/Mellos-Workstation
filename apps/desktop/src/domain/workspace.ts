@@ -8,6 +8,4 @@ export interface WorkspaceSummary {
   readonly boss_familiarity: number | null;
   readonly emergency_brake_active: boolean;
   readonly emergency_brake_reason: string | null;
-  readonly max_active_agents: number;
-  readonly active_agent_count: number;
 }

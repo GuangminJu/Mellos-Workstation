@@ -9,7 +9,6 @@ use mellos_core::data::boss_profile::BossProfile;
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::paths::RelDirPath;
-use mellos_core::data::project::WakePolicy;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
@@ -45,7 +44,6 @@ pub struct WakeNodeResponse {
     pub session_id: Option<NonEmptyText>,
     pub agent: AgentKind,
     pub runtime_state: NodeRuntimeState,
-    pub evicted_node_id: Option<NodeId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,16 +89,12 @@ impl Orchestrator {
                         .get(pty_id)
                         .is_some_and(|session| session.is_alive())
             });
-            Ok(alive_pty.map(|pty_id| {
-                live.last_active_at = now;
-                WakeNodeResponse {
-                    node_id: node_id.clone(),
-                    pty_id,
-                    session_id: live.session_id.clone(),
-                    agent: node.agent().clone(),
-                    runtime_state: live.runtime_state,
-                    evicted_node_id: None,
-                }
+            Ok(alive_pty.map(|pty_id| WakeNodeResponse {
+                node_id: node_id.clone(),
+                pty_id,
+                session_id: live.session_id.clone(),
+                agent: node.agent().clone(),
+                runtime_state: live.runtime_state,
             }))
         })?;
         if let Some(running) = running {
@@ -108,8 +102,7 @@ impl Orchestrator {
         }
 
         self.stop_node_session(workspace_id, node_id, now)?;
-        let evicted_node_id = self.enforce_concurrency_cap(workspace_id, node_id, now)?;
-        self.spawn_node_pty(workspace_id, node_id, req, evicted_node_id, now)
+        self.spawn_node_pty(workspace_id, node_id, req, now)
     }
 
     /// Starts the unit's agent when it is not running, so that a message about to be addressed
@@ -177,49 +170,11 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Makes room for `waking_node` under `max_active_agents`: refuses when the policy says so,
-    /// otherwise stops the agent that has been idle longest and returns its unit.
-    fn enforce_concurrency_cap(
-        &self,
-        workspace_id: &WorkspaceId,
-        waking_node: &NodeId,
-        now: TimestampMs,
-    ) -> Result<Option<NodeId>, ApiError> {
-        let victim = self.with_workspace(workspace_id, |ws| {
-            let cap = usize::from(ws.config.project.concurrency.max_active_agents.get());
-            let running: Vec<(&NodeId, TimestampMs)> = ws
-                .nodes_runtime
-                .iter()
-                .filter(|(node_id, live)| *node_id != waking_node && live.active_pty_id.is_some())
-                .map(|(node_id, live)| (node_id, live.last_active_at))
-                .collect();
-            if running.len() < cap {
-                return Ok(None);
-            }
-            match ws.config.project.concurrency.wake_policy {
-                WakePolicy::RejectWhenFull => Err(ApiError::conflict(
-                    ApiErrorCode::ConcurrencyCapReached,
-                    format!("{cap} agents are running, which is the workspace's limit"),
-                    json!({ "max_active_agents": cap, "active_count": running.len() }),
-                )),
-                WakePolicy::LruEvict | WakePolicy::OnDemand | WakePolicy::Queue => Ok(running
-                    .into_iter()
-                    .min_by_key(|(_, last_active_at)| last_active_at.as_epoch_ms())
-                    .map(|(node_id, _)| node_id.clone())),
-            }
-        })?;
-        if let Some(evicted) = &victim {
-            self.stop_node_session(workspace_id, evicted, now)?;
-        }
-        Ok(victim)
-    }
-
     fn spawn_node_pty(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
         req: &WakeNodeRequest,
-        evicted_node_id: Option<NodeId>,
         now: TimestampMs,
     ) -> Result<WakeNodeResponse, ApiError> {
         let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
@@ -260,7 +215,6 @@ impl Orchestrator {
             live.session_id = Some(prep.launch_id.clone());
             live.session_agent = Some(prep.agent.clone());
             live.runtime_state = NodeRuntimeState::Working;
-            live.last_active_at = now;
             self.persist_node_session(ws, node_id, now)?;
             Ok(self.node_runtime_changed_event(ws, node_id))
         })?;
@@ -281,7 +235,6 @@ impl Orchestrator {
             session_id: Some(prep.launch_id),
             agent: prep.agent,
             runtime_state: NodeRuntimeState::Working,
-            evicted_node_id,
         })
     }
 

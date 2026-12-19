@@ -37,10 +37,6 @@ decision timeline, the "apply pending configuration" gate, and the crates `mello
 ```toml
 schema_version = 1
 name = "GTA7"
-
-[concurrency]
-max_active_agents = 4
-wake_policy = "lru_evict"
 ```
 
 `<unit dir>/.mellos/node.toml`
@@ -106,8 +102,7 @@ Every other path that existed before is gone.
 // WorkspaceSummary
 { "id", "name", "repo_root",
   "boss_familiarity": 0..100 | null,
-  "emergency_brake_active": bool, "emergency_brake_reason": string | null,
-  "max_active_agents": number, "active_agent_count": number, "wake_policy": string }
+  "emergency_brake_active": bool, "emergency_brake_reason": string | null }
 
 // TreeSnapshot
 { "workspace": WorkspaceSummary,
@@ -140,8 +135,8 @@ Every other path that existed before is gone.
 
 Sending a message stores it, publishes `MessageSent`, and types it into the recipient's
 terminal in the existing envelope format, saying who it is from and which tool answers it. A
-recipient that is not running is woken first, under the workspace's concurrency limit and wake
-policy, and gets the message when its terminal is ready. While the emergency stop is on,
+recipient that is not running is woken first and gets the message when its terminal is ready.
+Mellos never stops an agent to make room for another; how many run is left to the units. While the emergency stop is on,
 messages between units are held and are delivered when it is released.
 
 ## Events (`/ws/events`)

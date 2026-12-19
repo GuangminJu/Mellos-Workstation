@@ -75,7 +75,7 @@ mellos daemon stop          # 停掉后台服务和全部 Agent
 - `node.toml`：`schema_version`、`id`、`display_name`、`agent`，只有这四项。
 - `CHARTER.md`：这个单元负责什么，自由文本，Agent 启动时会读到自己和所有上级的。
 
-项目根的 `.mellos/project.toml` 另有项目名和 `[concurrency]`（同时运行的 Agent 上限 `max_active_agents`，满了怎么办 `wake_policy`）。出现别的字段会报错并指出是哪个。改了这些文件会自动生效。
+项目根的 `.mellos/project.toml` 只有 `schema_version` 和项目名 `name`。同时运行多少个 Agent 没有上限，Mellos 不会为了腾位置停掉谁；上级派活时自己决定唤醒几个。出现别的字段会报错并指出是哪个。改了这些文件会自动生效。
 
 ## 文件归谁
 

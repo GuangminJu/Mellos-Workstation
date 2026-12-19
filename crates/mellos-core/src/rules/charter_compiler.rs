@@ -112,7 +112,7 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
     if has_subordinates {
         let _ = writeln!(
             out,
-            "- `{mellos} tell-subordinate --to <unit> --body \"...\"` sends a plan or an assignment to one of your direct subordinates."
+            "- `{mellos} tell-subordinate --to <unit> --body \"...\"` sends a plan or an assignment to one of your direct subordinates. A subordinate that is not running is started by the message; each one is a whole agent that costs memory and usage, so start only the ones the work needs now."
         );
     }
     let _ = writeln!(

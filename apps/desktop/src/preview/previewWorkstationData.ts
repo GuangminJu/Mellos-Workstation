@@ -183,8 +183,6 @@ export function createPreviewWorkstationData(now: number): PreviewWorkstationDat
         boss_familiarity: 25,
         emergency_brake_active: false,
         emergency_brake_reason: null,
-        max_active_agents: 4,
-        active_agent_count: 4,
       },
       nodes,
       unmanaged_dirs: [
