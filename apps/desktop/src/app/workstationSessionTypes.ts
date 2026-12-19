@@ -24,7 +24,7 @@ export interface WorkstationSession {
   ) => Promise<boolean>;
   /** Resolves to whether the unit was created. */
   readonly createUnit: (request: NewUnitRequest) => Promise<boolean>;
-  /** Takes effect the next time the unit's agent starts. */
+  /** A running unit is restarted with the new agent. */
   readonly setUnitAgent: (node: UnitNode, agent: string) => void;
   readonly reportError: (text: string) => void;
   readonly clearNotice: () => void;

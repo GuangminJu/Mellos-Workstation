@@ -67,7 +67,7 @@ export function UnitInspector({ tree, node, messages, charter, onSelectNode, onC
               <select
                 className="control-select"
                 aria-label="Agent"
-                title={t('Which agent runs this unit. A change takes effect the next time the unit starts.')}
+                title={t('Which agent runs this unit. Changing it while the unit runs ends that conversation and starts the new agent.')}
                 value={node.agent ?? ''}
                 onChange={(event) => onChangeAgent(node, event.target.value)}
               >

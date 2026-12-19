@@ -97,8 +97,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   'To its superior': '发给上级',
   'To a subordinate': '发给下级',
   'To a peer': '发给同级',
-  'Which agent runs this unit. A change takes effect the next time the unit starts.':
-    '这个单元由哪个 Agent 运行。修改后在该单元下次启动时生效。',
+  'Which agent runs this unit. Changing it while the unit runs ends that conversation and starts the new agent.':
+    '这个单元由哪个 Agent 运行。单元正在运行时修改，会结束当前对话并启动新的 Agent。',
   Charter: '章程',
   'This unit has no charter.': '这个单元没有章程。',
   'Loading…': '加载中…',
