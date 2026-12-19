@@ -9,6 +9,10 @@ name = "mellosd"
 path = "src/main.rs"
 
 [dependencies]
+axum = { version = "0.8", features = ["ws", "multipart"] }
+base64 = "0.23"
+futures-util = "0.3"
+getrandom = "0.2"
 mellos-adapters.workspace = true
 mellos-core.workspace = true
 mellos-metrics.workspace = true
@@ -16,6 +20,18 @@ mellos-pty.workspace = true
 mellos-store.workspace = true
 mellos-voice.workspace = true
 mellos-win-shell.workspace = true
+notify = "8"
+percent-encoding = "2"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio = { version = "1", features = ["full"] }
+toml.workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["charset", "http2", "json", "multipart", "native-tls"] }
+tokio-tungstenite = "0.26"
 
 [lints]
 workspace = true

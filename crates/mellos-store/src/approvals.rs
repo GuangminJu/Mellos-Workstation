@@ -215,6 +215,27 @@ impl<'conn> ApprovalRepository<'conn> {
         Ok(out)
     }
 
+    /// Lists all directory deletion approvals (`pending_boss`, `approved`, `rejected`) for a workspace.
+    pub fn list_all_delete_approvals(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<DirectoryDeleteApproval>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, workspace_id, requested_by_node, target_rel_path, target_node_id,
+                    is_non_empty, is_managed, file_count, reason, status,
+                    decision_note, decided_at_ms, created_at_ms
+             FROM directory_delete_approvals
+             WHERE workspace_id = ?1
+             ORDER BY created_at_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([workspace_id.as_str()], parse_delete_approval_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row??);
+        }
+        Ok(out)
+    }
+
     /// Persists a pending agent `WaiverRequest` (`status = 'pending_boss'`) so War Room triage
     /// survives daemon restarts.
     pub fn insert_waiver_request(

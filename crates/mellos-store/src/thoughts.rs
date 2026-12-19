@@ -156,6 +156,22 @@ impl<'conn> ThoughtRepository<'conn> {
         raw.transpose()
     }
 
+    pub fn get_in_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        id: &ThoughtId,
+    ) -> Result<Option<Thought>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, node_id, level, category, summary, evidence_json, options_json,
+                    related_order_id, status_kind, resolution, resolved_at_ms, created_at_ms
+             FROM thoughts WHERE workspace_id = ?1 AND id = ?2",
+        )?;
+        let raw = stmt
+            .query_row(params![workspace_id.as_str(), id.as_str()], parse_thought_row)
+            .optional()?;
+        raw.transpose()
+    }
+
     /// Loads all thoughts for `(workspace_id, branch)` (including open/watchlist/resolved) for
     /// deterministic pulse reconstruction across daemon restarts.
     pub fn list_for_branch(

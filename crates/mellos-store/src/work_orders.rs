@@ -163,6 +163,26 @@ impl<'conn> WorkOrderRepository<'conn> {
         raw.transpose()
     }
 
+    pub fn get_in_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        id: &WorkOrderId,
+    ) -> Result<Option<WorkOrder>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, group_id, kind, from_node, to_node, title, intent,
+                    acceptance_criteria_json, state_payload_json, round_count,
+                    created_at_ms, updated_at_ms
+             FROM work_orders WHERE workspace_id = ?1 AND id = ?2",
+        )?;
+        let raw = stmt
+            .query_row(
+                params![workspace_id.as_str(), id.as_str()],
+                parse_work_order_row,
+            )
+            .optional()?;
+        raw.transpose()
+    }
+
     pub fn list_for_branch(
         &self,
         workspace_id: &WorkspaceId,
