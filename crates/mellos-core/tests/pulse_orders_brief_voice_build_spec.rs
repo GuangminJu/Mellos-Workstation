@@ -437,7 +437,12 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
                 "2 files changed in Source/GameCore/Inventory".to_owned(),
             ),
             mellos_command: "\"C:/Mellos/mellos.exe\"".to_owned(),
-            boss_language: Some(mellos_core::data::language::BossLanguage::SimplifiedChinese),
+            boss: mellos_core::data::boss_profile::BossProfile {
+                language: Some(mellos_core::data::language::BossLanguage::SimplifiedChinese),
+                familiarity: Some(
+                    mellos_core::data::boss_profile::BossFamiliarity::from_percent(0).unwrap(),
+                ),
+            },
         },
     )
     .expect("compiled brief");
@@ -463,6 +468,7 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
             .markdown
             .contains("The BOSS's language is Simplified Chinese")
     );
+    assert!(brief.markdown.contains("know about 0% of this project"));
     assert!(
         brief
             .markdown

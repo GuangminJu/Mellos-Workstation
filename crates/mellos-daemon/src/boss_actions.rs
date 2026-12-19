@@ -33,6 +33,7 @@ use crate::session_lifecycle::WakeNodeRequest;
 use crate::workspace_loader::{
     node_abs_dir, write_charter_md, write_node_toml, write_project_toml,
 };
+use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::language::BossLanguage;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -840,6 +841,28 @@ impl Orchestrator {
             Ok(())
         })?;
         Ok(mode)
+    }
+
+    /// Records how well the BOSS knows this project. Agents read it when they start.
+    pub fn set_boss_familiarity(
+        &self,
+        workspace_id: &WorkspaceId,
+        familiarity: Option<BossFamiliarity>,
+    ) -> Result<(), ApiError> {
+        let now = now_timestamp_ms();
+        self.with_workspace_mut(workspace_id, |ws| {
+            let conn = self
+                .store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            WorkspaceRepository::new(conn.conn()).update_boss_familiarity(
+                &ws.id,
+                familiarity,
+                now,
+            )?;
+            ws.boss_familiarity = familiarity;
+            Ok(())
+        })
     }
 
     /// Engages or disengages the Emergency Brake (`Pause All`), persisting across restarts.

@@ -127,6 +127,7 @@ fn seed_workspace(
             participation_mode: ParticipationMode::Lead,
             emergency_brake_active: false,
             emergency_brake_reason: None,
+            boss_familiarity: None,
             created_at: now,
             updated_at: now,
         })
@@ -151,6 +152,7 @@ fn seed_pre_crash_battlefield(path: &std::path::Path, ws_id: &WorkspaceId, t1: T
             participation_mode: ParticipationMode::Lead,
             emergency_brake_active: true,
             emergency_brake_reason: Some(NonEmptyText::parse("Reviewing contract churn").unwrap()),
+            boss_familiarity: None,
             created_at: t1,
             updated_at: t1,
         })

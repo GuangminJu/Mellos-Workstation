@@ -3,7 +3,7 @@ use std::fmt::Write;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::data::language::BossLanguage;
+use crate::data::boss_profile::BossProfile;
 use crate::data::node::{DirectoryMode, NodeId};
 use crate::data::text::NonEmptyText;
 use crate::data::tree::TreeTopology;
@@ -28,8 +28,7 @@ pub struct CharterInput {
     pub external_git_diff_summary: Option<String>,
     /// How the agent invokes the `mellos` command, e.g. its absolute path in quotes.
     pub mellos_command: String,
-    /// `None` until the BOSS has chosen a language.
-    pub boss_language: Option<BossLanguage>,
+    pub boss: BossProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -221,8 +220,8 @@ fn append_context_sections(md: &mut String, input: &CharterInput) {
 
     let bin = &input.mellos_command;
     let _ = writeln!(md, "\n## 10. Talking to Mellos");
-    if let Some(language) = input.boss_language {
-        let _ = writeln!(md, "- {}", language.agent_instruction());
+    for instruction in input.boss.agent_instructions() {
+        let _ = writeln!(md, "- {instruction}");
     }
     let _ = writeln!(
         md,

@@ -15,6 +15,7 @@ export interface WorkstationSession {
   readonly selectNode: (nodeId: NodeId) => void;
   readonly toggleSplitTerminal: () => void;
   readonly setParticipationMode: (mode: ParticipationMode) => Promise<void>;
+  readonly setBossFamiliarity: (percent: number | null) => Promise<void>;
   readonly setVoicePolicy: (policy: VoiceAnnouncePolicy) => Promise<void>;
   readonly toggleEmergencyBrake: () => Promise<void>;
   readonly applyDiskGovernance: () => Promise<void>;

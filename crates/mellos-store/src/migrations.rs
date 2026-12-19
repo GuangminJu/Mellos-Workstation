@@ -2,7 +2,10 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+
+const MIGRATION_V3_SQL: &str =
+    "ALTER TABLE workspaces ADD COLUMN boss_familiarity_percent INTEGER;";
 
 const MIGRATION_V2_SQL: &str = "ALTER TABLE sessions ADD COLUMN base_commit TEXT;";
 
@@ -288,6 +291,16 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, strftime('%s', 'now') * 1000)",
             [2_u32],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V3_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, strftime('%s', 'now') * 1000)",
+            [3_u32],
         )?;
         tx.commit()?;
     }

@@ -30,11 +30,14 @@ export interface TopCommandBarProps {
   readonly onSelectWorkspace: (workspaceId: WorkspaceId) => void;
   readonly onSelectView: (view: MainViewKind) => void;
   readonly onChangeParticipation: (mode: ParticipationMode) => void;
+  readonly onChangeBossFamiliarity: (percent: number | null) => void;
   readonly onChangeVoicePolicy: (policy: VoiceAnnouncePolicy) => void;
   readonly onTogglePttModal: () => void;
   readonly onToggleEmergencyBrake: () => void;
   readonly onChangeLanguage: (language: UiLanguage) => void;
 }
+
+const BOSS_FAMILIARITY_STOPS = [0, 25, 50, 75, 100] as const;
 
 type UiVoiceToggle = 'muted' | 'red_and_watched' | 'studio_all';
 
@@ -56,6 +59,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
     onSelectWorkspace,
     onSelectView,
     onChangeParticipation,
+    onChangeBossFamiliarity,
     onChangeVoicePolicy,
     onTogglePttModal,
     onToggleEmergencyBrake,
@@ -162,6 +166,26 @@ export function TopCommandBar(props: TopCommandBarProps) {
             ))}
           </div>
         </div>
+
+        <select
+          className="control-select"
+          aria-label={t('How well I know this project')}
+          title={t(
+            'How much of this project\u2019s code you know. The less you know, the more agents decide technical details themselves and ask you only about what the product should do. Agents read it when they start.',
+          )}
+          value={activeWorkspace?.boss_familiarity ?? ''}
+          disabled={!activeWorkspace}
+          onChange={(event) =>
+            onChangeBossFamiliarity(event.target.value === '' ? null : Number(event.target.value))
+          }
+        >
+          <option value="">{t('I know: not said')}</option>
+          {BOSS_FAMILIARITY_STOPS.map((percent) => (
+            <option key={percent} value={percent}>
+              {t('I know: {percent}%', { percent })}
+            </option>
+          ))}
+        </select>
       </div>
 
       <div className="topbar-right">

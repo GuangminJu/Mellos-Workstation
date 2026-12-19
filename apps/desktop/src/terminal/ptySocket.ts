@@ -129,7 +129,7 @@ export class DirectPtySocket {
   }
 
   public sendInput(utf8Text: string): void {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+    if (this.exited || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
       return;
     }
     const bytes = this.encoder.encode(utf8Text);

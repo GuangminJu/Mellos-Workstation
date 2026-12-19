@@ -16,6 +16,7 @@ import {
   readBoolean,
   readBrand,
   readEnum,
+  readNullableNumber,
   readNullableString,
   readNumber,
   readString,
@@ -67,6 +68,10 @@ export interface ControlEndpoints {
   ): Promise<
     Result<{ readonly workspace_id: WorkspaceId; readonly participation_mode: ParticipationMode }, ApiError>
   >;
+  setBossFamiliarity(
+    workspaceId: WorkspaceId,
+    percent: number | null,
+  ): Promise<Result<number | null, ApiError>>;
   setEmergencyBrake(
     workspaceId: WorkspaceId,
     request: {
@@ -188,6 +193,19 @@ export function createControlEndpoints(transport: HttpTransport): ControlEndpoin
           );
           if (!parsedMode.ok) return parsedMode;
           return ok({ workspace_id: id.value, participation_mode: parsedMode.value });
+        },
+      );
+    },
+
+    setBossFamiliarity(workspaceId, percent) {
+      return transport.requestJson(
+        'PUT',
+        `/api/v1/workspaces/${encodeWorkspaceSegment(workspaceId)}/boss-familiarity`,
+        { percent },
+        (raw) => {
+          const rec = asRecord(raw, 'boss_familiarity');
+          if (!rec.ok) return rec;
+          return readNullableNumber(rec.value, 'boss_familiarity', 'boss_familiarity');
         },
       );
     },

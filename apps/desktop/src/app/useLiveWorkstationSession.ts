@@ -401,6 +401,26 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     });
   }, []);
 
+  const setBossFamiliarity = useCallback(async (percent: number | null) => {
+    const wsId = activeWorkspaceIdRef.current;
+    const client = clientRef.current;
+    if (!wsId || !client) return;
+    const res = await client.setBossFamiliarity(wsId, percent);
+    if (res.ok) {
+      setState((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((w) =>
+          w.id === wsId ? { ...w, boss_familiarity: res.value } : w,
+        ),
+        tree: prev.tree
+          ? { ...prev.tree, workspace: { ...prev.tree.workspace, boss_familiarity: res.value } }
+          : null,
+      }));
+    } else {
+      setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
+    }
+  }, []);
+
   const setParticipationMode = useCallback(async (mode: ParticipationMode) => {
     const wsId = activeWorkspaceIdRef.current;
     const client = clientRef.current;
@@ -1038,6 +1058,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     selectNode,
     toggleSplitTerminal,
     setParticipationMode,
+    setBossFamiliarity,
     setVoicePolicy,
     toggleEmergencyBrake,
     applyDiskGovernance,

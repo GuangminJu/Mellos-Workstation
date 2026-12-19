@@ -237,6 +237,10 @@ fn control_and_voice_routes() -> Router<Arc<Orchestrator>> {
             put(participation_mode_handler),
         )
         .route(
+            "/api/v1/workspaces/{id}/boss-familiarity",
+            put(boss_familiarity_handler),
+        )
+        .route(
             "/api/v1/workspaces/{id}/emergency-brake",
             post(emergency_brake_handler),
         )
@@ -916,6 +920,31 @@ async fn participation_mode_handler(
     Ok(Json(json!({
         "workspace_id": ws_id,
         "participation_mode": mode,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BossFamiliarityBody {
+    percent: Option<i64>,
+}
+
+async fn boss_familiarity_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<BossFamiliarityBody>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let familiarity = body
+        .percent
+        .map(mellos_core::data::boss_profile::BossFamiliarity::from_percent)
+        .transpose()
+        .map_err(|err| ApiError::invalid_request(err.to_string()))?;
+    orch.set_boss_familiarity(&ws_id, familiarity)?;
+    Ok(Json(json!({
+        "workspace_id": ws_id,
+        "boss_familiarity": familiarity,
     })))
 }
 

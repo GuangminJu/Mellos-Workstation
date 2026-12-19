@@ -263,6 +263,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         onSelectWorkspace={(wsId) => void session.selectWorkspace(wsId)}
         onSelectView={setActiveView}
         onChangeParticipation={(mode) => void session.setParticipationMode(mode)}
+        onChangeBossFamiliarity={(percent) => void session.setBossFamiliarity(percent)}
         onChangeVoicePolicy={(policy) => void session.setVoicePolicy(policy)}
         onTogglePttModal={() =>
           setModal({ kind: 'ptt_dictation', focusedNodeId: state.selectedNodeId })

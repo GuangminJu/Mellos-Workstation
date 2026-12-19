@@ -1,3 +1,4 @@
+use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::paths::RepoRoot;
 use mellos_core::data::text::{NonEmptyText, TextError};
 use mellos_core::data::thought::ParticipationMode;
@@ -37,6 +38,7 @@ pub struct WorkspaceRecord {
     pub participation_mode: ParticipationMode,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<NonEmptyText>,
+    pub boss_familiarity: Option<BossFamiliarity>,
     pub created_at: TimestampMs,
     pub updated_at: TimestampMs,
 }
@@ -56,8 +58,9 @@ impl<'conn> WorkspaceRepository<'conn> {
         self.conn.execute(
             "INSERT INTO workspaces (
                 id, name, repo_root, active_branch, participation_mode,
-                emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms,
+                boss_familiarity_percent
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 repo_root = excluded.repo_root,
@@ -65,6 +68,7 @@ impl<'conn> WorkspaceRepository<'conn> {
                 participation_mode = excluded.participation_mode,
                 emergency_brake_active = excluded.emergency_brake_active,
                 emergency_brake_reason = excluded.emergency_brake_reason,
+                boss_familiarity_percent = excluded.boss_familiarity_percent,
                 updated_at_ms = excluded.updated_at_ms",
             params![
                 record.id.as_str(),
@@ -79,6 +83,7 @@ impl<'conn> WorkspaceRepository<'conn> {
                     .map(NonEmptyText::as_str),
                 StoreError::encode_timestamp(record.created_at, "workspaces", "created_at_ms")?,
                 StoreError::encode_timestamp(record.updated_at, "workspaces", "updated_at_ms")?,
+                record.boss_familiarity.map(BossFamiliarity::percent),
             ],
         )?;
         Ok(())
@@ -87,7 +92,8 @@ impl<'conn> WorkspaceRepository<'conn> {
     pub fn get(&self, id: &WorkspaceId) -> Result<Option<WorkspaceRecord>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, repo_root, active_branch, participation_mode,
-                    emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms
+                    emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms,
+                    boss_familiarity_percent
              FROM workspaces WHERE id = ?1",
         )?;
         let raw = stmt
@@ -99,7 +105,8 @@ impl<'conn> WorkspaceRepository<'conn> {
     pub fn get_by_root(&self, root: &RepoRoot) -> Result<Option<WorkspaceRecord>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, repo_root, active_branch, participation_mode,
-                    emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms
+                    emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms,
+                    boss_familiarity_percent
              FROM workspaces WHERE repo_root = ?1",
         )?;
         let raw = stmt
@@ -111,7 +118,8 @@ impl<'conn> WorkspaceRepository<'conn> {
     pub fn list(&self) -> Result<Vec<WorkspaceRecord>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, repo_root, active_branch, participation_mode,
-                    emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms
+                    emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms,
+                    boss_familiarity_percent
              FROM workspaces ORDER BY created_at_ms ASC, id ASC",
         )?;
         let rows = stmt.query_map([], parse_workspace_row)?;
@@ -134,6 +142,28 @@ impl<'conn> WorkspaceRepository<'conn> {
                 branch.as_str(),
                 StoreError::encode_timestamp(updated_at, "workspaces", "updated_at_ms")?,
                 id.as_str()
+            ],
+        )?;
+        if affected == 0 {
+            return Err(StoreError::NotFound {
+                table: "workspaces",
+            });
+        }
+        Ok(())
+    }
+
+    pub fn update_boss_familiarity(
+        &self,
+        id: &WorkspaceId,
+        familiarity: Option<BossFamiliarity>,
+        updated_at: TimestampMs,
+    ) -> Result<(), StoreError> {
+        let affected = self.conn.execute(
+            "UPDATE workspaces SET boss_familiarity_percent = ?1, updated_at_ms = ?2 WHERE id = ?3",
+            params![
+                familiarity.map(BossFamiliarity::percent),
+                StoreError::encode_timestamp(updated_at, "workspaces", "updated_at_ms")?,
+                id.as_str(),
             ],
         )?;
         if affected == 0 {
@@ -193,6 +223,7 @@ fn parse_workspace_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkspaceRecord
     let raw_reason: Option<String> = row.get(6)?;
     let created_ms: i64 = row.get(7)?;
     let updated_ms: i64 = row.get(8)?;
+    let raw_familiarity: Option<i64> = row.get(9)?;
 
     let parsed = (|| -> Result<WorkspaceRecord, StoreError> {
         let id = WorkspaceId::parse(&raw_id).map_err(|e| StoreError::CorruptRecord {
@@ -234,6 +265,14 @@ fn parse_workspace_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkspaceRecord
             }
             None => None,
         };
+        let boss_familiarity = raw_familiarity
+            .map(BossFamiliarity::from_percent)
+            .transpose()
+            .map_err(|e| StoreError::CorruptRecord {
+                table: "workspaces",
+                column: "boss_familiarity_percent",
+                detail: e.to_string(),
+            })?;
         Ok(WorkspaceRecord {
             id,
             name,
@@ -242,6 +281,7 @@ fn parse_workspace_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkspaceRecord
             participation_mode,
             emergency_brake_active: raw_brake != 0,
             emergency_brake_reason,
+            boss_familiarity,
             created_at: StoreError::decode_timestamp(created_ms, "workspaces", "created_at_ms")?,
             updated_at: StoreError::decode_timestamp(updated_ms, "workspaces", "updated_at_ms")?,
         })

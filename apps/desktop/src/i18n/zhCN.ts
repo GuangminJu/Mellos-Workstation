@@ -352,4 +352,9 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Unable to reach mellosd': '无法连接 mellosd',
   'Language': '语言',
   'Interface language, also told to every agent when it starts': '界面语言，Agent 启动时也会被告知',
+  'How well I know this project': '我对这个项目的了解',
+  'How much of this project\u2019s code you know. The less you know, the more agents decide technical details themselves and ask you only about what the product should do. Agents read it when they start.':
+    '你对这个项目代码的了解程度。了解越少，Agent 越会自己决定技术细节，只就产品该做什么来问你。Agent 启动时读取。',
+  'I know: not said': '了解程度：未设置',
+  'I know: {percent}%': '了解程度：{percent}%',
 };

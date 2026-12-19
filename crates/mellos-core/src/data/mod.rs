@@ -1,3 +1,4 @@
+pub mod boss_profile;
 pub mod daemon_location;
 pub mod identity;
 pub mod language;

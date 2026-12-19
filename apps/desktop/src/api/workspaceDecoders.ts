@@ -40,6 +40,7 @@ import {
   readBrand,
   readEnum,
   readNullableBrand,
+  readNullableNumber,
   readNullableString,
   readNumber,
   readOptionalBoolean,
@@ -167,6 +168,8 @@ export function decodeWorkspaceSummary(
   if (!branch.ok) return branch;
   const participationMode = readEnum(rec.value, 'participation_mode', PARTICIPATION_MODES, path);
   if (!participationMode.ok) return participationMode;
+  const bossFamiliarity = readNullableNumber(rec.value, 'boss_familiarity', path);
+  if (!bossFamiliarity.ok) return bossFamiliarity;
   const emergencyBrakeActive = readBoolean(rec.value, 'emergency_brake_active', path);
   if (!emergencyBrakeActive.ok) return emergencyBrakeActive;
   const emergencyBrakeReason = readNullableString(rec.value, 'emergency_brake_reason', path);
@@ -188,6 +191,7 @@ export function decodeWorkspaceSummary(
     repo_root: repoRoot.value,
     branch: branch.value,
     participation_mode: participationMode.value,
+    boss_familiarity: bossFamiliarity.value,
     emergency_brake_active: emergencyBrakeActive.value,
     emergency_brake_reason: emergencyBrakeReason.value,
     max_active_agents: maxActiveAgents.value,

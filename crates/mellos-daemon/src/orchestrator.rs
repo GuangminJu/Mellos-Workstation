@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mellos_adapters::generic::CustomAgentRegistry;
+use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::identity::BossTrigger;
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, BoundaryLevel, ManagedNode, NodeId};
@@ -121,6 +122,7 @@ pub struct WorkspaceContext {
     /// take effect only when the BOSS applies them, so an agent cannot widen its own scope.
     pub disk_config_pending: Option<String>,
     pub participation_mode: ParticipationMode,
+    pub boss_familiarity: Option<BossFamiliarity>,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<mellos_core::data::text::NonEmptyText>,
     pub nodes_runtime: BTreeMap<NodeId, NodeLiveState>,
@@ -465,6 +467,7 @@ impl Orchestrator {
                 topology_error: None,
                 disk_config_pending: None,
                 participation_mode: persisted_ws.participation_mode,
+                boss_familiarity: persisted_ws.boss_familiarity,
                 emergency_brake_active: persisted_ws.emergency_brake_active,
                 emergency_brake_reason: persisted_ws.emergency_brake_reason,
                 nodes_runtime,
@@ -523,6 +526,7 @@ impl Orchestrator {
                 participation_mode: loaded.project.governance.default_participation,
                 emergency_brake_active: false,
                 emergency_brake_reason: None,
+                boss_familiarity: None,
                 created_at: now,
                 updated_at: now,
             };
@@ -871,6 +875,7 @@ impl Orchestrator {
             repo_root: ws.repo_root.as_str().to_owned(),
             branch: ws.branch.as_str().to_owned(),
             participation_mode: ws.participation_mode,
+            boss_familiarity: ws.boss_familiarity,
             emergency_brake_active: ws.emergency_brake_active,
             emergency_brake_reason: ws
                 .emergency_brake_reason

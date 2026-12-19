@@ -338,6 +338,7 @@ pub struct WorkspaceSummaryDto {
     pub repo_root: String,
     pub branch: String,
     pub participation_mode: ParticipationMode,
+    pub boss_familiarity: Option<mellos_core::data::boss_profile::BossFamiliarity>,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<String>,
     pub max_active_agents: u16,

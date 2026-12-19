@@ -50,6 +50,7 @@ export function createPreviewWorkstationBundle(): PreviewHarnessBundle {
     repo_root: 'C:/Projects/AGame',
     branch: 'feat/attribute-modifier-v2',
     participation_mode: 'lead',
+    boss_familiarity: null,
     emergency_brake_active: false,
     emergency_brake_reason: null,
     max_active_agents: 4,

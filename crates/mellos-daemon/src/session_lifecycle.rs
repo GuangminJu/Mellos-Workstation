@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use mellos_core::data::language::BossLanguage;
+use mellos_core::data::boss_profile::BossProfile;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -598,6 +598,13 @@ impl Orchestrator {
 
     /// Queues `envelope` for typing into the node's live terminal; returns that terminal's id,
     /// or `None` when the node has no live terminal.
+    fn boss_profile(&self, ws: &WorkspaceContext) -> BossProfile {
+        BossProfile {
+            language: self.boss_language(),
+            familiarity: ws.boss_familiarity,
+        }
+    }
+
     pub(crate) fn deliver_envelope_to_live_pty(
         &self,
         workspace_id: &WorkspaceId,
@@ -979,7 +986,7 @@ impl Orchestrator {
             snap.diff_summary.as_deref(),
             snap.handoff_summary.as_deref(),
             governance_changed,
-            self.boss_language(),
+            snap.boss,
             req.initial_prompt.as_deref(),
             snap.focus_path,
             snap.image_paths,
@@ -1046,12 +1053,13 @@ impl Orchestrator {
                 .or_else(|| {
                     live.and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
                 });
+            let boss = self.boss_profile(ws);
             let compiled_brief = compile_node_session_brief(
                 ws,
                 node_id,
                 diff_summary.clone(),
                 &self.mellos_bin,
-                self.boss_language(),
+                boss,
             )?;
             let image_paths = req
                 .attachment_ids
@@ -1101,6 +1109,7 @@ impl Orchestrator {
                 sandbox: node.agent_sandbox(),
                 base_commit: live.and_then(|l| l.base_commit.clone()),
                 last_brief_digest: live.and_then(|l| l.last_brief_digest),
+                boss,
                 diff_summary,
                 handoff_summary,
                 compiled_brief,
@@ -1174,6 +1183,7 @@ struct LaunchContextSnapshot {
     sandbox: bool,
     base_commit: Option<NonEmptyText>,
     last_brief_digest: Option<[u8; 32]>,
+    boss: BossProfile,
     diff_summary: Option<String>,
     handoff_summary: Option<String>,
     compiled_brief: NonEmptyText,
@@ -1344,7 +1354,7 @@ fn session_opening_messages(
     diff_summary: Option<&str>,
     handoff_summary: Option<&str>,
     governance_changed: bool,
-    boss_language: Option<BossLanguage>,
+    boss: BossProfile,
     initial_prompt: Option<&str>,
     focus_path: Option<RelDirPath>,
     image_paths: Vec<NonEmptyText>,
@@ -1367,12 +1377,9 @@ fn session_opening_messages(
             });
         }
         SessionStartMode::ContinueLastInDir => {
-            if let Some(delta_body) = build_resumed_delta_notice(
-                diff_summary,
-                handoff_summary,
-                governance_changed,
-                boss_language,
-            ) {
+            if let Some(delta_body) =
+                build_resumed_delta_notice(diff_summary, handoff_summary, governance_changed, boss)
+            {
                 messages.push(QueuedTerminalMessage {
                     rendered: Envelope {
                         sender: SenderIdentity::system(SystemEventKind::SessionResumed),
@@ -1423,13 +1430,11 @@ fn build_resumed_delta_notice(
     diff_summary: Option<&str>,
     handoff_summary: Option<&str>,
     governance_changed: bool,
-    boss_language: Option<BossLanguage>,
+    boss: BossProfile,
 ) -> Option<NonEmptyText> {
     let mut sections = Vec::new();
     if governance_changed {
-        if let Some(language) = boss_language {
-            sections.push(language.agent_instruction());
-        }
+        sections.extend(boss.agent_instructions());
         sections.push(
             "Governance or charter files changed since your last turn; review `.mellos/CHARTER.md` before editing."
                 .to_owned(),
@@ -1466,6 +1471,15 @@ fn spawn_pty_exit_monitor(
             }
         }
         let exit_status = exit_rx.borrow().clone();
+        if let Some(status) = &exit_status {
+            eprintln!(
+                "mellosd: {} session of '{}' ended (exit code {:?}, {})",
+                pty_id.as_str(),
+                node_id.as_str(),
+                status.exit_code,
+                status.reason.as_str()
+            );
+        }
         let crashed = exit_status
             .as_ref()
             .is_some_and(|st| st.exit_code.unwrap_or(-1) != 0);
@@ -1515,7 +1529,7 @@ fn compile_node_session_brief(
     node_id: &NodeId,
     external_git_diff_summary: Option<String>,
     mellos_bin: &Path,
-    boss_language: Option<BossLanguage>,
+    boss: BossProfile,
 ) -> Result<NonEmptyText, ApiError> {
     let mut ancestor_ids = ws.config.topology.ancestors_of(node_id);
     ancestor_ids.reverse();
@@ -1553,7 +1567,7 @@ fn compile_node_session_brief(
         handoff_summary,
         external_git_diff_summary,
         mellos_command: format!("\"{}\"", mellos_bin.display()),
-        boss_language,
+        boss,
     };
 
     let brief = compile_charter_brief(&ws.config.topology, &input)
@@ -1703,7 +1717,7 @@ mod tests {
             None,
             None,
             false,
-            None,
+            BossProfile::default(),
             None,
             None,
             Vec::new(),
@@ -1722,7 +1736,7 @@ mod tests {
             None,
             None,
             false,
-            None,
+            BossProfile::default(),
             None,
             None,
             Vec::new(),
@@ -1738,7 +1752,10 @@ mod tests {
             Some(" Source/GameCore/Combat/Hit.cpp | 2 +-"),
             None,
             true,
-            Some(BossLanguage::SimplifiedChinese),
+            BossProfile {
+                language: Some(mellos_core::data::language::BossLanguage::SimplifiedChinese),
+                familiarity: None,
+            },
             Some("Continue combat refactor"),
             None,
             Vec::new(),

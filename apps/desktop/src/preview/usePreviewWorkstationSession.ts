@@ -50,6 +50,18 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       });
     },
 
+    async setBossFamiliarity(percent) {
+      setState((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((w) =>
+          w.id === prev.activeWorkspaceId ? { ...w, boss_familiarity: percent } : w,
+        ),
+        tree: prev.tree
+          ? { ...prev.tree, workspace: { ...prev.tree.workspace, boss_familiarity: percent } }
+          : null,
+      }));
+    },
+
     async setParticipationMode(mode) {
       setState((prev) => ({
         ...prev,
