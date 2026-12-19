@@ -100,6 +100,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   'No messages from or to this unit yet.': '这个单元还没有收发过消息。',
   'To its superior': '发给上级',
   'To a subordinate': '发给下级',
+  'To a peer': '发给同级',
   Charter: '章程',
   'This unit has no charter.': '这个单元没有章程。',
   'Loading…': '加载中…',

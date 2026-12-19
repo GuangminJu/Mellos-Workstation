@@ -79,6 +79,18 @@ impl TreeTopology {
         self.children_by_id.get(id).map_or(&[], Vec::as_slice)
     }
 
+    /// The other units under the same superior, in tree order.
+    #[must_use]
+    pub fn peers_of(&self, id: &NodeId) -> Vec<NodeId> {
+        self.parent_of(id).map_or_else(Vec::new, |superior| {
+            self.children_of(superior)
+                .iter()
+                .filter(|peer| *peer != id)
+                .cloned()
+                .collect()
+        })
+    }
+
     /// Returns managed ancestors from direct parent up to root.
     #[must_use]
     pub fn ancestors_of(&self, id: &NodeId) -> Vec<NodeId> {

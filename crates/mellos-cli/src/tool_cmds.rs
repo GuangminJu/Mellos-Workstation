@@ -24,6 +24,13 @@ pub enum ToolCommand {
         #[arg(long)]
         body: String,
     },
+    /// Tell a unit under the same superior something it should know now.
+    TellPeer {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        body: String,
+    },
     /// Record what you are doing now (at most 200 characters).
     ReportStatus {
         #[arg(long)]
@@ -62,6 +69,10 @@ impl From<ToolCommand> for ToolInvocation {
             },
             ToolCommand::TellSubordinate { to, body } => Self {
                 tool_name: "tell_subordinate",
+                payload: json!({ "to": to, "body": body }),
+            },
+            ToolCommand::TellPeer { to, body } => Self {
+                tool_name: "tell_peer",
                 payload: json!({ "to": to, "body": body }),
             },
             ToolCommand::ReportStatus { summary, state } => Self {

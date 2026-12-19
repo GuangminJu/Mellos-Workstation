@@ -7,7 +7,7 @@ this file, this file is right and the other text is to be deleted.
 
 1. One agent terminal per directory unit. The BOSS (the person) talks only to the root unit.
 2. Adjacent levels pass messages without the BOSS carrying them: a unit tells its direct
-   superior or one of its direct subordinates, and Mellos types the message into that unit's
+   superior, one of its direct subordinates, or a peer under the same superior, and Mellos types the message into that unit's
    terminal. A superior that cannot answer a question asks its own superior. The root's
    superior is the BOSS, whom it asks in its own terminal.
 3. The BOSS sees every unit at a glance: whether it is running, what it says it is doing, and
@@ -71,7 +71,7 @@ agent gets the same text typed as its first message. The brief says, in this ord
   only your own files, and for anything else tell the unit that owns it through your superior
   or subordinate;
 - how to talk: `tell_superior` for questions and results, `tell_subordinate` for plans and
-  assignments; answer what you can answer yourself, and pass up what you cannot, with your own
+  assignments, `tell_peer` for what a peer should know now; answer what you can answer yourself, and pass up what you cannot, with your own
   view attached; the root asks the BOSS in its terminal;
 - to call `report_status` when what it is doing changes;
 - the BOSS profile lines (language, familiarity) from `BossProfile::agent_instructions`;
@@ -133,6 +133,7 @@ Every other path that existed before is gone.
 |---|---|---|
 | `tell_superior` | `{ "body" }` | Sends to the caller's direct superior. Refused for the root with a message saying to ask the BOSS in the terminal. |
 | `tell_subordinate` | `{ "to", "body" }` | Sends to a direct subordinate of the caller. Refused for any other unit, naming the caller's subordinates. |
+| `tell_peer` | `{ "to", "body" }` | Sends to another unit under the caller's superior. Refused for any other unit, naming the caller's peers. |
 | `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |

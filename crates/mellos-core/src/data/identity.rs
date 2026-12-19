@@ -12,6 +12,7 @@ pub enum Sender {
     Boss { clicked_path: Option<RelDirPath> },
     Superior(NodeId),
     Subordinate(NodeId),
+    Peer(NodeId),
     Mellos,
 }
 
@@ -24,6 +25,7 @@ impl Sender {
             Self::Boss { clicked_path: None } => "BOSS".to_owned(),
             Self::Superior(node_id) => format!("SUPERIOR:{node_id}"),
             Self::Subordinate(node_id) => format!("SUBORDINATE:{node_id}"),
+            Self::Peer(node_id) => format!("PEER:{node_id}"),
             Self::Mellos => "MELLOS".to_owned(),
         }
     }
@@ -37,6 +39,10 @@ impl Sender {
             }
             Self::Subordinate(node_id) => format!(
                 "with tell_subordinate to {node_id}, only when you have something it needs; \
+                 no acknowledgement"
+            ),
+            Self::Peer(node_id) => format!(
+                "with tell_peer to {node_id}, only when you have something it needs; \
                  no acknowledgement"
             ),
             Self::Mellos => "none needed".to_owned(),
@@ -59,6 +65,7 @@ impl Envelope {
         let sender = match message.direction() {
             MessageDirection::Down => Sender::Superior(message.from_node().clone()),
             MessageDirection::Up => Sender::Subordinate(message.from_node().clone()),
+            MessageDirection::Across => Sender::Peer(message.from_node().clone()),
         };
         Self {
             sender,

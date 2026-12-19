@@ -97,7 +97,7 @@ fn a_unit_reports_to_the_nearest_unit_above_its_directory() {
 }
 
 #[test]
-fn a_message_goes_only_to_the_direct_superior_or_a_direct_subordinate() {
+fn a_message_goes_only_to_the_direct_superior_a_direct_subordinate_or_a_peer() {
     let tree = sample_tree();
 
     let up = Message::to_superior(&tree, &id("physics"), content("done")).unwrap();
@@ -106,6 +106,22 @@ fn a_message_goes_only_to_the_direct_superior_or_a_direct_subordinate() {
 
     let down = Message::to_subordinate(&tree, &id("root"), &id("sim"), content("plan")).unwrap();
     assert_eq!(down.direction(), MessageDirection::Down);
+
+    let across = Message::to_peer(&tree, &id("sim"), &id("ui"), content("heads up")).unwrap();
+    assert_eq!(across.direction(), MessageDirection::Across);
+    assert!(
+        Envelope::from_message(&across)
+            .format_rendered()
+            .starts_with("[MELLOS MESSAGE | FROM: PEER:sim |")
+    );
+    assert_eq!(
+        Message::to_peer(&tree, &id("physics"), &id("ui"), content("heads up")),
+        Err(MessageError::NotAPeer {
+            from: id("physics"),
+            to: id("ui"),
+            peers: vec![],
+        })
+    );
 
     let skipping_a_level =
         Message::to_subordinate(&tree, &id("root"), &id("physics"), content("plan"));
@@ -174,6 +190,8 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
         "Ship the game.",
         "\"C:/bin/mellos.exe\" tell-superior",
         "\"C:/bin/mellos.exe\" tell-subordinate",
+        "Your peers, the other units under your superior, are: `ui` (Unit ui) in `Source/UI`.",
+        "\"C:/bin/mellos.exe\" tell-peer",
         "emergency stop",
     ] {
         assert!(

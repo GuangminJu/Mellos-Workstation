@@ -26,7 +26,7 @@ struct TellSuperiorInput {
 }
 
 #[derive(Deserialize)]
-struct TellSubordinateInput {
+struct TellUnitInput {
     to: String,
     body: String,
 }
@@ -62,12 +62,13 @@ impl Orchestrator {
                 json!({ "message": message })
             }
             "tell_subordinate" => {
-                let input: TellSubordinateInput = parse_input(payload)?;
-                let to = NodeId::parse(&input.to).map_err(|err| {
-                    ApiError::invalid_request(format!("invalid unit '{}': {err}", input.to))
-                })?;
-                let message =
-                    self.tell_subordinate(workspace_id, caller, &to, message_body(&input.body)?)?;
+                let (to, body) = addressed_message(payload)?;
+                let message = self.tell_subordinate(workspace_id, caller, &to, body)?;
+                json!({ "message": message })
+            }
+            "tell_peer" => {
+                let (to, body) = addressed_message(payload)?;
+                let message = self.tell_peer(workspace_id, caller, &to, body)?;
                 json!({ "message": message })
             }
             "report_status" => self.report_status(principal, &parse_input(payload)?)?,
@@ -128,6 +129,13 @@ impl Orchestrator {
 fn parse_input<T: DeserializeOwned>(payload: Value) -> Result<T, ApiError> {
     serde_json::from_value(payload)
         .map_err(|err| ApiError::invalid_request(format!("invalid tool input: {err}")))
+}
+
+fn addressed_message(payload: Value) -> Result<(NodeId, NonEmptyText), ApiError> {
+    let input: TellUnitInput = parse_input(payload)?;
+    let to = NodeId::parse(&input.to)
+        .map_err(|err| ApiError::invalid_request(format!("invalid unit '{}': {err}", input.to)))?;
+    Ok((to, message_body(&input.body)?))
 }
 
 fn message_body(raw: &str) -> Result<NonEmptyText, ApiError> {

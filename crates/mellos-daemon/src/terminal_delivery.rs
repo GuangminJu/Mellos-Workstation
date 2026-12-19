@@ -43,7 +43,9 @@ impl From<&Sender> for MessageOrigin {
         match sender {
             Sender::Boss { .. } => Self::Boss,
             Sender::Mellos => Self::Mellos,
-            Sender::Superior(unit) | Sender::Subordinate(unit) => Self::Unit(unit.clone()),
+            Sender::Superior(unit) | Sender::Subordinate(unit) | Sender::Peer(unit) => {
+                Self::Unit(unit.clone())
+            }
         }
     }
 }

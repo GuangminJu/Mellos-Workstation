@@ -40,6 +40,19 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
             }),
         },
         ToolDescriptor {
+            name: "tell_peer",
+            command: "mellos tell-peer --to <unit> --body <text>",
+            description: "Tell a unit under the same superior something it should know now.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 },
+                    "body": { "type": "string", "minLength": 1 }
+                },
+                "required": ["to", "body"]
+            }),
+        },
+        ToolDescriptor {
             name: "report_status",
             command: "mellos report-status --summary <text> --state working|waiting",
             description: "Record what you are doing now, whenever it changes. The BOSS reads it on your unit.",

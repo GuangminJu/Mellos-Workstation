@@ -1,10 +1,25 @@
-import { ArrowDown, ArrowUp } from 'lucide-react';
+import { ArrowDown, ArrowLeftRight, ArrowUp, type LucideIcon } from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
-import type { UnitMessage } from '../domain/message';
+import type { MessageDirection, UnitMessage } from '../domain/message';
 import { findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
 import { RuntimeBadge } from './RuntimeBadge';
+
+const DIRECTION_MARK: Record<MessageDirection, { readonly Icon: LucideIcon; readonly title: string }> = {
+  up: { Icon: ArrowUp, title: 'To its superior' },
+  down: { Icon: ArrowDown, title: 'To a subordinate' },
+  across: { Icon: ArrowLeftRight, title: 'To a peer' },
+};
+
+function DirectionMark({ direction }: { readonly direction: MessageDirection }) {
+  const { Icon, title } = DIRECTION_MARK[direction];
+  return (
+    <span className="message-direction" title={t(title)}>
+      <Icon size={12} />
+    </span>
+  );
+}
 
 export interface UnitInspectorProps {
   readonly tree: UnitTree;
@@ -73,12 +88,7 @@ export function UnitInspector({ tree, node, messages, charter, onSelectNode }: U
             messages.map((message) => (
               <article key={message.id} className={`message-item ${message.direction}`}>
                 <header className="message-route">
-                  <span
-                    className="message-direction"
-                    title={message.direction === 'up' ? t('To its superior') : t('To a subordinate')}
-                  >
-                    {message.direction === 'up' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
-                  </span>
+                  <DirectionMark direction={message.direction} />
                   {unitLink(message.from_node)}
                   <span className="message-arrow">→</span>
                   {unitLink(message.to_node)}

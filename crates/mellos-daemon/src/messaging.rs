@@ -42,6 +42,20 @@ impl Orchestrator {
         self.send_message(workspace_id, message)
     }
 
+    pub fn tell_peer(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        from: &NodeId,
+        to: &NodeId,
+        body: NonEmptyText,
+    ) -> Result<Message, ApiError> {
+        let content = new_message_content(body);
+        let message = self.with_workspace(workspace_id, |ws| {
+            Message::to_peer(&ws.config.topology, from, to, content).map_err(|err| refused(&err))
+        })?;
+        self.send_message(workspace_id, message)
+    }
+
     /// Records the message and types it into the recipient's terminal, starting the recipient's
     /// agent first when it is not running. While the emergency stop is on the message is only
     /// recorded, and [`Self::deliver_held_messages`] types it when the stop is released.

@@ -482,6 +482,11 @@
   color: var(--accent-violet);
 }
 
+.message-item.across .message-direction {
+  background: rgba(251, 191, 36, 0.14);
+  color: #fbbf24;
+}
+
 .message-arrow {
   color: var(--text-muted);
 }

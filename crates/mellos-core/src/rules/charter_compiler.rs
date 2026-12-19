@@ -25,6 +25,14 @@ pub struct BriefInput {
     pub boss: BossProfile,
 }
 
+/// Where the unit stands in the tree, which decides the parts of the brief it gets.
+#[derive(Clone, Copy)]
+struct Place {
+    is_root: bool,
+    has_subordinates: bool,
+    has_peers: bool,
+}
+
 fn describe_unit(node: &ManagedNode) -> String {
     format!("`{}` ({})", node.id(), node.display_name())
 }
@@ -51,6 +59,19 @@ fn write_identity(out: &mut String, tree: &TreeTopology, node: &ManagedNode, pro
                 "You are the root unit. Your superior is the BOSS, the person who runs this project."
             );
         }
+    }
+    let peers: Vec<String> = tree
+        .peers_of(node.id())
+        .iter()
+        .filter_map(|id| tree.get(id))
+        .map(|peer| format!("{} in `{}`", describe_unit(peer), peer.dir()))
+        .collect();
+    if !peers.is_empty() {
+        let _ = writeln!(
+            out,
+            "Your peers, the other units under your superior, are: {}.",
+            peers.join("; ")
+        );
     }
     let subordinates: Vec<String> = tree
         .children_of(node.id())
@@ -117,7 +138,12 @@ fn write_charters(out: &mut String, input: &BriefInput) {
     }
 }
 
-fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, mellos: &str) {
+fn write_conventions(out: &mut String, place: Place, mellos: &str) {
+    let Place {
+        is_root,
+        has_subordinates,
+        ..
+    } = place;
     let _ = writeln!(
         out,
         "\n## Files\n\n\
@@ -159,7 +185,7 @@ fn write_conventions(out: &mut String, is_root: bool, has_subordinates: bool, me
     );
 
     write_judging(out);
-    write_talking(out, is_root, has_subordinates, mellos);
+    write_talking(out, place, mellos);
 }
 
 fn write_judging(out: &mut String) {
@@ -187,9 +213,9 @@ fn write_judging(out: &mut String) {
     );
 }
 
-fn write_talking(out: &mut String, is_root: bool, has_subordinates: bool, mellos: &str) {
+fn write_talking(out: &mut String, place: Place, mellos: &str) {
     let _ = writeln!(out, "\n## How to talk\n");
-    if is_root {
+    if place.is_root {
         let _ = writeln!(
             out,
             "- You have no superior unit. Ask the BOSS and report to the BOSS in this terminal."
@@ -200,7 +226,13 @@ fn write_talking(out: &mut String, is_root: bool, has_subordinates: bool, mellos
             "- `{mellos} tell-superior --body \"...\"` sends a question, an objection or a result to your superior."
         );
     }
-    if has_subordinates {
+    if place.has_peers {
+        let _ = writeln!(
+            out,
+            "- `{mellos} tell-peer --to <unit> --body \"...\"` tells one of your peers something it should know now: you found something in its area, you are about to change something it depends on, or you see the two of you heading for a collision. Telling it early saves your time later, its time, and the project's. A request for work in its directory still goes through your superior."
+        );
+    }
+    if place.has_subordinates {
         let _ = writeln!(
             out,
             "- `{mellos} tell-subordinate --to <unit> --body \"...\"` tells one of your direct subordinates what you need from it. A subordinate that is not running is started by the message; each one is a whole agent that costs memory and usage, so start only the ones the work needs now."
@@ -241,14 +273,17 @@ pub fn compile_session_brief(
         .ok_or_else(|| BriefError::NodeNotFound {
             node_id: input.node_id.clone(),
         })?;
-    let is_root = tree.parent_of(node.id()).is_none();
-    let has_subordinates = !tree.children_of(node.id()).is_empty();
+    let place = Place {
+        is_root: tree.parent_of(node.id()).is_none(),
+        has_subordinates: !tree.children_of(node.id()).is_empty(),
+        has_peers: !tree.peers_of(node.id()).is_empty(),
+    };
 
     let mut out = String::from("# Mellos session brief\n\n");
     write_identity(&mut out, tree, node, input.project_name.as_str());
-    write_first_duty(&mut out, has_subordinates);
+    write_first_duty(&mut out, place.has_subordinates);
     write_charters(&mut out, input);
-    write_conventions(&mut out, is_root, has_subordinates, &input.mellos_command);
+    write_conventions(&mut out, place, &input.mellos_command);
 
     let boss_lines = input.boss.agent_instructions();
     if !boss_lines.is_empty() {

@@ -21,12 +21,14 @@ impl MessageId {
     }
 }
 
-/// `Up` goes to the sender's superior, `Down` to one of its direct subordinates.
+/// `Up` goes to the sender's superior, `Down` to one of its direct subordinates, `Across` to a
+/// unit under the same superior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageDirection {
     Up,
     Down,
+    Across,
 }
 
 impl MessageDirection {
@@ -35,6 +37,7 @@ impl MessageDirection {
         match raw {
             "up" => Some(Self::Up),
             "down" => Some(Self::Down),
+            "across" => Some(Self::Across),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ impl MessageDirection {
         match self {
             Self::Up => "up",
             Self::Down => "down",
+            Self::Across => "across",
         }
     }
 }
@@ -61,6 +65,12 @@ pub enum MessageError {
         from: NodeId,
         to: NodeId,
         subordinates: Vec<NodeId>,
+    },
+    #[error("'{to}' is not a peer of '{from}'; the units under the same superior are: {}", list_or_none(.peers))]
+    NotAPeer {
+        from: NodeId,
+        to: NodeId,
+        peers: Vec<NodeId>,
     },
 }
 
@@ -82,7 +92,7 @@ pub struct MessageContent {
     pub created_at: TimestampMs,
 }
 
-/// A message between a unit and its direct superior or one of its direct subordinates.
+/// A message between a unit and its direct superior, one of its direct subordinates, or a peer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
     id: MessageId,
@@ -140,6 +150,33 @@ impl Message {
             from.clone(),
             to.clone(),
             MessageDirection::Down,
+            content,
+        ))
+    }
+
+    pub fn to_peer(
+        tree: &TreeTopology,
+        from: &NodeId,
+        to: &NodeId,
+        content: MessageContent,
+    ) -> Result<Self, MessageError> {
+        if tree.get(from).is_none() {
+            return Err(MessageError::UnknownSender {
+                node_id: from.clone(),
+            });
+        }
+        let peers = tree.peers_of(from);
+        if !peers.contains(to) {
+            return Err(MessageError::NotAPeer {
+                from: from.clone(),
+                to: to.clone(),
+                peers,
+            });
+        }
+        Ok(Self::assemble(
+            from.clone(),
+            to.clone(),
+            MessageDirection::Across,
             content,
         ))
     }
