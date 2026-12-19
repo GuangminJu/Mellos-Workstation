@@ -119,7 +119,6 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
                     "mission": { "type": "string", "minLength": 1 },
                     "non_goals": { "type": "string", "minLength": 1 },
                     "allowed_deps": { "type": "array", "items": { "type": "string" } },
-                    "own_writable_globs": { "type": "array", "items": { "type": "string" } },
                     "expires_at": { "type": "string" }
                 },
                 "required": ["parent_node", "name", "mode", "mission", "non_goals"]
@@ -144,7 +143,6 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
                 "type": "object",
                 "properties": {
                     "target_node": { "type": "string", "minLength": 1 },
-                    "own_writable_globs": { "type": "array", "items": { "type": "string" } },
                     "child_specs": {
                         "type": "array",
                         "items": {
@@ -160,7 +158,7 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
                         }
                     }
                 },
-                "required": ["target_node", "own_writable_globs", "child_specs"]
+                "required": ["target_node", "child_specs"]
             }),
         },
         ToolDescriptor {

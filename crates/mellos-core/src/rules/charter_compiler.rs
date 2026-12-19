@@ -37,21 +37,12 @@ pub struct CompiledBrief {
 
 fn format_mode_boundaries(mode: &DirectoryMode) -> String {
     match mode {
-        DirectoryMode::Manager { own_writable_globs } => {
-            let globs = if own_writable_globs.is_empty() {
-                "(none — coordination only; cannot edit managed child code)".to_owned()
-            } else {
-                own_writable_globs
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            format!(
-                "Mode: `manager` — You own boundary planning, delegation, and acceptance. \
-                 Own writable globs: {globs}. Hard rule: NEVER edit code inside managed child subtrees."
-            )
-        }
+        DirectoryMode::Manager => "Mode: `manager` — This directory has child nodes. \
+             Like every node, you own and edit the files in your directory that are not inside a \
+             child node's directory; files inside a child node's directory belong to that node, \
+             so change them by giving it a work order, never by editing them yourself. \
+             You also plan boundaries for your child nodes, delegate to them, and accept their work."
+            .to_owned(),
         DirectoryMode::Leaf {
             allowed_deps,
             public_api_globs,
@@ -75,7 +66,8 @@ fn format_mode_boundaries(mode: &DirectoryMode) -> String {
                     .join(", ")
             };
             format!(
-                "Mode: `leaf` — Full R/W autonomy inside your directory subtree; external paths are read-only. \
+                "Mode: `leaf` — This directory has no child nodes. You own and edit every file in it; \
+                 paths outside it are read-only. \
                  Allowed deps: {deps}. Public API globs: {apis}. NEVER import or reference any `sandbox` path."
             )
         }

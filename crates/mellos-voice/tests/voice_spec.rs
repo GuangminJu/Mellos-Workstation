@@ -49,9 +49,7 @@ fn build_sample_topology() -> TreeTopology {
         id: NodeId::parse("root").unwrap(),
         display_name: NonEmptyText::parse("AGame").unwrap(),
         dir: RelDirPath::root(),
-        mode: DirectoryMode::Manager {
-            own_writable_globs: Vec::new(),
-        },
+        mode: DirectoryMode::Manager,
         agent: Some(AgentKind::Agy),
         fallback_agents: Vec::new(),
         git_mode: GitMode::SingleWorktree,
@@ -64,9 +62,7 @@ fn build_sample_topology() -> TreeTopology {
         id: NodeId::parse("source").unwrap(),
         display_name: NonEmptyText::parse("Source").unwrap(),
         dir: RelDirPath::parse("Source").unwrap(),
-        mode: DirectoryMode::Manager {
-            own_writable_globs: Vec::new(),
-        },
+        mode: DirectoryMode::Manager,
         agent: Some(AgentKind::Claude),
         fallback_agents: Vec::new(),
         git_mode: GitMode::Inherit,

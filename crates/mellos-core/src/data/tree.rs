@@ -4,7 +4,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::data::node::{DirectoryMode, GitMode, ManagedNode, NodeId};
-use crate::data::paths::{RelDirPath, RelGlob};
+use crate::data::paths::RelDirPath;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TreeError {
@@ -37,15 +37,6 @@ pub enum TreeError {
         contract_id: NodeId,
         reader_id: NodeId,
     },
-    #[error(
-        "manager '{manager_id}' own_writable_glob '{glob}' invades managed child '{child_id}' at '{child_dir}'"
-    )]
-    ManagerGlobInvadesChild {
-        manager_id: NodeId,
-        child_id: NodeId,
-        child_dir: RelDirPath,
-        glob: RelGlob,
-    },
 }
 
 /// Immutable, valid-by-construction recursive directory org tree.
@@ -71,7 +62,7 @@ impl TreeTopology {
         }
 
         let (parent_by_id, children_by_id) = build_hierarchy(&root_id, &nodes_by_id, &id_by_dir)?;
-        validate_node_cross_invariants(&nodes_by_id, &children_by_id)?;
+        validate_node_cross_invariants(&nodes_by_id)?;
 
         Ok(Self {
             root_id,
@@ -211,9 +202,9 @@ impl TreeTopology {
                 DirectoryMode::Contract {
                     allowed_readers, ..
                 } => allowed_readers.contains(target),
-                DirectoryMode::Manager { .. }
-                | DirectoryMode::Frozen
-                | DirectoryMode::Sandbox { .. } => false,
+                DirectoryMode::Manager | DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {
+                    false
+                }
             };
             if references_target {
                 out.push(node.id().clone());
@@ -290,7 +281,6 @@ fn build_hierarchy(
 
 fn validate_node_cross_invariants(
     nodes_by_id: &BTreeMap<NodeId, ManagedNode>,
-    children_by_id: &BTreeMap<NodeId, Vec<NodeId>>,
 ) -> Result<(), TreeError> {
     for node in nodes_by_id.values() {
         match node.mode() {
@@ -327,22 +317,7 @@ fn validate_node_cross_invariants(
                     }
                 }
             }
-            DirectoryMode::Manager { own_writable_globs } => {
-                for child_id in &children_by_id[node.id()] {
-                    let child = &nodes_by_id[child_id];
-                    for glob in own_writable_globs {
-                        if glob.could_match_inside_dir(node.dir(), child.dir()) {
-                            return Err(TreeError::ManagerGlobInvadesChild {
-                                manager_id: node.id().clone(),
-                                child_id: child.id().clone(),
-                                child_dir: child.dir().clone(),
-                                glob: glob.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-            DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {}
+            DirectoryMode::Manager | DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {}
         }
     }
     Ok(())

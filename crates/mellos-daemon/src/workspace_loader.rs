@@ -286,8 +286,7 @@ pub fn initialize_minimal_workspace(
          display_name = {name}\n\
          mode = \"manager\"\n\
          agent = {agent}\n\
-         git_mode = \"inherit\"\n\
-         own_writable_globs = []\n",
+         git_mode = \"inherit\"\n",
         name = toml_string(project_name),
         agent = toml_string(default_agent.as_str()),
     );
@@ -355,14 +354,6 @@ pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), R
     }
 
     match node.mode() {
-        DirectoryMode::Manager { own_writable_globs } => {
-            let list = own_writable_globs
-                .iter()
-                .map(|g| toml_string(g.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = writeln!(out, "own_writable_globs = [{list}]");
-        }
         DirectoryMode::Leaf {
             allowed_deps,
             public_api_globs,
@@ -403,7 +394,7 @@ pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), R
                 let _ = writeln!(out, "public_api_globs = [{globs}]");
             }
         }
-        DirectoryMode::Frozen => {}
+        DirectoryMode::Manager | DirectoryMode::Frozen => {}
         DirectoryMode::Sandbox { expires_at } => {
             if let Some(ts) = expires_at {
                 let _ = writeln!(out, "expires_at = {}", toml_string(&ts.to_rfc3339()));

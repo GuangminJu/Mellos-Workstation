@@ -191,26 +191,6 @@ agent = "agy"
             source: NodeError::AgentForbiddenOnFrozen { .. }
         })
     ));
-
-    // Leaf cannot declare own_writable_globs
-    let leaf_with_manager_field = parse_node_toml(
-        RelDirPath::parse("Source/GameCore").unwrap(),
-        r#"
-schema_version = 1
-id = "source/game-core"
-display_name = "GameCore"
-mode = "leaf"
-agent = "agy"
-own_writable_globs = ["CMakeLists.txt"]
-"#,
-    );
-    assert_eq!(
-        leaf_with_manager_field,
-        Err(NodeParseError::UnexpectedFieldForMode {
-            mode: "leaf",
-            field: "own_writable_globs"
-        })
-    );
 }
 
 #[test]
@@ -281,7 +261,6 @@ id = "root"
 display_name = "AGame"
 mode = "manager"
 agent = "agy"
-own_writable_globs = ["CMakeLists.txt"]
 "#,
         ),
         node(
@@ -292,7 +271,6 @@ id = "source"
 display_name = "Source"
 mode = "manager"
 agent = "claude"
-own_writable_globs = ["CMakeLists.txt"]
 "#,
         ),
         node(
@@ -440,22 +418,6 @@ allowed_deps = ["prototypes"]
         TreeTopology::build(vec![root.clone(), source, prototypes, bad_dep_leaf]),
         Err(TreeError::FormalNodeDependsOnSandbox { .. })
     ));
-
-    let invading_source = node(
-        "Source",
-        r#"
-schema_version = 1
-id = "source"
-display_name = "Source"
-mode = "manager"
-agent = "claude"
-own_writable_globs = ["GameCore/**/*.cpp"]
-"#,
-    );
-    assert!(matches!(
-        TreeTopology::build(vec![root, invading_source, shared, game_core]),
-        Err(TreeError::ManagerGlobInvadesChild { .. })
-    ));
 }
 
 #[test]
@@ -550,4 +512,21 @@ expires_at = "2026-12-26T00:00:00Z"
     let parsed = parse_waivers_toml(valid_toml).expect("valid waivers.toml");
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].id().as_str(), "wvr_01");
+}
+
+#[test]
+fn node_file_from_before_uniform_ownership_still_loads() {
+    let node = parse_node_toml(
+        RelDirPath::root(),
+        r#"
+schema_version = 1
+id = "root"
+display_name = "AGame"
+mode = "manager"
+agent = "agy"
+own_writable_globs = ["README.md", ".gitignore"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(node.mode(), &DirectoryMode::Manager);
 }

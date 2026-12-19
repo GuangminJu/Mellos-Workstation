@@ -245,9 +245,7 @@ impl ContractApprover {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum DirectoryMode {
-    Manager {
-        own_writable_globs: Vec<RelGlob>,
-    },
+    Manager,
     Leaf {
         allowed_deps: Vec<NodeId>,
         public_api_globs: Vec<RelGlob>,
@@ -344,7 +342,7 @@ impl ManagedNode {
             (DirectoryMode::Frozen, Some(_)) => {
                 return Err(NodeError::AgentForbiddenOnFrozen { node_id: params.id });
             }
-            (DirectoryMode::Manager { .. } | DirectoryMode::Leaf { .. }, None) => {
+            (DirectoryMode::Manager | DirectoryMode::Leaf { .. }, None) => {
                 return Err(NodeError::AgentRequiredForMode {
                     node_id: params.id,
                     mode: params.mode.kind_name(),
@@ -363,7 +361,7 @@ impl ManagedNode {
                 }
             }
             (
-                DirectoryMode::Manager { .. }
+                DirectoryMode::Manager
                 | DirectoryMode::Leaf { .. }
                 | DirectoryMode::Contract { .. }
                 | DirectoryMode::Sandbox { .. },

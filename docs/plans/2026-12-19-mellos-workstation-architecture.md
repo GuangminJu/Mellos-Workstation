@@ -147,8 +147,8 @@ AGame/                              [Manager]   项目总负责人：规划顶�
 
 | 节点模式 | 独立 AI | 新建子目录规则 | 删除子目录规则 | 代码写权限 | 隔离与依赖硬不变量 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`Manager`** | 有 | 显式声明子目录模式（`Manager` / `Leaf` / `Contract` / `Frozen` / `Sandbox`）与初始宪章 | 空且无受管子节点可直接删；**非空或含受管节点一律弹 BOSS 确认** | 仅本层声明的 `own_writable_globs`（如根 `CMakeLists.txt`），**硬禁止越级写下级领地代码** | 仅允许在显式声明下扩展受管树；`own_writable_globs` 不可侵占受管子节点 |
-| **`Leaf`** | 有 | 本子树内自由增删任意子目录（普通文件系统操作，不创建新 AI） | 本子树内自由重构内部目录，严禁触碰外部 | **本子树内全权 R/W**，外部目录只读 | 不再向下拆 AI；`allowed_deps` **禁止包含任何 `Sandbox` 节点** |
+| **`Manager`** | 有 | 显式声明子目录模式（`Manager` / `Leaf` / `Contract` / `Frozen` / `Sandbox`）与初始宪章 | 空且无受管子节点可直接删；**非空或含受管节点一律弹 BOSS 确认** | 与所有节点同一条规则：**本目录中不属于任何子节点目录的文件全权 R/W**（如根 `CMakeLists.txt`）；子节点目录内的文件归子节点，**硬禁止越级写** | 仅允许在显式声明下扩展受管树 |
+| **`Leaf`** | 有 | 本子树内自由增删任意子目录（普通文件系统操作，不创建新 AI） | 本子树内自由重构内部目录，严禁触碰外部 | 同一条规则；因无子节点，即**本子树内全权 R/W**，外部目录只读 | 不再向下拆 AI；`allowed_deps` **禁止包含任何 `Sandbox` 节点** |
 | **`Contract`** | 可选（极保守） | 需上级或 BOSS 审批 | **一律由 BOSS 确认** | 每次修改自动触发审批与关联下游通知（建议配 `group_id` 关联工单） | 高严管；严禁引用 `Sandbox` |
 | **`Frozen`** | 无 | 禁止 | 禁止 | 全局只读 / 忽略 | 不可有受管子节点 |
 | **`Sandbox`** | 可选（默认有） | 内部自由做原型/验证，不创建受管子节点 | 删除非空仍需 BOSS 确认（防止误删实验成果） | 仅本沙盒子树内 R/W，外部只读 | **单向硬隔离**：不允许有受管子节点；`Scope Gate` 与依赖扫描**严格禁止任何正式节点（`Manager`/`Leaf`/`Contract`）引用、include/import 或写入 `Sandbox` 路径**；支持可选 `expires_at` 过期提醒 |
@@ -226,8 +226,6 @@ agent_sandbox = false                # 可选：是否启用 Agent 原生沙盒�
 allowed_deps = ["source/shared"]     # 强校验：禁止引用任何 mode = "sandbox" 节点
 public_api_globs = ["Public/**/*.h"]
 
-# 仅 mode = "manager" 时生效：
-# own_writable_globs = ["CMakeLists.txt", "README.md"]
 
 # 仅 mode = "contract" 时生效：
 # allowed_readers = ["source/game-core", "source/rendering"]
@@ -245,7 +243,7 @@ public_api_globs = ["Public/**/*.h"]
 ### 4. 治理权威与显式 BOSS 事务生效（Verify → Prepare → Commit）
 - **Waiver 权威源在 SQLite WAL**：所有豁免（`Waiver`）均以 `mellosd` 的 SQLite WAL 为唯一权威真相源；仓库内的 `.mellos/waivers.toml` 仅为 BOSS 审批后的只读导出快照，直接修改磁盘文件不会绕过审批生效。
 - **磁盘 `.mellos/` 变更不静默热加载**：FS Watcher 检测到仓库内 `.mellos/` 配置变更时，**绝不静默生效**（防止 Agent 自行修改 `node.toml` 扩大写权限），而是置位 `disk_config_pending` 并广播 `TreeUpdated`，前端展示醒目的 **BOSS Apply** 横幅，仅在 BOSS 显式点击确认（调用 `POST /api/v1/workspaces/:id/reload`）时执行三步事务切换：
-  1. **Verify**：边界解析为强类型，校验根节点必为 `Manager`、`Leaf`/`Contract`/`Frozen`/`Sandbox` 均无受管子节点、所有 `id` 唯一、所有 `allowed_deps` 存在且**不指向 `Sandbox` 节点**、`own_writable_globs` 不侵占子节点子树；
+  1. **Verify**：边界解析为强类型，校验根节点必为 `Manager`、`Leaf`/`Contract`/`Frozen`/`Sandbox` 均无受管子节点、所有 `id` 唯一、所有 `allowed_deps` 存在且**不指向 `Sandbox` 节点**；
   2. **Prepare**：构建不可变 `TreeTopology` 新快照与权限集；
   3. **Commit**：无失败原子切换指针并清空 `disk_config_pending`；任一步失败保留旧合法拓扑并在 UI 精准标出出错文件与字段键名。
 
@@ -415,9 +413,9 @@ C++（UE / CMake）与 Rust（Cargo）重型工程最忌多个 Agent 并发执�
 | **心声与脉搏** | `share_thought` | `level` (`note`\|`yellow`\|`red`), `category`, `summary` (`<=140`字人话), `evidence[]`, `options[]?`, `related_order_id?`（红灯关联工单自动驱动冲突对照卡） |
 | | `resolve_thought` | `thought_id`, `resolution` |
 | | `report_status` | `summary`, `state_hint` (`idle`\|`working`\|`waiting_peer`\|`blocked`) |
-| **目录树治理** *(仅 Manager)* | `create_directory_unit` | `parent_node`, `name`, `mode` (**必填五态之一**), `agent?`, `mission`, `non_goals`, `allowed_deps[]?`, `own_writable_globs[]?`, `expires_at?` |
+| **目录树治理** *(仅 Manager)* | `create_directory_unit` | `parent_node`, `name`, `mode` (**必填五态之一**), `agent?`, `mission`, `non_goals`, `allowed_deps[]?`, `expires_at?` |
 | | `request_delete_directory` | `target_rel_path`, `reason`（空非受管目录可直删；**非空或受管目录一律转 BOSS 审批**） |
-| | `promote_leaf_to_manager` | `target_node`, `own_writable_globs[]`, `child_specs[]`（原子升级并分配下级 `Leaf`） |
+| | `promote_leaf_to_manager` | `target_node`, `child_specs[]`（原子升级并分配下级 `Leaf`） |
 | **工单与拒单** | `open_work_order` | `to_node`, `title`, `intent`, `acceptance_criteria[]`, `group_id?`（轻量关联多节点契约改造） |
 | | `respond_work_order` | `order_id`, `action` (`accept`\|`counter`\|`reject`), `reason`; **`reject` 强制非空 `violated_rule` + `alternative` + `tradeoff`** |
 | | `list_inbox` | `filter` (`all`\|`orders`\|`boss_events`\|`conflict_rulings`) |

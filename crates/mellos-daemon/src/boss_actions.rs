@@ -4,7 +4,7 @@ use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemE
 use mellos_core::data::node::{
     AgentKind, DirectoryMode, GitMode, ManagedNode, ManagedNodeParams, NodeId,
 };
-use mellos_core::data::paths::{DirSegment, RelDirPath, RelGlob};
+use mellos_core::data::paths::{DirSegment, RelDirPath};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{ParticipationMode, ThoughtLevel};
 use mellos_core::data::timestamp::TimestampMs;
@@ -79,8 +79,6 @@ pub struct PromoteChildInput {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PromoteNodeRequest {
-    #[serde(default)]
-    pub own_writable_globs: Vec<String>,
     pub child_specs: Vec<PromoteChildInput>,
 }
 
@@ -400,15 +398,6 @@ impl Orchestrator {
         actor: &SenderIdentity,
         req: &PromoteNodeRequest,
     ) -> Result<PromoteNodeResponse, ApiError> {
-        let own_globs: Vec<RelGlob> = req
-            .own_writable_globs
-            .iter()
-            .map(|g| {
-                RelGlob::parse(g)
-                    .map_err(|err| ApiError::invalid_request(format!("invalid glob '{g}': {err}")))
-            })
-            .collect::<Result<_, _>>()?;
-
         let (repo_root, next_topology, child_ids, missions) =
             self.with_workspace(workspace_id, |ws| {
                 let target = ws.config.topology.get(target_node).ok_or_else(|| {
@@ -419,13 +408,7 @@ impl Orchestrator {
                 })?;
                 let prepared = build_promote_child_specs(target.dir(), &req.child_specs)?;
 
-                match plan_promote_leaf(
-                    &ws.config.topology,
-                    actor,
-                    target_node,
-                    own_globs.clone(),
-                    prepared.specs,
-                ) {
+                match plan_promote_leaf(&ws.config.topology, actor, target_node, prepared.specs) {
                     PromoteLeafPlan::Allowed { next_topology } => Ok((
                         ws.repo_root.clone(),
                         next_topology,

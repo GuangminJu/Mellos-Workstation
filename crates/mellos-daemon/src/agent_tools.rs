@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mellos_core::data::identity::SenderIdentity;
 use mellos_core::data::node::{AgentKind, ContractApprover, DirectoryMode, GitMode, NodeId};
-use mellos_core::data::paths::{DirSegment, RelDirPath, RelFilePath, RelGlob};
+use mellos_core::data::paths::{DirSegment, RelDirPath, RelFilePath};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{
     NodeGateState, NodeRuntimeState, PulseColor, Thought, ThoughtCategory, ThoughtId, ThoughtLevel,
@@ -69,8 +69,6 @@ struct CreateDirUnitInput {
     non_goals: String,
     #[serde(default)]
     allowed_deps: Vec<String>,
-    #[serde(default)]
-    own_writable_globs: Vec<String>,
     expires_at: Option<String>,
 }
 
@@ -83,8 +81,6 @@ struct RequestDeleteDirInput {
 #[derive(Deserialize)]
 struct PromoteLeafInput {
     target_node: String,
-    #[serde(default)]
-    own_writable_globs: Vec<String>,
     child_specs: Vec<PromoteChildInput>,
 }
 
@@ -426,7 +422,6 @@ impl Orchestrator {
         let mode = build_mode_from_tool_input(
             &input.mode,
             &input.allowed_deps,
-            &input.own_writable_globs,
             input.expires_at.as_deref(),
         )?;
         let agent = match input.agent.as_deref() {
@@ -591,7 +586,6 @@ impl Orchestrator {
             &target_node,
             &actor,
             &PromoteNodeRequest {
-                own_writable_globs: input.own_writable_globs,
                 child_specs: input.child_specs,
             },
         )?;
@@ -1103,23 +1097,10 @@ fn parse_tool_input<T: for<'de> Deserialize<'de>>(
 fn build_mode_from_tool_input(
     mode: &str,
     allowed_deps: &[String],
-    own_writable_globs: &[String],
     expires_at: Option<&str>,
 ) -> Result<DirectoryMode, ApiError> {
     match mode.trim() {
-        "manager" => {
-            let globs = own_writable_globs
-                .iter()
-                .map(|g| {
-                    RelGlob::parse(g).map_err(|err| {
-                        ApiError::invalid_request(format!("invalid glob '{g}': {err}"))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(DirectoryMode::Manager {
-                own_writable_globs: globs,
-            })
-        }
+        "manager" => Ok(DirectoryMode::Manager),
         "leaf" => {
             let deps = allowed_deps
                 .iter()

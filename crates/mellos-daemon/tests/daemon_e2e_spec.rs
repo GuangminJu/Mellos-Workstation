@@ -144,12 +144,12 @@ fn write_sample_node_configs(repo_dir: &Path) {
     let nodes = [
         (
             ".mellos",
-            "schema_version = 1\nid = \"root\"\ndisplay_name = \"AGame\"\nmode = \"manager\"\nagent = \"test-shell\"\nown_writable_globs = [\"CMakeLists.txt\"]\n",
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"AGame\"\nmode = \"manager\"\nagent = \"test-shell\"\n",
             "# Root Charter\nOwn global boundaries.\n",
         ),
         (
             "Source/.mellos",
-            "schema_version = 1\nid = \"source\"\ndisplay_name = \"Source\"\nmode = \"manager\"\nagent = \"test-shell\"\nown_writable_globs = []\n",
+            "schema_version = 1\nid = \"source\"\ndisplay_name = \"Source\"\nmode = \"manager\"\nagent = \"test-shell\"\n",
             "# Source Manager Charter\nCoordinate child modules.\n",
         ),
         (

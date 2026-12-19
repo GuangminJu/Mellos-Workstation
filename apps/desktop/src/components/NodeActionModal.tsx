@@ -44,7 +44,6 @@ export interface NodeActionModalProps {
   }) => Promise<void>;
   readonly onPromoteLeaf: (payload: {
     readonly nodeId: NodeId;
-    readonly ownWritableGlobs: readonly string[];
     readonly childSubdir: string;
     readonly childDisplayName: string;
     readonly childAgent: AgentKind;
@@ -72,27 +71,15 @@ export interface NodeActionModalProps {
 
 function buildModeConfig(
   mode: DirectoryModeName,
-  globsCsv: string,
   expiresAt: string,
 ): { readonly ok: true; readonly config: DirectoryModeConfig } | { readonly ok: false; readonly error: string } {
-  const parsedGlobs = globsCsv
-    .split(',')
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-
   switch (mode) {
     case 'manager':
-      return {
-        ok: true,
-        config: {
-          mode: 'manager',
-          own_writable_globs: parsedGlobs.length > 0 ? parsedGlobs : ['CMakeLists.txt'],
-        },
-      };
+      return { ok: true, config: { mode: 'manager' } };
     case 'leaf':
       return {
         ok: true,
-        config: { mode: 'leaf', allowed_deps: [], public_api_globs: parsedGlobs },
+        config: { mode: 'leaf', allowed_deps: [], public_api_globs: [] },
       };
     case 'contract':
       return {
@@ -101,7 +88,7 @@ function buildModeConfig(
           mode: 'contract',
           allowed_readers: [],
           approver: 'boss',
-          public_api_globs: parsedGlobs.length > 0 ? parsedGlobs : ['Public/**/*.h'],
+          public_api_globs: ['Public/**/*.h'],
         },
       };
     case 'frozen':
@@ -144,7 +131,6 @@ export function NodeActionModal(props: NodeActionModalProps) {
   );
   const [mission, setMission] = useState('');
   const [nonGoals, setNonGoals] = useState('');
-  const [globs, setGlobs] = useState('CMakeLists.txt');
   const [expiresAt, setExpiresAt] = useState('2027-01-15T00:00:00Z');
   const [reason, setReason] = useState('');
   const [persistToml, setPersistToml] = useState(false);
@@ -165,7 +151,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
             setValidationError('Subdirectory name is required.');
             return;
           }
-          const built = buildModeConfig(mode, globs, expiresAt);
+          const built = buildModeConfig(mode, expiresAt);
           if (!built.ok) {
             setValidationError(built.error);
             return;
@@ -182,7 +168,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
           break;
         }
         case 'designate_mode': {
-          const built = buildModeConfig(mode, globs, expiresAt);
+          const built = buildModeConfig(mode, expiresAt);
           if (!built.ok) {
             setValidationError(built.error);
             return;
@@ -200,10 +186,6 @@ export function NodeActionModal(props: NodeActionModalProps) {
         case 'promote_leaf': {
           await props.onPromoteLeaf({
             nodeId: modal.node.id,
-            ownWritableGlobs: globs
-              .split(',')
-              .map((g) => g.trim())
-              .filter(Boolean),
             childSubdir: childSubdir.trim() || 'Core',
             childDisplayName: childSubdir.trim() || 'Core',
             childAgent: agent,
@@ -298,8 +280,8 @@ export function NodeActionModal(props: NodeActionModalProps) {
                   value={mode}
                   onChange={(event) => setMode(event.target.value as DirectoryModeName)}
                 >
-                  <option value="manager">Manager — Plans subdirs, owns manifest globs only</option>
-                  <option value="leaf">Leaf — Full internal R/W, unrestricted subdirs</option>
+                  <option value="manager">Manager — Has child nodes; owns its own files, delegates the rest</option>
+                  <option value="leaf">Leaf — No child nodes; owns every file in its directory</option>
                   <option value="contract">Contract — Shared APIs, changes require approval</option>
                   <option value="frozen">Frozen — Read-only / ignored (no AI)</option>
                   <option value="sandbox">Sandbox — Isolated prototype (forbidden in formal deps)</option>
@@ -363,15 +345,6 @@ export function NodeActionModal(props: NodeActionModalProps) {
 
           {modal.kind === 'promote_leaf' && (
             <>
-              <label className="field-label">
-                Manager Own Writable Globs (comma-separated)
-                <input
-                  type="text"
-                  className="studio-input mono"
-                  value={globs}
-                  onChange={(event) => setGlobs(event.target.value)}
-                />
-              </label>
               <label className="field-label">
                 Initial Child Leaf Subdirectory
                 <input

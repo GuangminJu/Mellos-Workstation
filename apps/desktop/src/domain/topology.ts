@@ -25,7 +25,7 @@ export type NodeGateState =
   | { readonly kind: 'emergency_brake'; readonly reason: string | null };
 
 export type DirectoryModeConfig =
-  | { readonly mode: 'manager'; readonly own_writable_globs: readonly string[] }
+  | { readonly mode: 'manager' }
   | {
       readonly mode: 'leaf';
       readonly allowed_deps: readonly NodeId[];

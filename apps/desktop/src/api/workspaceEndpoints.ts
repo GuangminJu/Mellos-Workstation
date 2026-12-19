@@ -81,7 +81,6 @@ export interface WorkspaceEndpoints {
     workspaceId: WorkspaceId,
     nodeId: NodeId,
     request: {
-      readonly own_writable_globs: readonly string[];
       readonly child_specs: readonly {
         readonly rel_subdir: string;
         readonly display_name: string;

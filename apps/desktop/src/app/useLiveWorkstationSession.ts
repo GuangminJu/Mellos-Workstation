@@ -720,7 +720,6 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const client = clientRef.current;
       if (!wsId || !client) return;
       const res = await client.promoteLeafToManager(wsId, payload.nodeId, {
-        own_writable_globs: payload.ownWritableGlobs,
         child_specs: [
           {
             rel_subdir: payload.childSubdir,

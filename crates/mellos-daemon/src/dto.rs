@@ -48,10 +48,7 @@ pub fn decode_node_param(raw: &str, tree: &TreeTopology) -> Result<NodeId, ApiEr
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum DirectoryModeDto {
-    Manager {
-        #[serde(default)]
-        own_writable_globs: Vec<String>,
-    },
+    Manager,
     Leaf {
         #[serde(default)]
         allowed_deps: Vec<String>,
@@ -80,12 +77,7 @@ impl DirectoryModeDto {
     #[must_use]
     pub fn from_domain(mode: &DirectoryMode) -> Self {
         match mode {
-            DirectoryMode::Manager { own_writable_globs } => Self::Manager {
-                own_writable_globs: own_writable_globs
-                    .iter()
-                    .map(|g| g.as_str().to_owned())
-                    .collect(),
-            },
+            DirectoryMode::Manager => Self::Manager,
             DirectoryMode::Leaf {
                 allowed_deps,
                 public_api_globs,
@@ -123,12 +115,7 @@ impl DirectoryModeDto {
 
     pub fn into_domain(self) -> Result<DirectoryMode, ApiError> {
         match self {
-            Self::Manager { own_writable_globs } => {
-                let globs = parse_globs(&own_writable_globs, "own_writable_globs")?;
-                Ok(DirectoryMode::Manager {
-                    own_writable_globs: globs,
-                })
-            }
+            Self::Manager => Ok(DirectoryMode::Manager),
             Self::Leaf {
                 allowed_deps,
                 public_api_globs,

@@ -128,7 +128,7 @@ pub fn attribute_build_errors(
                     },
                 });
             }
-            DirectoryMode::Manager { .. } | DirectoryMode::Leaf { .. } | DirectoryMode::Frozen => {
+            DirectoryMode::Manager | DirectoryMode::Leaf { .. } | DirectoryMode::Frozen => {
                 cross_node_breakages.push(AttributedDiagnostic {
                     diagnostic: diag.clone(),
                     owner_node: owner.id().clone(),

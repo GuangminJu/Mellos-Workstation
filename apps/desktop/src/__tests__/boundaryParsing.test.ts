@@ -68,7 +68,7 @@ describe('Boundary Parsing & Security Invariants', () => {
             parent_id: null,
             rel_dir: '',
             display_name: 'AGame',
-            mode_config: { mode: 'manager', own_writable_globs: ['CMakeLists.txt'] },
+            mode_config: { mode: 'manager' },
             agent: 'claude',
             fallback_agents: ['codex'],
             git_mode: 'single_worktree',

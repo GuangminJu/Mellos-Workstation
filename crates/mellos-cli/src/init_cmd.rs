@@ -271,7 +271,6 @@ agent = "{agent_str}"
 fallback_agents = [{fallback_list}]
 git_mode = "inherit"
 watch_voice = false
-own_writable_globs = ["README.md", ".gitignore"]
 "#
     );
 
@@ -284,7 +283,7 @@ own_writable_globs = ["README.md", ".gitignore"]
 2. **Valid by Construction**: make illegal states unrepresentable instead of scattering runtime guards.
 3. **Functional Core, Imperative Shell**: isolate pure rules from I/O and test them deterministically.
 4. **No Demo / Hardcode / Special-Case Rot**: if a workaround or special-case patch recurs >= 2 times, raise `share_thought(level="red")` immediately instead of silently decaying generality.
-5. **Respect Directory Boundaries**: never write outside your owned subtree or reference `mode = "sandbox"` directories from formal code.
+5. **Respect Directory Boundaries**: write only the files you own (those whose nearest node directory is yours) and never reference `mode = "sandbox"` directories from formal code.
 "#,
         name = project_name.as_str()
     );
@@ -293,10 +292,10 @@ own_writable_globs = ["README.md", ".gitignore"]
         r"# {name} Root Manager Charter
 
 ## Core Mission
-Coordinate top-level directory boundaries, module charters, contracts, and release verification for {name}.
+Own the files of the project root that no child node's directory contains (build manifests, top-level configuration, documentation), and coordinate top-level directory boundaries, module charters, contracts, and release verification for {name}.
 
 ## Non-Goals
-Never reach across into managed child subtrees to edit implementation files directly; delegate via structured work orders.
+Never edit files inside a child node's directory; they belong to that node, so delegate via structured work orders.
 
 ## Public Contracts & Invariants
 Maintain clean acyclic dependencies across managed modules and enforce strict isolation of any `sandbox` directories.

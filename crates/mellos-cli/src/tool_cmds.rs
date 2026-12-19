@@ -72,8 +72,6 @@ pub enum DirAction {
         non_goals: String,
         #[arg(long = "allowed-dep")]
         allowed_deps: Vec<String>,
-        #[arg(long = "own-writable-glob")]
-        own_writable_globs: Vec<String>,
         #[arg(long)]
         expires_at: Option<String>,
     },
@@ -88,8 +86,6 @@ pub enum DirAction {
     Promote {
         #[arg(long)]
         target_node: String,
-        #[arg(long = "own-writable-glob")]
-        own_writable_globs: Vec<String>,
         #[arg(long)]
         child_specs_json: String,
     },
@@ -258,7 +254,6 @@ impl ToolInvocation {
                 mission,
                 non_goals,
                 allowed_deps,
-                own_writable_globs,
                 expires_at,
             } => {
                 let mut map = Map::new();
@@ -272,9 +267,6 @@ impl ToolInvocation {
                 }
                 if !allowed_deps.is_empty() {
                     map.insert("allowed_deps".to_owned(), json!(allowed_deps));
-                }
-                if !own_writable_globs.is_empty() {
-                    map.insert("own_writable_globs".to_owned(), json!(own_writable_globs));
                 }
                 if let Some(exp) = expires_at {
                     map.insert("expires_at".to_owned(), Value::String(exp));
@@ -296,7 +288,6 @@ impl ToolInvocation {
             }),
             DirAction::Promote {
                 target_node,
-                own_writable_globs,
                 child_specs_json,
             } => {
                 let child_specs: Value =
@@ -316,7 +307,6 @@ impl ToolInvocation {
                     tool_name: "promote_leaf_to_manager".to_owned(),
                     payload: json!({
                         "target_node": target_node,
-                        "own_writable_globs": own_writable_globs,
                         "child_specs": child_specs,
                     }),
                 })

@@ -50,18 +50,14 @@ fn sample_game_topology() -> TreeTopology {
         "root",
         "AGame",
         RelDirPath::root(),
-        DirectoryMode::Manager {
-            own_writable_globs: vec![RelGlob::parse("CMakeLists.txt").unwrap()],
-        },
+        DirectoryMode::Manager,
         Some(AgentKind::Agy),
     );
     let source = make_node(
         "source",
         "Source",
         RelDirPath::parse("Source").unwrap(),
-        DirectoryMode::Manager {
-            own_writable_globs: vec![],
-        },
+        DirectoryMode::Manager,
         Some(AgentKind::Agy),
     );
     let shared = make_node(

@@ -4,7 +4,7 @@ use crate::data::identity::SenderIdentity;
 use crate::data::node::{
     AgentKind, DirectoryMode, GitMode, ManagedNode, ManagedNodeParams, NodeId,
 };
-use crate::data::paths::{DirSegment, RelDirPath, RelGlob};
+use crate::data::paths::{DirSegment, RelDirPath};
 use crate::data::text::NonEmptyText;
 use crate::data::tree::TreeTopology;
 use crate::rules::path_ownership::resolve_dir_owner;
@@ -364,7 +364,6 @@ pub fn plan_promote_leaf(
     tree: &TreeTopology,
     actor: &SenderIdentity,
     target_leaf: &NodeId,
-    manager_own_globs: Vec<RelGlob>,
     child_specs: Vec<PromoteChildSpec>,
 ) -> PromoteLeafPlan {
     let Some(target) = tree.get(target_leaf) else {
@@ -398,9 +397,7 @@ pub fn plan_promote_leaf(
         id: target.id().clone(),
         display_name: target.display_name().clone(),
         dir: target.dir().clone(),
-        mode: DirectoryMode::Manager {
-            own_writable_globs: manager_own_globs,
-        },
+        mode: DirectoryMode::Manager,
         agent: target.agent().cloned(),
         fallback_agents: target.fallback_agents().to_vec(),
         git_mode: target.git_mode(),

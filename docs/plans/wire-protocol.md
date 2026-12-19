@@ -115,7 +115,7 @@ export type NodeGateState =
 
 /** Valid-by-construction directory mode union (serde tag = "mode"). */
 export type DirectoryModeConfig =
-  | { mode: "manager"; own_writable_globs: string[] }
+  | { mode: "manager" }
   | { mode: "leaf"; allowed_deps: NodeId[]; public_api_globs: string[] }
   | {
       mode: "contract";
@@ -496,7 +496,6 @@ Atomically promotes a `Leaf` node to `Manager` and designates selected child sub
 - **Request**:
   ```json
   {
-    "own_writable_globs": ["CMakeLists.txt"],
     "child_specs": [
       { "rel_subdir": "Combat", "display_name": "Combat", "agent": "codex", "mission": "Combat rules", "allowed_deps": ["source/shared"] }
     ]
@@ -1206,9 +1205,9 @@ All 13 calls forward to `POST /api/v1/agent/tool/:name` with `Authorization: Bea
 | 1 | `share_thought` | Any active node | `{ level: "note"\|"yellow"\|"red", category: ThoughtCategory, summary: string (1..=140 chars, human prose, no raw logs), evidence: string[] (min 1), options?: ThoughtOptionDto[], related_order_id?: WorkOrderId }` | `{ thought_id: ThoughtId, pulse_color: PulseColor, soft_paused: boolean, voice_queued: boolean }` |
 | 2 | `resolve_thought` | Thought author or ancestor Manager | `{ thought_id: ThoughtId, resolution: string (non-empty) }` | `{ thought_id: ThoughtId, status: "resolved", soft_pause_lifted: boolean }` *(Note: Red alerts raised for generality erosion / boundary violations require BOSS confirmation to lift Soft-Pause unless BOSS already replied.)* |
 | 3 | `report_status` | Any active node | `{ summary: string (1..=200 chars), state_hint: "idle"\|"working"\|"waiting_peer"\|"blocked" }` | `{ recorded: true, runtime_state: NodeRuntimeState }` |
-| 4 | `create_directory_unit` | `Manager` only | `{ parent_node: NodeId, name: string, mode: "manager"\|"leaf"\|"contract"\|"frozen"\|"sandbox", agent?: AgentKind, mission: string, non_goals: string, allowed_deps?: NodeId[], own_writable_globs?: string[], expires_at?: IsoTimestamp }` | `{ created_node_id: NodeId, rel_dir: string, topology_reloaded: true }` *(Rejects if formal `allowed_deps` references a `sandbox` node.)* |
+| 4 | `create_directory_unit` | `Manager` only | `{ parent_node: NodeId, name: string, mode: "manager"\|"leaf"\|"contract"\|"frozen"\|"sandbox", agent?: AgentKind, mission: string, non_goals: string, allowed_deps?: NodeId[], expires_at?: IsoTimestamp }` | `{ created_node_id: NodeId, rel_dir: string, topology_reloaded: true }` *(Rejects if formal `allowed_deps` references a `sandbox` node.)* |
 | 5 | `request_delete_directory` | `Manager` only | `{ target_rel_path: string, reason: string (non-empty) }` | `{ status: "deleted"\|"pending_boss_approval", approval_id: ApprovalId \| null }` *(Empty unmanaged subdir deletes immediately; ANY non-empty or managed directory ALWAYS returns `pending_boss_approval`.)* |
-| 6 | `promote_leaf_to_manager` | Parent `Manager` only | `{ target_node: NodeId, own_writable_globs: string[], child_specs: Array<{ rel_subdir: string, display_name: string, agent: AgentKind, mission: string, allowed_deps?: NodeId[] }> }` | `{ promoted_node_id: NodeId, created_children: NodeId[], topology_reloaded: true }` |
+| 6 | `promote_leaf_to_manager` | Parent `Manager` only | `{ target_node: NodeId, child_specs: Array<{ rel_subdir: string, display_name: string, agent: AgentKind, mission: string, allowed_deps?: NodeId[] }> }` | `{ promoted_node_id: NodeId, created_children: NodeId[], topology_reloaded: true }` |
 | 7 | `open_work_order` | `Manager` (to child) or `Leaf`/`Manager` (to peer) | `{ to_node: NodeId, title: string, intent: string, acceptance_criteria: string[] (min 1), group_id?: OrderGroupId }` | `{ order_id: WorkOrderId, group_id: OrderGroupId \| null, cc_nodes: NodeId[] }` |
 | 8 | `respond_work_order` | Recipient of order | `{ order_id: WorkOrderId, action: "accept"\|"counter"\|"reject", reason: string, violated_rule?: string, alternative?: string, tradeoff?: string }` *(Flat fields for ergonomic LLM tool calling; when `action == "reject"`, `violated_rule`, `alternative`, and `tradeoff` are ALL strictly required non-empty strings and are parsed at the daemon boundary directly into `RejectionPayloadDto`, returning `422 REJECTION_INCOMPLETE` if any is empty.)* | `{ order_id: WorkOrderId, state: OrderState, round: number, auto_escalated: boolean }` |
 | 9 | `list_inbox` | Any active node | `{ filter?: "all"\|"orders"\|"boss_events"\|"conflict_rulings" }` | `{ orders: WorkOrderDto[], boss_events: Array<{ id: string, message: string, trigger: BossTrigger, created_at: IsoTimestamp }>, conflict_rulings: Array<{ thought_id: ThoughtId, ruling: string, work_order_id: WorkOrderId \| null, created_at: IsoTimestamp }> }` |

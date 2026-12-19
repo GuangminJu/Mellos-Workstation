@@ -33,7 +33,6 @@ id = "root"
 display_name = "AGame"
 mode = "manager"
 agent = "agy"
-own_writable_globs = ["CMakeLists.txt", "README.md"]
 "#,
         )
         .unwrap(),
@@ -67,7 +66,6 @@ id = "source"
 display_name = "Source"
 mode = "manager"
 agent = "claude"
-own_writable_globs = ["CMakeLists.txt"]
 "#,
         )
         .unwrap(),
@@ -162,8 +160,8 @@ fn write_access_enforces_manager_and_leaf_subtree_boundaries() {
             &[],
             now
         ),
-        WriteAccessDecision::DeniedManagerCannotWriteChildSubtree {
-            child_owner: game_core_id.clone()
+        WriteAccessDecision::DeniedOwnedByDescendant {
+            owner: game_core_id.clone()
         }
     );
     assert_eq!(
@@ -175,7 +173,7 @@ fn write_access_enforces_manager_and_leaf_subtree_boundaries() {
             &[],
             now
         ),
-        WriteAccessDecision::DeniedManagerOutsideOwnWritableGlobs
+        WriteAccessDecision::Allowed
     );
     assert_eq!(
         evaluate_write_access(
@@ -197,7 +195,7 @@ fn write_access_enforces_manager_and_leaf_subtree_boundaries() {
             &[],
             now
         ),
-        WriteAccessDecision::DeniedLeafOutsideOwnSubtree {
+        WriteAccessDecision::DeniedOutsideOwnSubtree {
             target_owner: rendering_id
         }
     );
@@ -524,7 +522,6 @@ fn directory_lifecycle_enforces_atomic_promote_and_boss_merge() {
         &tree,
         &source_mgr,
         &NodeId::parse("source/game-core").unwrap(),
-        vec![RelGlob::parse("CMakeLists.txt").unwrap()],
         vec![
             PromoteChildSpec {
                 dir_name: DirSegment::parse("Combat").unwrap(),

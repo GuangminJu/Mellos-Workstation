@@ -6,4 +6,3 @@ agent = "agy"
 fallback_agents = ["claude", "codex"]
 git_mode = "inherit"
 watch_voice = false
-own_writable_globs = []

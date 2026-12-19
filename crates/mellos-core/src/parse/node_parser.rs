@@ -79,6 +79,10 @@ impl RawTimestamp {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawNodeFile {
+    /// Node files written before every node owned the files of its own directory list the
+    /// few files a manager could write. The list no longer means anything.
+    #[serde(default, rename = "own_writable_globs")]
+    _own_writable_globs: serde::de::IgnoredAny,
     schema_version: u32,
     id: String,
     display_name: String,
@@ -92,7 +96,6 @@ struct RawNodeFile {
     watch_voice: bool,
     #[serde(default)]
     agent_sandbox: bool,
-    own_writable_globs: Option<Vec<String>>,
     allowed_deps: Option<Vec<String>>,
     public_api_globs: Option<Vec<String>>,
     allowed_readers: Option<Vec<String>>,
@@ -140,16 +143,10 @@ fn parse_manager_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseE
     reject_if_some(raw.allowed_readers.as_ref(), "manager", "allowed_readers")?;
     reject_if_some(raw.approver.as_ref(), "manager", "approver")?;
     reject_if_some(raw.expires_at.as_ref(), "manager", "expires_at")?;
-    let own_writable_globs = parse_globs(raw.own_writable_globs.take(), "own_writable_globs")?;
-    Ok(DirectoryMode::Manager { own_writable_globs })
+    Ok(DirectoryMode::Manager)
 }
 
 fn parse_leaf_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(
-        raw.own_writable_globs.as_ref(),
-        "leaf",
-        "own_writable_globs",
-    )?;
     reject_if_some(raw.allowed_readers.as_ref(), "leaf", "allowed_readers")?;
     reject_if_some(raw.approver.as_ref(), "leaf", "approver")?;
     reject_if_some(raw.expires_at.as_ref(), "leaf", "expires_at")?;
@@ -167,11 +164,6 @@ fn parse_leaf_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseErro
 }
 
 fn parse_contract_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(
-        raw.own_writable_globs.as_ref(),
-        "contract",
-        "own_writable_globs",
-    )?;
     reject_if_some(raw.allowed_deps.as_ref(), "contract", "allowed_deps")?;
     reject_if_some(raw.expires_at.as_ref(), "contract", "expires_at")?;
     let mut allowed_readers = Vec::new();
@@ -197,11 +189,6 @@ fn parse_contract_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParse
 }
 
 fn parse_frozen_mode(raw: &RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(
-        raw.own_writable_globs.as_ref(),
-        "frozen",
-        "own_writable_globs",
-    )?;
     reject_if_some(raw.allowed_deps.as_ref(), "frozen", "allowed_deps")?;
     reject_if_some(raw.public_api_globs.as_ref(), "frozen", "public_api_globs")?;
     reject_if_some(raw.allowed_readers.as_ref(), "frozen", "allowed_readers")?;
@@ -211,11 +198,6 @@ fn parse_frozen_mode(raw: &RawNodeFile) -> Result<DirectoryMode, NodeParseError>
 }
 
 fn parse_sandbox_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodeParseError> {
-    reject_if_some(
-        raw.own_writable_globs.as_ref(),
-        "sandbox",
-        "own_writable_globs",
-    )?;
     reject_if_some(raw.allowed_deps.as_ref(), "sandbox", "allowed_deps")?;
     reject_if_some(raw.public_api_globs.as_ref(), "sandbox", "public_api_globs")?;
     reject_if_some(raw.allowed_readers.as_ref(), "sandbox", "allowed_readers")?;

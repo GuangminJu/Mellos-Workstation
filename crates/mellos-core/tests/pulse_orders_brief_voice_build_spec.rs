@@ -42,7 +42,6 @@ id = "root"
 display_name = "AGame"
 mode = "manager"
 agent = "agy"
-own_writable_globs = ["CMakeLists.txt"]
 "#,
         )
         .unwrap(),

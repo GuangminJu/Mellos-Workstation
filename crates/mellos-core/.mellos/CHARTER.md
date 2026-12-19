@@ -9,7 +9,7 @@ Own the zero-I/O pure functional domain kernel of Mellos Workstation: strong val
 - Strictly `#![forbid(unsafe_code)]`.
 
 ## 3. External Contracts & Core Invariants
-- `TreeTopology` is valid by construction (root is `Manager`, non-Managers have zero managed children, formal nodes never depend on `Sandbox`, Manager `own_writable_globs` never invade child subtrees).
+- `TreeTopology` is valid by construction (root is `Manager`, non-Managers have zero managed children, formal nodes never depend on `Sandbox`).
 - `SessionToken` and `DaemonKey` never leak plaintext (no `Display`/`Serialize`, redacted `Debug`, constant-time `matches()`, zeroing `Drop`).
 - `BossApprovalProof` is unforgeable outside BOSS authority; `RejectionPayload` guarantees non-empty `violated_rule`, `alternative`, and `tradeoff`.
 - All JSON serialization strictly matches `docs/plans/wire-protocol.md` (e.g., RFC 3339 `TimestampMs`, `"winrt"`, `"escalated"`).

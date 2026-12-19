@@ -235,11 +235,8 @@ export function decodeDirectoryModeConfig(
   );
   if (!mode.ok) return mode;
   switch (mode.value) {
-    case 'manager': {
-      const globs = readStringArray(rec.value, 'own_writable_globs', path);
-      if (!globs.ok) return globs;
-      return ok({ mode: 'manager', own_writable_globs: globs.value });
-    }
+    case 'manager':
+      return ok({ mode: 'manager' });
     case 'leaf': {
       const deps = readArray(rec.value, 'allowed_deps', path, decodeNodeIdItem);
       if (!deps.ok) return deps;

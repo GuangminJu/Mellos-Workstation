@@ -6,4 +6,3 @@ agent = "agy"
 fallback_agents = ["codex", "claude"]
 git_mode = "single_worktree"
 watch_voice = true
-own_writable_globs = ["Cargo.toml", "Cargo.lock", ".gitignore", "README.md"]

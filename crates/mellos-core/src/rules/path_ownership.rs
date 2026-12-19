@@ -84,12 +84,9 @@ pub enum WriteAccessDecision {
     DeniedTargetFrozen {
         target_owner: NodeId,
     },
-    DeniedManagerCannotWriteChildSubtree {
-        child_owner: NodeId,
-    },
-    DeniedManagerOutsideOwnWritableGlobs,
-    DeniedLeafOutsideOwnSubtree {
-        target_owner: NodeId,
+    /// The file is in the directory of a node below the actor: that node owns it.
+    DeniedOwnedByDescendant {
+        owner: NodeId,
     },
     DeniedOutsideOwnSubtree {
         target_owner: NodeId,
@@ -128,6 +125,9 @@ fn find_covering_waiver(
         .map(|waiver| waiver.id().clone())
 }
 
+/// The ownership rule, the same for every node whatever its mode: a file belongs to the
+/// nearest node at or above its directory, and only that node writes it. A node with child
+/// nodes therefore owns the files of its own directory that no child's directory contains.
 fn evaluate_formal_actor_write(
     tree: &TreeTopology,
     actor_node: &crate::data::node::ManagedNode,
@@ -136,63 +136,25 @@ fn evaluate_formal_actor_write(
     waivers: &[Waiver],
     now: TimestampMs,
 ) -> WriteAccessDecision {
-    match actor_node.mode() {
-        DirectoryMode::Manager { own_writable_globs } => {
-            if target_owner_node.id() != actor_node.id() {
-                if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now)
-                {
-                    return WriteAccessDecision::AllowedByWaiver { waiver_id };
-                }
-                if tree.is_ancestor_of(actor_node.id(), target_owner_node.id()) {
-                    return WriteAccessDecision::DeniedManagerCannotWriteChildSubtree {
-                        child_owner: target_owner_node.id().clone(),
-                    };
-                }
-                return WriteAccessDecision::DeniedOutsideOwnSubtree {
-                    target_owner: target_owner_node.id().clone(),
-                };
-            }
-
-            if own_writable_globs
-                .iter()
-                .any(|glob| glob.matches_under_dir(actor_node.dir(), target))
-            {
-                return WriteAccessDecision::Allowed;
-            }
-
-            if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now) {
-                return WriteAccessDecision::AllowedByWaiver { waiver_id };
-            }
-
-            WriteAccessDecision::DeniedManagerOutsideOwnWritableGlobs
-        }
-        DirectoryMode::Leaf { .. } => {
-            if target_owner_node.id() == actor_node.id() {
-                return WriteAccessDecision::Allowed;
-            }
-            if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now) {
-                return WriteAccessDecision::AllowedByWaiver { waiver_id };
-            }
-            WriteAccessDecision::DeniedLeafOutsideOwnSubtree {
-                target_owner: target_owner_node.id().clone(),
-            }
-        }
-        DirectoryMode::Contract { .. } => {
-            if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now) {
-                return WriteAccessDecision::AllowedByWaiver { waiver_id };
-            }
-            WriteAccessDecision::DeniedOutsideOwnSubtree {
-                target_owner: target_owner_node.id().clone(),
-            }
-        }
-        DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {
-            unreachable!("frozen and sandbox actors are handled before target dispatch")
-        }
+    if target_owner_node.id() == actor_node.id() {
+        return WriteAccessDecision::Allowed;
+    }
+    if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now) {
+        return WriteAccessDecision::AllowedByWaiver { waiver_id };
+    }
+    if tree.is_ancestor_of(actor_node.id(), target_owner_node.id()) {
+        return WriteAccessDecision::DeniedOwnedByDescendant {
+            owner: target_owner_node.id().clone(),
+        };
+    }
+    WriteAccessDecision::DeniedOutsideOwnSubtree {
+        target_owner: target_owner_node.id().clone(),
     }
 }
 
 /// Pure write-access rule engine checking Soft-Pause, Emergency Brake, Sandbox isolation,
-/// Manager non-invasion of child subtrees, Leaf subtree ownership, Contract approval, and Waivers.
+/// Contract approval, Waivers, and the ownership rule every node shares: a node writes the
+/// files it owns and no others.
 #[must_use]
 pub fn evaluate_write_access(
     tree: &TreeTopology,

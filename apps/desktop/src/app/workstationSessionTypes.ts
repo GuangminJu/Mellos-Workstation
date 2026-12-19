@@ -55,7 +55,6 @@ export interface WorkstationSession {
   }) => Promise<void>;
   readonly promoteLeaf: (payload: {
     readonly nodeId: NodeId;
-    readonly ownWritableGlobs: readonly string[];
     readonly childSubdir: string;
     readonly childDisplayName: string;
     readonly childAgent: AgentKind;

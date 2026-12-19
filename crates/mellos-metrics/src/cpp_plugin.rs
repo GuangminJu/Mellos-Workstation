@@ -256,7 +256,7 @@ fn evaluate_include_boundary(
 
     let declared_allowed = match from_node.mode() {
         DirectoryMode::Leaf { allowed_deps, .. } => allowed_deps.contains(to_node.id()),
-        DirectoryMode::Manager { .. } => tree.is_ancestor_of(from_node.id(), to_node.id()),
+        DirectoryMode::Manager => tree.is_ancestor_of(from_node.id(), to_node.id()),
         DirectoryMode::Contract { .. } => false,
         DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => true,
     };
@@ -293,9 +293,7 @@ fn evaluate_include_boundary(
         | DirectoryMode::Contract {
             public_api_globs, ..
         } => public_api_globs.as_slice(),
-        DirectoryMode::Manager { .. } | DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => {
-            &[]
-        }
+        DirectoryMode::Manager | DirectoryMode::Frozen | DirectoryMode::Sandbox { .. } => &[],
     };
 
     if !target_public_globs.is_empty()
