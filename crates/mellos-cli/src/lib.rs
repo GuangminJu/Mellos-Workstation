@@ -10,9 +10,9 @@ pub mod credentials;
 pub mod daemon_bootstrap;
 pub mod daemon_client;
 pub mod init_cmd;
-pub mod tool_catalog;
 pub mod open_cmd;
 pub mod shell_cmds;
+pub mod tool_catalog;
 pub mod tool_cmds;
 
 use std::path::PathBuf;
@@ -164,8 +164,9 @@ fn current_cli_exe() -> PathBuf {
 }
 
 fn load_agent_client(paths: &DaemonRuntimePaths) -> Result<AgentDaemonClient, String> {
-    let token = std::env::var("MELLOS_TOKEN")
-        .map_err(|_| "MELLOS_TOKEN is not set (command requires a managed agent session)".to_owned())?;
+    let token = std::env::var("MELLOS_TOKEN").map_err(|_| {
+        "MELLOS_TOKEN is not set (command requires a managed agent session)".to_owned()
+    })?;
     let daemon_url = std::env::var("MELLOS_DAEMON_URL").ok();
     AgentDaemonClient::from_env_or_discovery(daemon_url.as_deref(), &token, paths)
         .map_err(|err| err.to_string())
@@ -289,18 +290,16 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 }
             }
         }
-        CliCommand::ShellUninstall { base_key } => {
-            match run_shell_uninstall(base_key.as_deref()) {
-                Ok(outcome) => {
-                    print_json(&outcome);
-                    0
-                }
-                Err(err) => {
-                    eprintln!("mellos shell-uninstall: {err}");
-                    1
-                }
+        CliCommand::ShellUninstall { base_key } => match run_shell_uninstall(base_key.as_deref()) {
+            Ok(outcome) => {
+                print_json(&outcome);
+                0
             }
-        }
+            Err(err) => {
+                eprintln!("mellos shell-uninstall: {err}");
+                1
+            }
+        },
         CliCommand::ShellStatus { popup, base_key } => {
             match run_shell_status(&cli_exe, popup, base_key.as_deref()) {
                 Ok(status) => {

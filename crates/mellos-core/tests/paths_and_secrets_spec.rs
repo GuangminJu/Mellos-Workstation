@@ -20,7 +20,10 @@ fn repo_root_normalizes_windows_unc_and_posix_paths() {
 #[test]
 fn repo_root_rejects_relative_and_traversal_paths() {
     assert_eq!(RepoRoot::parse(""), Err(PathError::Empty));
-    assert_eq!(RepoRoot::parse("relative/path"), Err(PathError::NotAbsolute));
+    assert_eq!(
+        RepoRoot::parse("relative/path"),
+        Err(PathError::NotAbsolute)
+    );
     assert_eq!(RepoRoot::parse("C:relative"), Err(PathError::NotAbsolute));
     assert_eq!(
         RepoRoot::parse(r"C:\Projects\..\Secret"),
@@ -37,10 +40,7 @@ fn relative_paths_normalize_windows_separators_and_reject_escapes() {
     let dir = RelDirPath::parse(r".\Source\GameCore\Combat\").expect("valid rel dir");
     assert_eq!(dir.as_str(), "Source/GameCore/Combat");
     assert_eq!(dir.depth(), 3);
-    assert_eq!(
-        dir.parent().expect("parent").as_str(),
-        "Source/GameCore"
-    );
+    assert_eq!(dir.parent().expect("parent").as_str(), "Source/GameCore");
 
     let root = RelDirPath::parse(".").expect("root dot");
     assert!(root.is_root());
@@ -97,7 +97,10 @@ fn relative_paths_normalize_windows_separators_and_reject_escapes() {
         RelFilePath::parse("Source/GameCore/"),
         Err(PathError::TrailingSlashOnFile)
     );
-    assert_eq!(RelFilePath::parse("."), Err(PathError::RootNotAllowedForFile));
+    assert_eq!(
+        RelFilePath::parse("."),
+        Err(PathError::RootNotAllowedForFile)
+    );
     assert_eq!(
         RelFilePath::parse("Source/stream:ads.txt"),
         Err(PathError::ForbiddenChar { ch: ':' })
@@ -106,23 +109,20 @@ fn relative_paths_normalize_windows_separators_and_reject_escapes() {
 
 #[test]
 fn dir_segment_rejects_separators_and_reserved_names() {
-    assert_eq!(
-        DirSegment::parse("a/b"),
-        Err(PathError::SeparatorInSegment)
-    );
+    assert_eq!(DirSegment::parse("a/b"), Err(PathError::SeparatorInSegment));
     assert_eq!(
         DirSegment::parse(".mellos"),
         Err(PathError::ReservedControlDir {
             segment: ".mellos".to_owned()
         })
     );
-    assert_eq!(
-        DirSegment::parse(".."),
-        Err(PathError::ParentTraversal)
-    );
+    assert_eq!(DirSegment::parse(".."), Err(PathError::ParentTraversal));
     let seg = DirSegment::parse("Audio").expect("valid dir segment");
     assert_eq!(
-        RelDirPath::parse("Source").unwrap().join_segment(&seg).as_str(),
+        RelDirPath::parse("Source")
+            .unwrap()
+            .join_segment(&seg)
+            .as_str(),
         "Source/Audio"
     );
 }
@@ -151,12 +151,36 @@ fn rel_glob_matches_wildcards_and_detects_child_subtree_invasion() {
     assert!(!docs_glob.could_match_inside_dir(&source, &game_core));
 
     // Invading manager globs at Source/ (including Windows case-insensitive collision)
-    assert!(RelGlob::parse("GameCore/**").unwrap().could_match_inside_dir(&source, &game_core));
-    assert!(RelGlob::parse("gamecore/Combat.cpp").unwrap().could_match_inside_dir(&source, &game_core));
-    assert!(RelGlob::parse("**/*.cpp").unwrap().could_match_inside_dir(&source, &game_core));
-    assert!(RelGlob::parse("*/CMakeLists.txt").unwrap().could_match_inside_dir(&source, &game_core));
-    assert!(RelGlob::parse("Source/GameCore/*.h").unwrap().could_match_inside_dir(&root, &game_core));
-    assert!(RelGlob::parse("Source/**/*.h").unwrap().could_match_inside_dir(&root, &game_core));
+    assert!(
+        RelGlob::parse("GameCore/**")
+            .unwrap()
+            .could_match_inside_dir(&source, &game_core)
+    );
+    assert!(
+        RelGlob::parse("gamecore/Combat.cpp")
+            .unwrap()
+            .could_match_inside_dir(&source, &game_core)
+    );
+    assert!(
+        RelGlob::parse("**/*.cpp")
+            .unwrap()
+            .could_match_inside_dir(&source, &game_core)
+    );
+    assert!(
+        RelGlob::parse("*/CMakeLists.txt")
+            .unwrap()
+            .could_match_inside_dir(&source, &game_core)
+    );
+    assert!(
+        RelGlob::parse("Source/GameCore/*.h")
+            .unwrap()
+            .could_match_inside_dir(&root, &game_core)
+    );
+    assert!(
+        RelGlob::parse("Source/**/*.h")
+            .unwrap()
+            .could_match_inside_dir(&root, &game_core)
+    );
 
     assert!(matches!(
         RelGlob::parse("src/[unclosed.rs"),

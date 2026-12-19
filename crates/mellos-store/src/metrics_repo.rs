@@ -599,9 +599,7 @@ fn try_i32(val: i64, table: &'static str, column: &'static str) -> Result<i32, S
     })
 }
 
-fn parse_snapshot_row(
-    row: &Row<'_>,
-) -> rusqlite::Result<Result<MetricSnapshotRecord, StoreError>> {
+fn parse_snapshot_row(row: &Row<'_>) -> rusqlite::Result<Result<MetricSnapshotRecord, StoreError>> {
     let raw_id: String = row.get(0)?;
     let raw_ws: String = row.get(1)?;
     let raw_branch: String = row.get(2)?;
@@ -687,11 +685,12 @@ fn parse_build_run_row(row: &Row<'_>) -> rusqlite::Result<Result<BuildRunRecord,
             column: "kind",
             detail: format!("unknown build kind '{raw_kind}'"),
         })?;
-        let status = BuildRunStatus::parse(&raw_status).ok_or_else(|| StoreError::CorruptRecord {
-            table: t,
-            column: "status",
-            detail: format!("unknown build status '{raw_status}'"),
-        })?;
+        let status =
+            BuildRunStatus::parse(&raw_status).ok_or_else(|| StoreError::CorruptRecord {
+                table: t,
+                column: "status",
+                detail: format!("unknown build status '{raw_status}'"),
+            })?;
         let exit_code = match raw_exit {
             Some(code) => Some(try_i32(code, t, "exit_code")?),
             None => None,

@@ -22,10 +22,7 @@ pub enum StoreError {
     #[error("requested record not found in '{table}'")]
     NotFound { table: &'static str },
     #[error("invalid state transition in '{table}': {detail}")]
-    InvalidState {
-        table: &'static str,
-        detail: String,
-    },
+    InvalidState { table: &'static str, detail: String },
     #[error("waiver operation violates domain invariant: {0}")]
     WaiverInvariant(#[from] mellos_core::data::waiver::WaiverError),
 }

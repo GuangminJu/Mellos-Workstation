@@ -73,7 +73,10 @@ impl<'conn> WorkspaceRepository<'conn> {
                 record.active_branch.as_str(),
                 record.participation_mode.as_str(),
                 i64::from(record.emergency_brake_active),
-                record.emergency_brake_reason.as_ref().map(NonEmptyText::as_str),
+                record
+                    .emergency_brake_reason
+                    .as_ref()
+                    .map(NonEmptyText::as_str),
                 StoreError::encode_timestamp(record.created_at, "workspaces", "created_at_ms")?,
                 StoreError::encode_timestamp(record.updated_at, "workspaces", "updated_at_ms")?,
             ],
@@ -87,7 +90,9 @@ impl<'conn> WorkspaceRepository<'conn> {
                     emergency_brake_active, emergency_brake_reason, created_at_ms, updated_at_ms
              FROM workspaces WHERE id = ?1",
         )?;
-        let raw = stmt.query_row([id.as_str()], parse_workspace_row).optional()?;
+        let raw = stmt
+            .query_row([id.as_str()], parse_workspace_row)
+            .optional()?;
         raw.transpose()
     }
 
@@ -132,7 +137,9 @@ impl<'conn> WorkspaceRepository<'conn> {
             ],
         )?;
         if affected == 0 {
-            return Err(StoreError::NotFound { table: "workspaces" });
+            return Err(StoreError::NotFound {
+                table: "workspaces",
+            });
         }
         Ok(())
     }
@@ -161,7 +168,9 @@ impl<'conn> WorkspaceRepository<'conn> {
             ],
         )?;
         if affected == 0 {
-            return Err(StoreError::NotFound { table: "workspaces" });
+            return Err(StoreError::NotFound {
+                table: "workspaces",
+            });
         }
         Ok(())
     }
@@ -214,13 +223,15 @@ fn parse_workspace_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkspaceRecord
                 detail: format!("unknown mode '{raw_mode}'"),
             })?;
         let emergency_brake_reason = match raw_reason {
-            Some(text) => Some(NonEmptyText::parse(&text).map_err(|e| {
-                StoreError::CorruptRecord {
-                    table: "workspaces",
-                    column: "emergency_brake_reason",
-                    detail: e.to_string(),
-                }
-            })?),
+            Some(text) => {
+                Some(
+                    NonEmptyText::parse(&text).map_err(|e| StoreError::CorruptRecord {
+                        table: "workspaces",
+                        column: "emergency_brake_reason",
+                        detail: e.to_string(),
+                    })?,
+                )
+            }
             None => None,
         };
         Ok(WorkspaceRecord {

@@ -5,9 +5,7 @@ use mellos_core::data::identity::{BossTrigger, Envelope, SenderIdentity, SystemE
 use mellos_core::data::node::NodeId;
 use mellos_core::data::paths::RelFilePath;
 use mellos_core::data::text::NonEmptyText;
-use mellos_core::data::thought::{
-    NodeGateState, Thought, ThoughtId, ThoughtLevel, ThoughtStatus,
-};
+use mellos_core::data::thought::{NodeGateState, Thought, ThoughtId, ThoughtLevel, ThoughtStatus};
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::waiver::{
     BossApprovalProof, Waiver, WaiverId, WaiverRequest, WaiverRequestParams,
@@ -299,7 +297,9 @@ impl Orchestrator {
                 )
             })?;
         let order = match thought.related_order_id() {
-            Some(oid) => WorkOrderRepository::new(conn.conn()).get_in_workspace(workspace_id, oid)?,
+            Some(oid) => {
+                WorkOrderRepository::new(conn.conn()).get_in_workspace(workspace_id, oid)?
+            }
             None => None,
         };
         let att_ids = attachment_ids
@@ -463,7 +463,9 @@ impl Orchestrator {
                 .get_in_workspace(workspace_id, &tid)?
                 .expect("updated thought exists");
             let order = match updated.related_order_id() {
-                Some(oid) => WorkOrderRepository::new(conn.conn()).get_in_workspace(workspace_id, oid)?,
+                Some(oid) => {
+                    WorkOrderRepository::new(conn.conn()).get_in_workspace(workspace_id, oid)?
+                }
                 None => None,
             };
             (updated, order)
@@ -575,25 +577,52 @@ impl Orchestrator {
             now,
         )?;
         let decision_line = append_conflict_decisions_to_disk(
-            &repo_root, &tree, thought.node_id(), &notified_nodes, action, &ruling_text, now,
+            &repo_root,
+            &tree,
+            thought.node_id(),
+            &notified_nodes,
+            action,
+            &ruling_text,
+            now,
         );
         let runtime_evt = self.apply_conflict_ruling_in_memory(
-            workspace_id, thought.node_id(), &notified_nodes, &ruling_text, &decision_line, now,
+            workspace_id,
+            thought.node_id(),
+            &notified_nodes,
+            &ruling_text,
+            &decision_line,
+            now,
         )?;
         self.deliver_conflict_ruling_envelopes(
-            workspace_id, &boss_sender, thought.node_id(), &sync_plan.primary_target,
-            &sync_plan.cc_recipients, action, &ruling_text, &image_paths, updated_order.as_ref(), now,
+            workspace_id,
+            &boss_sender,
+            thought.node_id(),
+            &sync_plan.primary_target,
+            &sync_plan.cc_recipients,
+            action,
+            &ruling_text,
+            &image_paths,
+            updated_order.as_ref(),
+            now,
         );
 
         let thought_dto = ThoughtDto::from_domain(
-            &updated_thought, workspace_id, branch.as_str(), &tree, updated_order.as_ref(),
+            &updated_thought,
+            workspace_id,
+            branch.as_str(),
+            &tree,
+            updated_order.as_ref(),
             Some(ruling_text.as_str().to_owned()),
         );
         let order_dto = updated_order
             .as_ref()
             .map(|o| WorkOrderDto::from_domain(o, workspace_id, branch.as_str(), max_rounds.get()));
         self.broadcast_conflict_ruling_events(
-            workspace_id, &thought_dto, order_dto.as_ref(), runtime_evt, &timeline_entry,
+            workspace_id,
+            &thought_dto,
+            order_dto.as_ref(),
+            runtime_evt,
+            &timeline_entry,
         );
 
         Ok(RuleConflictResponse {
@@ -624,15 +653,15 @@ impl Orchestrator {
                 )
             })?;
         let order_id = match work_order_override {
-            Some(raw) => Some(
-                WorkOrderId::parse(raw).map_err(|err| {
-                    ApiError::invalid_request(format!("invalid work_order_id: {err}"))
-                })?,
-            ),
+            Some(raw) => Some(WorkOrderId::parse(raw).map_err(|err| {
+                ApiError::invalid_request(format!("invalid work_order_id: {err}"))
+            })?),
             None => thought.related_order_id().cloned(),
         };
         let order = match order_id {
-            Some(oid) => WorkOrderRepository::new(conn.conn()).get_in_workspace(workspace_id, &oid)?,
+            Some(oid) => {
+                WorkOrderRepository::new(conn.conn()).get_in_workspace(workspace_id, &oid)?
+            }
             None => None,
         };
         Ok((thought, order))
@@ -934,7 +963,16 @@ impl Orchestrator {
         workspace_id: &WorkspaceId,
         thought: &Thought,
         now: TimestampMs,
-    ) -> Result<(NonEmptyText, mellos_core::data::tree::TreeTopology, bool, bool, Option<ServerEvent>), ApiError> {
+    ) -> Result<
+        (
+            NonEmptyText,
+            mellos_core::data::tree::TreeTopology,
+            bool,
+            bool,
+            Option<ServerEvent>,
+        ),
+        ApiError,
+    > {
         self.with_workspace_mut(workspace_id, |ws| {
             let branch = ws.branch.clone();
             {
@@ -974,12 +1012,14 @@ impl Orchestrator {
             let pulses = compute_tree_pulses(&ws.config.topology, &active_thoughts);
             self.emit_pulse_changed(ws, thought.node_id(), &pulses);
 
-            let (display_name, node_watched) = ws
-                .config
-                .topology
-                .get(thought.node_id())
-                .map_or_else(
-                    || (NonEmptyText::parse(thought.node_id().as_str()).expect("non-empty"), false),
+            let (display_name, node_watched) =
+                ws.config.topology.get(thought.node_id()).map_or_else(
+                    || {
+                        (
+                            NonEmptyText::parse(thought.node_id().as_str()).expect("non-empty"),
+                            false,
+                        )
+                    },
                     |n| (n.display_name().clone(), n.watch_voice()),
                 );
             let voice_evt = VoiceEvent::ThoughtPosted {
@@ -1113,14 +1153,16 @@ fn build_boss_conflict_waiver(
             .map_err(|_| ApiError::invalid_request("waiver_spec.reason cannot be blank"))?,
         _ => ruling_text.clone(),
     };
-    let expires_at = TimestampMs::parse_rfc3339(&spec.expires_at)
-        .map_err(|err| ApiError::invalid_request(format!("invalid waiver_spec.expires_at: {err}")))?;
+    let expires_at = TimestampMs::parse_rfc3339(&spec.expires_at).map_err(|err| {
+        ApiError::invalid_request(format!("invalid waiver_spec.expires_at: {err}"))
+    })?;
     let scope_files: Vec<RelFilePath> = spec
         .scope_files
         .iter()
         .map(|f| {
-            RelFilePath::parse(f)
-                .map_err(|err| ApiError::invalid_request(format!("invalid scope_file '{f}': {err}")))
+            RelFilePath::parse(f).map_err(|err| {
+                ApiError::invalid_request(format!("invalid scope_file '{f}': {err}"))
+            })
         })
         .collect::<Result<_, _>>()?;
     if scope_files.is_empty() {
@@ -1138,10 +1180,13 @@ fn build_boss_conflict_waiver(
         expires_at,
         requested_at: now,
     })
-    .map_err(|err| ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({})))?;
+    .map_err(|err| {
+        ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
+    })?;
 
     let proof = BossApprovalProof::issue_by_boss(boss_sender, ruling_text.clone(), now)
         .map_err(|err| ApiError::internal(err.to_string()))?;
-    Waiver::approve(request, proof)
-        .map_err(|err| ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({})))
+    Waiver::approve(request, proof).map_err(|err| {
+        ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
+    })
 }

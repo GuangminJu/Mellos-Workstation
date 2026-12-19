@@ -21,7 +21,9 @@ pub enum ProjectParseError {
     UnsupportedSchemaVersion { version: u32 },
     #[error("project name cannot be empty")]
     EmptyProjectName,
-    #[error("invalid git.default_mode '{value}' (expected 'single_worktree' or 'per_node_worktree')")]
+    #[error(
+        "invalid git.default_mode '{value}' (expected 'single_worktree' or 'per_node_worktree')"
+    )]
     InvalidDefaultGitMode { value: String },
     #[error("git.auto_push = true is forbidden by architecture policy")]
     AutoPushForbidden,
@@ -278,12 +280,11 @@ fn parse_optional_non_empty(
 }
 
 fn parse_voice_section(raw: RawVoiceSection) -> Result<VoiceConfig, ProjectParseError> {
-    let announce_policy =
-        VoiceAnnouncePolicy::parse(&raw.announce_policy).ok_or_else(|| {
-            ProjectParseError::InvalidVoiceAnnouncePolicy {
-                value: raw.announce_policy.clone(),
-            }
-        })?;
+    let announce_policy = VoiceAnnouncePolicy::parse(&raw.announce_policy).ok_or_else(|| {
+        ProjectParseError::InvalidVoiceAnnouncePolicy {
+            value: raw.announce_policy.clone(),
+        }
+    })?;
     let tts_provider = TtsProvider::parse(&raw.tts_provider).ok_or_else(|| {
         ProjectParseError::InvalidTtsProvider {
             value: raw.tts_provider.clone(),
@@ -342,8 +343,8 @@ fn parse_voice_section(raw: RawVoiceSection) -> Result<VoiceConfig, ProjectParse
         return Err(ProjectParseError::MissingOrInvalidAsrHttpConfig);
     }
 
-    let ptt_hotkey = NonEmptyText::parse(&raw.ptt_hotkey)
-        .map_err(|_| ProjectParseError::EmptyPttHotkey)?;
+    let ptt_hotkey =
+        NonEmptyText::parse(&raw.ptt_hotkey).map_err(|_| ProjectParseError::EmptyPttHotkey)?;
 
     Ok(VoiceConfig {
         enabled: raw.enabled,
@@ -359,9 +360,10 @@ fn parse_voice_section(raw: RawVoiceSection) -> Result<VoiceConfig, ProjectParse
 fn parse_metrics_section(raw: &RawMetricsSection) -> Result<MetricsConfig, ProjectParseError> {
     let mut languages = Vec::with_capacity(raw.languages.len());
     for lang in &raw.languages {
-        let parsed = LanguageKind::parse(lang).ok_or_else(|| ProjectParseError::UnknownLanguage {
-            value: lang.clone(),
-        })?;
+        let parsed =
+            LanguageKind::parse(lang).ok_or_else(|| ProjectParseError::UnknownLanguage {
+                value: lang.clone(),
+            })?;
         if !languages.contains(&parsed) {
             languages.push(parsed);
         }
@@ -392,9 +394,10 @@ fn parse_metrics_section(raw: &RawMetricsSection) -> Result<MetricsConfig, Proje
 
 /// Parses `.mellos/project.toml` once at the boundary into a valid-by-construction `ProjectConfig`.
 pub fn parse_project_toml(text: &str) -> Result<ProjectConfig, ProjectParseError> {
-    let raw: RawProjectFile = toml::from_str(text).map_err(|err| ProjectParseError::TomlSyntax {
-        detail: err.to_string(),
-    })?;
+    let raw: RawProjectFile =
+        toml::from_str(text).map_err(|err| ProjectParseError::TomlSyntax {
+            detail: err.to_string(),
+        })?;
 
     let schema_version = SchemaVersion::parse(raw.schema_version).ok_or(
         ProjectParseError::UnsupportedSchemaVersion {
@@ -422,11 +425,9 @@ pub fn parse_project_toml(text: &str) -> Result<ProjectConfig, ProjectParseError
         .ok_or(ProjectParseError::InvalidMaxOrderRounds)?;
     let max_recommended_depth = NonZeroU8::new(raw.governance.max_recommended_depth)
         .ok_or(ProjectParseError::InvalidMaxRecommendedDepth)?;
-    let default_participation =
-        ParticipationMode::parse(&raw.governance.default_participation).ok_or_else(|| {
-            ProjectParseError::InvalidParticipationMode {
-                value: raw.governance.default_participation.clone(),
-            }
+    let default_participation = ParticipationMode::parse(&raw.governance.default_participation)
+        .ok_or_else(|| ProjectParseError::InvalidParticipationMode {
+            value: raw.governance.default_participation.clone(),
         })?;
 
     let max_active_agents = NonZeroU16::new(raw.concurrency.max_active_agents)

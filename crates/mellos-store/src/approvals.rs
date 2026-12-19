@@ -527,18 +527,21 @@ fn parse_delete_approval_row(
             None => None,
         };
         let decision_note = match raw_note {
-            Some(n) => Some(NonEmptyText::parse(&n).map_err(|e| StoreError::CorruptRecord {
-                table: t,
-                column: "decision_note",
-                detail: e.to_string(),
-            })?),
+            Some(n) => Some(
+                NonEmptyText::parse(&n).map_err(|e| StoreError::CorruptRecord {
+                    table: t,
+                    column: "decision_note",
+                    detail: e.to_string(),
+                })?,
+            ),
             None => None,
         };
-        let status = ApprovalStatus::parse(&raw_status).ok_or_else(|| StoreError::CorruptRecord {
-            table: t,
-            column: "status",
-            detail: format!("unknown status '{raw_status}'"),
-        })?;
+        let status =
+            ApprovalStatus::parse(&raw_status).ok_or_else(|| StoreError::CorruptRecord {
+                table: t,
+                column: "status",
+                detail: format!("unknown status '{raw_status}'"),
+            })?;
         let decided_at = match raw_decided_ms {
             Some(ms) => Some(StoreError::decode_timestamp(ms, t, "decided_at_ms")?),
             None => None,
@@ -561,10 +564,12 @@ fn parse_delete_approval_row(
                     detail: e.to_string(),
                 }
             })?,
-            target_rel_path: RelDirPath::parse(&raw_path).map_err(|e| StoreError::CorruptRecord {
-                table: t,
-                column: "target_rel_path",
-                detail: e.to_string(),
+            target_rel_path: RelDirPath::parse(&raw_path).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: t,
+                    column: "target_rel_path",
+                    detail: e.to_string(),
+                }
             })?,
             target_node_id,
             is_non_empty: raw_non_empty != 0,
@@ -585,7 +590,9 @@ fn parse_delete_approval_row(
     Ok(parsed)
 }
 
-fn decode_waiver_request(row: &Row<'_>) -> rusqlite::Result<Result<(WorkspaceId, WaiverRequest), StoreError>> {
+fn decode_waiver_request(
+    row: &Row<'_>,
+) -> rusqlite::Result<Result<(WorkspaceId, WaiverRequest), StoreError>> {
     let raw_id: String = row.get(0)?;
     let raw_ws: String = row.get(1)?;
     let raw_node: String = row.get(2)?;
@@ -604,11 +611,13 @@ fn decode_waiver_request(row: &Row<'_>) -> rusqlite::Result<Result<(WorkspaceId,
             })?;
         let mut scope_files = Vec::with_capacity(raw_files.len());
         for f in raw_files {
-            scope_files.push(RelFilePath::parse(&f).map_err(|e| StoreError::CorruptRecord {
-                table: t,
-                column: "scope_files_json",
-                detail: e.to_string(),
-            })?);
+            scope_files.push(
+                RelFilePath::parse(&f).map_err(|e| StoreError::CorruptRecord {
+                    table: t,
+                    column: "scope_files_json",
+                    detail: e.to_string(),
+                })?,
+            );
         }
         let workspace_id = WorkspaceId::parse(&raw_ws).map_err(|e| StoreError::CorruptRecord {
             table: t,
@@ -663,11 +672,12 @@ fn parse_waiver_record_row(row: &Row<'_>) -> rusqlite::Result<Result<WaiverRecor
     let parsed = (|| -> Result<WaiverRecord, StoreError> {
         let t = "waivers";
         let (workspace_id, request) = base?;
-        let status = ApprovalStatus::parse(&raw_status).ok_or_else(|| StoreError::CorruptRecord {
-            table: t,
-            column: "status",
-            detail: format!("unknown status '{raw_status}'"),
-        })?;
+        let status =
+            ApprovalStatus::parse(&raw_status).ok_or_else(|| StoreError::CorruptRecord {
+                table: t,
+                column: "status",
+                detail: format!("unknown status '{raw_status}'"),
+            })?;
 
         let state = match status {
             ApprovalStatus::PendingBoss => WaiverRecordState::PendingBoss { request },
@@ -697,12 +707,13 @@ fn parse_waiver_record_row(row: &Row<'_>) -> rusqlite::Result<Result<WaiverRecor
                         detail: e.to_string(),
                     })?;
                 let boss_identity = SenderIdentity::boss(BossTrigger::TriageApproval, None);
-                let proof = BossApprovalProof::issue_by_boss(&boss_identity, rationale, approved_at)
-                    .map_err(|e| StoreError::CorruptRecord {
-                        table: t,
-                        column: "approved_by_boss",
-                        detail: e.to_string(),
-                    })?;
+                let proof =
+                    BossApprovalProof::issue_by_boss(&boss_identity, rationale, approved_at)
+                        .map_err(|e| StoreError::CorruptRecord {
+                            table: t,
+                            column: "approved_by_boss",
+                            detail: e.to_string(),
+                        })?;
                 let waiver =
                     Waiver::approve(request, proof).map_err(|e| StoreError::CorruptRecord {
                         table: t,

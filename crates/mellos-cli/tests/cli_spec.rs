@@ -12,21 +12,21 @@ use mellos_core::parse::waiver_parser::parse_waivers_toml;
 use mellos_cli::attach_cmd::{
     AttachError, KeyAction, LocalInputEvent, attach_pty, drive_pty_ws_stream, encode_key_event,
 };
-use mellos_cli::credentials::{
-    RedactedDaemonKey, RedactedSessionToken, RedactedWsTicket,
-};
+use mellos_cli::credentials::{RedactedDaemonKey, RedactedSessionToken, RedactedWsTicket};
 use mellos_cli::daemon_client::{
     AgentDaemonClient, BossDaemonClient, DaemonClientError, DaemonDiscovery, OpenOutcomeKind,
     OpenPathResponse,
 };
 use mellos_cli::init_cmd::{InitError, InitOptions, run_init_command};
-use mellos_cli::tool_catalog::{GOVERNANCE_TOOL_NAMES, all_tools};
 use mellos_cli::open_cmd::{
     OpenCommandOutcome, OpenOptions, build_desktop_launch_args, normalize_open_path,
     run_open_command,
 };
 use mellos_cli::shell_cmds::{IdeTarget, run_ide_snippet};
-use mellos_cli::tool_cmds::{OrderAction, ToolCommandError, ToolInvocation, execute_tool_invocation};
+use mellos_cli::tool_catalog::{GOVERNANCE_TOOL_NAMES, all_tools};
+use mellos_cli::tool_cmds::{
+    OrderAction, ToolCommandError, ToolInvocation, execute_tool_invocation,
+};
 use mellos_cli::{Cli, CliCommand};
 use serde_json::json;
 use tempfile::tempdir;
@@ -36,10 +36,7 @@ use tokio::net::TcpListener;
 async fn spawn_one_shot_http_server(
     response_status: &'static str,
     response_body: String,
-) -> (
-    String,
-    tokio::task::JoinHandle<String>,
-) {
+) -> (String, tokio::task::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -125,7 +122,10 @@ async fn isomorphic_cli_subcommands_validate_rejection_and_forward_to_daemon() {
         alternative: None,
         tradeoff: None,
     });
-    assert!(matches!(incomplete, Err(ToolCommandError::IncompleteRejection)));
+    assert!(matches!(
+        incomplete,
+        Err(ToolCommandError::IncompleteRejection)
+    ));
 
     // Clap parses ergonomic `mellos thought share ...` identically to MCP `share_thought`.
     let parsed = Cli::try_parse_from([
@@ -452,7 +452,8 @@ async fn attach_pty_redacts_ws_ticket_when_websocket_connect_fails() {
         let (mut s1, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 4096];
         let _ = s1.read(&mut buf).await.unwrap();
-        let body = r#"{"ticket":"wst_super_secret_ticket_xyz","expires_at":"2026-12-19T04:00:00Z"}"#;
+        let body =
+            r#"{"ticket":"wst_super_secret_ticket_xyz","expires_at":"2026-12-19T04:00:00Z"}"#;
         let reply1 = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()

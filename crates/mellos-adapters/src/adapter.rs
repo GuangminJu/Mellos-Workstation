@@ -29,7 +29,9 @@ pub enum AdapterError {
     InvalidSessionToken,
     #[error("io failure while preparing runtime files at '{path}': {detail}")]
     Io { path: String, detail: String },
-    #[error("agent '{agent}' has no sandbox mode; turn the node's sandbox off or pick another agent")]
+    #[error(
+        "agent '{agent}' has no sandbox mode; turn the node's sandbox off or pick another agent"
+    )]
     SandboxUnsupported { agent: AgentKind },
     #[error("agent '{agent}' cannot continue its last session; start it fresh")]
     ContinueUnsupported { agent: AgentKind },
@@ -98,7 +100,8 @@ impl SecretEnvVar {
     /// Boundary-only accessor used solely when applying env vars to `std::process::Command` / ConPTY.
     #[must_use]
     pub fn expose_for_process_spawn(&self) -> &str {
-        std::str::from_utf8(&self.bytes).expect("SecretEnvVar is always constructed from valid UTF-8")
+        std::str::from_utf8(&self.bytes)
+            .expect("SecretEnvVar is always constructed from valid UTF-8")
     }
 }
 
@@ -184,10 +187,8 @@ impl LaunchSpec {
     ) -> Self {
         self.env
             .insert("MELLOS_MODULE_ID".to_owned(), node_id.as_str().to_owned());
-        self.env.insert(
-            "MELLOS_LAUNCH_ID".to_owned(),
-            launch_id.as_str().to_owned(),
-        );
+        self.env
+            .insert("MELLOS_LAUNCH_ID".to_owned(), launch_id.as_str().to_owned());
         self.env.insert(
             "MELLOS_DAEMON_URL".to_owned(),
             daemon_url.as_str().to_owned(),
@@ -222,11 +223,12 @@ pub fn resolve_adapter(
         AgentKind::Codex => Ok(Box::new(CodexAdapter::default())),
         AgentKind::Claude => Ok(Box::new(ClaudeAdapter::default())),
         AgentKind::Custom(name) => {
-            let spec = custom_registry
-                .get(name)
-                .ok_or_else(|| AdapterError::UnknownCustomAgent {
-                    agent: kind.clone(),
-                })?;
+            let spec =
+                custom_registry
+                    .get(name)
+                    .ok_or_else(|| AdapterError::UnknownCustomAgent {
+                        agent: kind.clone(),
+                    })?;
             Ok(Box::new(GenericAdapter::new(spec.clone())))
         }
     }

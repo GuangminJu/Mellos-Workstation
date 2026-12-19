@@ -252,8 +252,9 @@ impl VoiceConfigDto {
         })?;
         let tts_http = match self.tts_http {
             Some(h) => Some(TtsHttpConfig {
-                endpoint_url: NonEmptyText::parse(&h.endpoint_url)
-                    .map_err(|_| ApiError::invalid_request("tts_http.endpoint_url cannot be empty"))?,
+                endpoint_url: NonEmptyText::parse(&h.endpoint_url).map_err(|_| {
+                    ApiError::invalid_request("tts_http.endpoint_url cannot be empty")
+                })?,
                 voice_id: parse_opt_non_empty(h.voice_id, "tts_http.voice_id")?,
                 api_key_env: parse_opt_non_empty(h.api_key_env, "tts_http.api_key_env")?,
             }),
@@ -269,8 +270,9 @@ impl VoiceConfigDto {
         })?;
         let asr_http = match self.asr_http {
             Some(h) => Some(AsrHttpConfig {
-                endpoint_url: NonEmptyText::parse(&h.endpoint_url)
-                    .map_err(|_| ApiError::invalid_request("asr_http.endpoint_url cannot be empty"))?,
+                endpoint_url: NonEmptyText::parse(&h.endpoint_url).map_err(|_| {
+                    ApiError::invalid_request("asr_http.endpoint_url cannot be empty")
+                })?,
                 model: parse_opt_non_empty(h.model, "asr_http.model")?,
                 api_key_env: parse_opt_non_empty(h.api_key_env, "asr_http.api_key_env")?,
             }),
@@ -499,9 +501,10 @@ impl ThoughtDto {
         related_order: Option<&WorkOrder>,
         latest_boss_reply: Option<String>,
     ) -> Self {
-        let node_display_name = tree
-            .get(thought.node_id())
-            .map_or_else(|| thought.node_id().as_str().to_owned(), |n| n.display_name().as_str().to_owned());
+        let node_display_name = tree.get(thought.node_id()).map_or_else(
+            || thought.node_id().as_str().to_owned(),
+            |n| n.display_name().as_str().to_owned(),
+        );
 
         let (status, resolution, updated_at) = match thought.status() {
             ThoughtStatus::Open => ("open", None, thought.created_at()),
@@ -509,13 +512,18 @@ impl ThoughtDto {
             ThoughtStatus::Resolved {
                 resolution,
                 resolved_at,
-            } => ("resolved", Some(resolution.as_str().to_owned()), *resolved_at),
+            } => (
+                "resolved",
+                Some(resolution.as_str().to_owned()),
+                *resolved_at,
+            ),
         };
 
         let conflict_context = related_order.map(|order| {
-            let parent_display_name = tree
-                .get(order.from_node())
-                .map_or_else(|| order.from_node().as_str().to_owned(), |n| n.display_name().as_str().to_owned());
+            let parent_display_name = tree.get(order.from_node()).map_or_else(
+                || order.from_node().as_str().to_owned(),
+                |n| n.display_name().as_str().to_owned(),
+            );
             ConflictContextDto {
                 parent_node_id: order.from_node().clone(),
                 parent_display_name,
@@ -541,7 +549,11 @@ impl ThoughtDto {
             category: thought.category(),
             status,
             summary: thought.summary().as_str().to_owned(),
-            evidence: thought.evidence().iter().map(|p| p.as_str().to_owned()).collect(),
+            evidence: thought
+                .evidence()
+                .iter()
+                .map(|p| p.as_str().to_owned())
+                .collect(),
             options: thought
                 .options()
                 .iter()

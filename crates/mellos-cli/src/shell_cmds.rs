@@ -48,9 +48,7 @@ pub fn run_shell_install(
     Ok(install_context_menu(&config)?)
 }
 
-pub fn run_shell_uninstall(
-    override_base: Option<&str>,
-) -> Result<UninstallOutcome, ShellCmdError> {
+pub fn run_shell_uninstall(override_base: Option<&str>) -> Result<UninstallOutcome, ShellCmdError> {
     let base_path = resolve_base_path(override_base)?;
     Ok(uninstall_context_menu(&base_path)?)
 }

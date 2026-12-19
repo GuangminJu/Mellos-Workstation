@@ -5,8 +5,8 @@ use mellos_core::data::node::{AgentKind, ContractApprover, DirectoryMode, GitMod
 use mellos_core::data::paths::{DirSegment, RelDirPath, RelFilePath, RelGlob};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{
-    NodeGateState, NodeRuntimeState, PulseColor, Thought, ThoughtCategory, ThoughtId,
-    ThoughtLevel, ThoughtOption, ThoughtParams, ThoughtStatus,
+    NodeGateState, NodeRuntimeState, PulseColor, Thought, ThoughtCategory, ThoughtId, ThoughtLevel,
+    ThoughtOption, ThoughtParams, ThoughtStatus,
 };
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::waiver::{WaiverId, WaiverRequest, WaiverRequestParams};
@@ -25,15 +25,13 @@ use serde_json::{Value, json};
 
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::boss_actions::{PromoteChildInput, PromoteNodeRequest, derive_node_id_from_dir};
-use crate::work_order_governance::{
-    CompleteOrderRequest, CreateOrderRequest, RespondOrderRequest,
-};
 use crate::build_runner::BuildJobSpec;
 use crate::dto::{RejectionPayloadDto, ThoughtOptionDto, WorkOrderDto};
 use crate::events::ServerEvent;
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::Orchestrator;
 use crate::security::AgentPrincipal;
+use crate::work_order_governance::{CompleteOrderRequest, CreateOrderRequest, RespondOrderRequest};
 use crate::workspace_loader::{
     inspect_directory_contents, node_abs_dir, write_charter_md, write_node_toml,
 };
@@ -183,8 +181,9 @@ impl Orchestrator {
             .evidence
             .iter()
             .map(|p| {
-                RelFilePath::parse(p)
-                    .map_err(|err| ApiError::invalid_request(format!("invalid evidence '{p}': {err}")))
+                RelFilePath::parse(p).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid evidence '{p}': {err}"))
+                })
             })
             .collect::<Result<_, _>>()?;
         let options: Vec<ThoughtOption> = input
@@ -196,16 +195,19 @@ impl Orchestrator {
                         .map_err(|_| ApiError::invalid_request("option.id cannot be empty"))?,
                     label: NonEmptyText::parse(&o.label)
                         .map_err(|_| ApiError::invalid_request("option.label cannot be empty"))?,
-                    tradeoff: NonEmptyText::parse(&o.tradeoff)
-                        .map_err(|_| ApiError::invalid_request("option.tradeoff cannot be empty"))?,
+                    tradeoff: NonEmptyText::parse(&o.tradeoff).map_err(|_| {
+                        ApiError::invalid_request("option.tradeoff cannot be empty")
+                    })?,
                 })
             })
             .collect::<Result<_, ApiError>>()?;
 
         let related_order_id = match input.related_order_id {
-            Some(raw) if !raw.trim().is_empty() => Some(WorkOrderId::parse(&raw).map_err(|err| {
-                ApiError::invalid_request(format!("invalid related_order_id: {err}"))
-            })?),
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(WorkOrderId::parse(&raw).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid related_order_id: {err}"))
+                })?)
+            }
             _ => None,
         };
         let related_order = match &related_order_id {
@@ -234,7 +236,9 @@ impl Orchestrator {
             status: ThoughtStatus::Open,
             created_at: now,
         })
-        .map_err(|err| ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({})))?;
+        .map_err(|err| {
+            ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
+        })?;
 
         let (_, soft_paused, voice_queued) = self.persist_and_broadcast_thought(
             &principal.workspace_id,
@@ -385,9 +389,12 @@ impl Orchestrator {
         };
         let now = now_timestamp_ms();
         let evt = self.with_workspace_mut(&principal.workspace_id, |ws| {
-            let live = ws.nodes_runtime.get_mut(&principal.node_id).ok_or_else(|| {
-                ApiError::not_found(ApiErrorCode::NodeNotFound, "caller node not found")
-            })?;
+            let live = ws
+                .nodes_runtime
+                .get_mut(&principal.node_id)
+                .ok_or_else(|| {
+                    ApiError::not_found(ApiErrorCode::NodeNotFound, "caller node not found")
+                })?;
             live.runtime_state = next_runtime;
             live.last_active_at = now;
             let evt = self
@@ -431,7 +438,10 @@ impl Orchestrator {
 
         let (repo_root, new_node) = self.with_workspace(&principal.workspace_id, |ws| {
             let parent = ws.config.topology.get(&parent_id).ok_or_else(|| {
-                ApiError::not_found(ApiErrorCode::NodeNotFound, format!("parent '{parent_id}' not found"))
+                ApiError::not_found(
+                    ApiErrorCode::NodeNotFound,
+                    format!("parent '{parent_id}' not found"),
+                )
             })?;
             let child_dir = parent.dir().join_segment(&dir_seg);
             let child_id = derive_node_id_from_dir(&child_dir);
@@ -459,14 +469,19 @@ impl Orchestrator {
                     } else {
                         ApiErrorCode::TopologyValidationFailed
                     };
-                    Err(ApiError::unprocessable(code, msg, json!({ "denial": denial })))
+                    Err(ApiError::unprocessable(
+                        code,
+                        msg,
+                        json!({ "denial": denial }),
+                    ))
                 }
             }
         })?;
 
         let abs = node_abs_dir(&repo_root, new_node.dir());
         std::fs::create_dir_all(&abs).map_err(|err| ApiError::internal(err.to_string()))?;
-        write_node_toml(&repo_root, &new_node).map_err(|err| ApiError::internal(err.to_string()))?;
+        write_node_toml(&repo_root, &new_node)
+            .map_err(|err| ApiError::internal(err.to_string()))?;
         write_charter_md(
             &repo_root,
             new_node.dir(),
@@ -496,8 +511,8 @@ impl Orchestrator {
         let reason = NonEmptyText::parse(&input.reason)
             .map_err(|_| ApiError::invalid_request("reason cannot be empty"))?;
 
-        let (repo_root, is_empty, file_count, target_node_id, is_managed, plan) =
-            self.with_workspace(&principal.workspace_id, |ws| {
+        let (repo_root, is_empty, file_count, target_node_id, is_managed, plan) = self
+            .with_workspace(&principal.workspace_id, |ws| {
                 let caller = ws.config.topology.get(&principal.node_id).ok_or_else(|| {
                     ApiError::not_found(ApiErrorCode::NodeNotFound, "caller node not found")
                 })?;
@@ -527,8 +542,9 @@ impl Orchestrator {
             DeleteDirPlan::AllowedImmediate { target } => {
                 let abs = node_abs_dir(&repo_root, &target);
                 if abs.exists() {
-                    std::fs::remove_dir(&abs)
-                        .map_err(|err| ApiError::internal(format!("failed deleting empty dir: {err}")))?;
+                    std::fs::remove_dir(&abs).map_err(|err| {
+                        ApiError::internal(format!("failed deleting empty dir: {err}"))
+                    })?;
                 }
                 self.reload_workspace(&principal.workspace_id)?;
                 Ok(json!({
@@ -819,8 +835,9 @@ impl Orchestrator {
             .scope_files
             .iter()
             .map(|f| {
-                RelFilePath::parse(f)
-                    .map_err(|err| ApiError::invalid_request(format!("invalid scope_file '{f}': {err}")))
+                RelFilePath::parse(f).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid scope_file '{f}': {err}"))
+                })
             })
             .collect::<Result<_, _>>()?;
         let now = now_timestamp_ms();
@@ -834,7 +851,9 @@ impl Orchestrator {
             expires_at,
             requested_at: now,
         })
-        .map_err(|err| ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({})))?;
+        .map_err(|err| {
+            ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
+        })?;
 
         {
             let conn = self
@@ -846,14 +865,10 @@ impl Orchestrator {
         }
 
         let branch = self.with_workspace_mut(&principal.workspace_id, |ws| {
-            let display = ws
-                .config
-                .topology
-                .get(&principal.node_id)
-                .map_or_else(
-                    || NonEmptyText::parse(principal.node_id.as_str()).expect("non-empty"),
-                    |n| n.display_name().clone(),
-                );
+            let display = ws.config.topology.get(&principal.node_id).map_or_else(
+                || NonEmptyText::parse(principal.node_id.as_str()).expect("non-empty"),
+                |n| n.display_name().clone(),
+            );
             let evt = VoiceEvent::BossApprovalRequired {
                 node_id: principal.node_id.clone(),
                 display_name: display,
@@ -905,8 +920,7 @@ impl Orchestrator {
                 .nodes
                 .into_iter()
                 .filter(|n| {
-                    n.id == principal.node_id
-                        || tree.is_ancestor_of(&principal.node_id, &n.id)
+                    n.id == principal.node_id || tree.is_ancestor_of(&principal.node_id, &n.id)
                 })
                 .collect::<Vec<_>>(),
             "full" => snap.nodes,
@@ -955,7 +969,8 @@ impl Orchestrator {
             ))
         })?;
 
-        let spec = self.build_job_spec_for(&principal.workspace_id, &principal.node_id, kind, None)?;
+        let spec =
+            self.build_job_spec_for(&principal.workspace_id, &principal.node_id, kind, None)?;
         let sub = self.build_runner.submit(spec);
 
         if !input.wait {
@@ -1076,9 +1091,13 @@ impl Orchestrator {
     }
 }
 
-fn parse_tool_input<T: for<'de> Deserialize<'de>>(tool: &str, payload: Value) -> Result<T, ApiError> {
-    serde_json::from_value(payload)
-        .map_err(|err| ApiError::invalid_request(format!("invalid payload for tool '{tool}': {err}")))
+fn parse_tool_input<T: for<'de> Deserialize<'de>>(
+    tool: &str,
+    payload: Value,
+) -> Result<T, ApiError> {
+    serde_json::from_value(payload).map_err(|err| {
+        ApiError::invalid_request(format!("invalid payload for tool '{tool}': {err}"))
+    })
 }
 
 fn build_mode_from_tool_input(
@@ -1092,8 +1111,9 @@ fn build_mode_from_tool_input(
             let globs = own_writable_globs
                 .iter()
                 .map(|g| {
-                    RelGlob::parse(g)
-                        .map_err(|err| ApiError::invalid_request(format!("invalid glob '{g}': {err}")))
+                    RelGlob::parse(g).map_err(|err| {
+                        ApiError::invalid_request(format!("invalid glob '{g}': {err}"))
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(DirectoryMode::Manager {
@@ -1104,8 +1124,9 @@ fn build_mode_from_tool_input(
             let deps = allowed_deps
                 .iter()
                 .map(|d| {
-                    NodeId::parse(d)
-                        .map_err(|err| ApiError::invalid_request(format!("invalid dep '{d}': {err}")))
+                    NodeId::parse(d).map_err(|err| {
+                        ApiError::invalid_request(format!("invalid dep '{d}': {err}"))
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(DirectoryMode::Leaf {
@@ -1121,10 +1142,11 @@ fn build_mode_from_tool_input(
         "frozen" => Ok(DirectoryMode::Frozen),
         "sandbox" => {
             let exp = match expires_at {
-                Some(raw) if !raw.trim().is_empty() => Some(
-                    TimestampMs::parse_rfc3339(raw)
-                        .map_err(|err| ApiError::invalid_request(format!("invalid expires_at: {err}")))?,
-                ),
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(TimestampMs::parse_rfc3339(raw).map_err(|err| {
+                        ApiError::invalid_request(format!("invalid expires_at: {err}"))
+                    })?)
+                }
                 _ => None,
             };
             Ok(DirectoryMode::Sandbox { expires_at: exp })

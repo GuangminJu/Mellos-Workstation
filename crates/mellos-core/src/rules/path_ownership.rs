@@ -139,7 +139,8 @@ fn evaluate_formal_actor_write(
     match actor_node.mode() {
         DirectoryMode::Manager { own_writable_globs } => {
             if target_owner_node.id() != actor_node.id() {
-                if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now) {
+                if let Some(waiver_id) = find_covering_waiver(waivers, actor_node.id(), target, now)
+                {
                     return WriteAccessDecision::AllowedByWaiver { waiver_id };
                 }
                 if tree.is_ancestor_of(actor_node.id(), target_owner_node.id()) {

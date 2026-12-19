@@ -134,9 +134,12 @@ impl TerminalMailboxes {
     /// Holds back (when `paused == true`) or releases (`paused == false`) queued non-BOSS
     /// (`MANAGER`/`PEER`) messages for `pty_id`. BOSS and SYSTEM notices always bypass pause.
     pub(crate) fn pause_non_boss(&self, pty_id: &PtyId, paused: bool) -> bool {
-        self.lock()
-            .get(pty_id)
-            .is_some_and(|handle| handle.tx.send(MailboxCommand::SetPauseNonBoss(paused)).is_ok())
+        self.lock().get(pty_id).is_some_and(|handle| {
+            handle
+                .tx
+                .send(MailboxCommand::SetPauseNonBoss(paused))
+                .is_ok()
+        })
     }
 
     /// Explicitly marks a fresh terminal as ready (e.g. BOSS clicked "Ready · Deliver Brief")

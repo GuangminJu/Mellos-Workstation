@@ -31,10 +31,7 @@ pub enum TreeError {
     #[error("node '{node_id}' cannot depend on itself")]
     SelfDependency { node_id: NodeId },
     #[error("formal node '{node_id}' cannot depend on sandbox node '{sandbox_id}'")]
-    FormalNodeDependsOnSandbox {
-        node_id: NodeId,
-        sandbox_id: NodeId,
-    },
+    FormalNodeDependsOnSandbox { node_id: NodeId, sandbox_id: NodeId },
     #[error("contract node '{contract_id}' declares unknown reader '{reader_id}'")]
     UnknownContractReader {
         contract_id: NodeId,

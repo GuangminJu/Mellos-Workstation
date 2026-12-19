@@ -253,7 +253,9 @@ pub struct MenuInstallStatus {
 
 /// Installs Explorer context-menu verbs strictly under `HKEY_CURRENT_USER` (no admin rights needed).
 #[cfg(windows)]
-pub fn install_context_menu(config: &MenuInstallConfig) -> Result<InstallOutcome, RegistryMenuError> {
+pub fn install_context_menu(
+    config: &MenuInstallConfig,
+) -> Result<InstallOutcome, RegistryMenuError> {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 

@@ -26,7 +26,9 @@ pub struct CreateDirSpec {
 #[serde(tag = "denial", rename_all = "snake_case")]
 pub enum CreateDirDenial {
     UnauthorizedActor,
-    ParentNotFound { parent_id: NodeId },
+    ParentNotFound {
+        parent_id: NodeId,
+    },
     ParentNotManager {
         parent_id: NodeId,
         actual_mode: &'static str,
@@ -35,8 +37,12 @@ pub enum CreateDirDenial {
         actor_id: NodeId,
         parent_id: NodeId,
     },
-    InvalidNode { detail: String },
-    InvalidTopology { detail: String },
+    InvalidNode {
+        detail: String,
+    },
+    InvalidTopology {
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,7 +147,9 @@ pub enum DeleteDirDenial {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteDirPlan {
     /// Empty unmanaged directory inside the caller's authorized scope.
-    AllowedImmediate { target: RelDirPath },
+    AllowedImmediate {
+        target: RelDirPath,
+    },
     /// Non-empty or managed directory: ALWAYS requires explicit BOSS confirmation.
     RequiresBossApproval {
         target: RelDirPath,
@@ -327,15 +335,21 @@ pub struct PromoteChildSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "denial", rename_all = "snake_case")]
 pub enum PromoteLeafDenial {
-    TargetNotFound { target_id: NodeId },
+    TargetNotFound {
+        target_id: NodeId,
+    },
     TargetNotLeaf {
         target_id: NodeId,
         actual_mode: &'static str,
     },
     UnauthorizedActor,
     EmptyChildSpecs,
-    InvalidChildNode { detail: String },
-    InvalidTopology { detail: String },
+    InvalidChildNode {
+        detail: String,
+    },
+    InvalidTopology {
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

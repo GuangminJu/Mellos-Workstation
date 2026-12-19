@@ -111,10 +111,7 @@ fn is_function_node(language: LanguageKind, kind: &str) -> bool {
         LanguageKind::Rust => matches!(kind, "function_item" | "closure_expression"),
         LanguageKind::TypeScript => matches!(
             kind,
-            "function_declaration"
-                | "method_definition"
-                | "arrow_function"
-                | "function_expression"
+            "function_declaration" | "method_definition" | "arrow_function" | "function_expression"
         ),
         LanguageKind::Python => matches!(kind, "function_definition" | "lambda"),
     }
@@ -243,7 +240,10 @@ fn walk_ast(
         acc.branch_count = acc.branch_count.saturating_add(1);
     } else if matches!(kind, "binary_expression" | "boolean_operator")
         && let Ok(text) = node.utf8_text(source.as_bytes())
-        && (text.contains("&&") || text.contains("||") || text.contains(" and ") || text.contains(" or "))
+        && (text.contains("&&")
+            || text.contains("||")
+            || text.contains(" and ")
+            || text.contains(" or "))
     {
         // Count logical short-circuit operators lazily via operator child token to avoid double counting.
         let mut cursor = node.walk();

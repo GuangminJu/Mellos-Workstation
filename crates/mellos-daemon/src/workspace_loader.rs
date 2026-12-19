@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::fmt::Write as _;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::{AgentKind, DirectoryMode, ManagedNode, NodeId};
@@ -89,11 +89,10 @@ pub fn load_workspace_from_disk(
     let mut digest = DefaultHasher::new();
     let project_raw = read_text(&project_path)?;
     project_raw.hash(&mut digest);
-    let project = parse_project_toml(&project_raw).map_err(|err| {
-        WorkspaceLoadError::InvalidProjectToml {
+    let project =
+        parse_project_toml(&project_raw).map_err(|err| WorkspaceLoadError::InvalidProjectToml {
             message: err.to_string(),
-        }
-    })?;
+        })?;
 
     let standards_path = root_path.join(".mellos").join("STANDARDS.md");
     let standards_md = read_optional_text(&standards_path)?;
@@ -112,9 +111,10 @@ pub fn load_workspace_from_disk(
         &mut digest,
     )?;
 
-    let topology = TreeTopology::build(nodes).map_err(|err| WorkspaceLoadError::InvalidTopology {
-        message: err.to_string(),
-    })?;
+    let topology =
+        TreeTopology::build(nodes).map_err(|err| WorkspaceLoadError::InvalidTopology {
+            message: err.to_string(),
+        })?;
 
     let mut unmanaged_dirs = Vec::with_capacity(raw_unmanaged_dirs.len());
     for rel_dir in raw_unmanaged_dirs {
@@ -193,10 +193,12 @@ fn scan_directory_recursive(
             path: abs_dir.display().to_string(),
             source,
         })?;
-        let ft = entry.file_type().map_err(|source| WorkspaceLoadError::ReadFailed {
-            path: entry.path().display().to_string(),
-            source,
-        })?;
+        let ft = entry
+            .file_type()
+            .map_err(|source| WorkspaceLoadError::ReadFailed {
+                path: entry.path().display().to_string(),
+                source,
+            })?;
         if !ft.is_dir() {
             continue;
         }
@@ -448,7 +450,10 @@ pub fn append_decision_md(
 }
 
 /// Persists all approved waivers atomically to `.mellos/waivers.toml`.
-pub fn write_waivers_toml(repo_root: &RepoRoot, waivers: &[Waiver]) -> Result<(), RuntimeFileError> {
+pub fn write_waivers_toml(
+    repo_root: &RepoRoot,
+    waivers: &[Waiver],
+) -> Result<(), RuntimeFileError> {
     let path = PathBuf::from(repo_root.as_str())
         .join(".mellos")
         .join("waivers.toml");
@@ -623,7 +628,11 @@ fn append_voice_toml(out: &mut String, voice: &VoiceConfig) {
 
     if let Some(tts) = &voice.tts_http {
         let _ = writeln!(out, "\n[voice.tts_http]");
-        let _ = writeln!(out, "endpoint_url = {}", toml_string(tts.endpoint_url.as_str()));
+        let _ = writeln!(
+            out,
+            "endpoint_url = {}",
+            toml_string(tts.endpoint_url.as_str())
+        );
         if let Some(v) = &tts.voice_id {
             let _ = writeln!(out, "voice_id = {}", toml_string(v.as_str()));
         }
@@ -633,7 +642,11 @@ fn append_voice_toml(out: &mut String, voice: &VoiceConfig) {
     }
     if let Some(asr) = &voice.asr_http {
         let _ = writeln!(out, "\n[voice.asr_http]");
-        let _ = writeln!(out, "endpoint_url = {}", toml_string(asr.endpoint_url.as_str()));
+        let _ = writeln!(
+            out,
+            "endpoint_url = {}",
+            toml_string(asr.endpoint_url.as_str())
+        );
         if let Some(m) = &asr.model {
             let _ = writeln!(out, "model = {}", toml_string(m.as_str()));
         }

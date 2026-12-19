@@ -90,7 +90,11 @@ impl<'conn> SessionRepository<'conn> {
         )?;
         let raw = stmt
             .query_row(
-                params![key.workspace_id.as_str(), key.branch.as_str(), key.node_id.as_str()],
+                params![
+                    key.workspace_id.as_str(),
+                    key.branch.as_str(),
+                    key.node_id.as_str()
+                ],
                 parse_session_row,
             )
             .optional()?;
@@ -137,7 +141,9 @@ impl<'conn> SessionRepository<'conn> {
              LIMIT 1",
         )?;
         let raw: Option<String> = stmt
-            .query_row(params![workspace_id.as_str(), node_id.as_str()], |row| row.get(0))
+            .query_row(params![workspace_id.as_str(), node_id.as_str()], |row| {
+                row.get(0)
+            })
             .optional()?;
         parse_optional_text(raw, "branch")
     }
@@ -292,11 +298,12 @@ fn parse_session_row(row: &Row<'_>) -> rusqlite::Result<Result<SessionRecord, St
                     column: "gate_reason",
                     detail: "missing reason for soft_paused".to_owned(),
                 })?;
-                let reason = NonEmptyText::parse(&raw_r).map_err(|e| StoreError::CorruptRecord {
-                    table: "sessions",
-                    column: "gate_reason",
-                    detail: e.to_string(),
-                })?;
+                let reason =
+                    NonEmptyText::parse(&raw_r).map_err(|e| StoreError::CorruptRecord {
+                        table: "sessions",
+                        column: "gate_reason",
+                        detail: e.to_string(),
+                    })?;
                 NodeGateState::SoftPaused { thought_id, reason }
             }
             "emergency_brake" => {

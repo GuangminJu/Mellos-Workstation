@@ -223,7 +223,10 @@ impl GitConfig {
 
     /// Creates a project-level git config with explicit sparse-checkout toggle for `per_node_worktree`.
     #[must_use]
-    pub const fn with_sparse_worktree(default_mode: GitMode, sparse_worktree: bool) -> Option<Self> {
+    pub const fn with_sparse_worktree(
+        default_mode: GitMode,
+        sparse_worktree: bool,
+    ) -> Option<Self> {
         match default_mode {
             GitMode::SingleWorktree | GitMode::PerNodeWorktree => Some(Self {
                 default_mode,

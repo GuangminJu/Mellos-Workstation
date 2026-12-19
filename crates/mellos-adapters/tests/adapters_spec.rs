@@ -30,11 +30,20 @@ fn request(start_mode: SessionStartMode, sandbox: bool) -> LaunchRequest {
     }
 }
 
-fn launch_args(adapter: &dyn AgentAdapter, req: &LaunchRequest) -> Result<Vec<String>, AdapterError> {
+fn launch_args(
+    adapter: &dyn AgentAdapter,
+    req: &LaunchRequest,
+) -> Result<Vec<String>, AdapterError> {
     let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
     adapter.build_interactive_launch(req, token).map(|spec| {
-        assert!(spec.ephemeral_files.is_empty(), "an interactive launch writes no agent config");
-        assert_eq!(spec.env.get("MELLOS_LAUNCH_ID").map(String::as_str), Some("launch_01"));
+        assert!(
+            spec.ephemeral_files.is_empty(),
+            "an interactive launch writes no agent config"
+        );
+        assert_eq!(
+            spec.env.get("MELLOS_LAUNCH_ID").map(String::as_str),
+            Some("launch_01")
+        );
         spec.args
     })
 }
@@ -45,23 +54,46 @@ fn has(args: &[String], flag: &str) -> bool {
 
 #[test]
 fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory() {
-    let claude = launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::Fresh, false)).unwrap();
+    let claude = launch_args(
+        &ClaudeAdapter::default(),
+        &request(SessionStartMode::Fresh, false),
+    )
+    .unwrap();
     assert_eq!(claude[..2], ["--permission-mode", "bypassPermissions"]);
     assert!(!has(&claude, "--continue"));
-    let claude = launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    let claude = launch_args(
+        &ClaudeAdapter::default(),
+        &request(SessionStartMode::ContinueLastInDir, false),
+    )
+    .unwrap();
     assert!(has(&claude, "--continue"));
 
-    let agy = launch_args(&AgyAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    let agy = launch_args(
+        &AgyAdapter::default(),
+        &request(SessionStartMode::ContinueLastInDir, false),
+    )
+    .unwrap();
     assert!(has(&agy, "--dangerously-skip-permissions"));
     assert!(has(&agy, "--continue"));
     assert!(!has(&agy, "--sandbox"));
 
-    let codex_fresh = launch_args(&CodexAdapter::default(), &request(SessionStartMode::Fresh, false)).unwrap();
+    let codex_fresh = launch_args(
+        &CodexAdapter::default(),
+        &request(SessionStartMode::Fresh, false),
+    )
+    .unwrap();
     assert!(has(&codex_fresh, "--no-daemon"));
-    assert!(has(&codex_fresh, "--dangerously-bypass-approvals-and-sandbox"));
+    assert!(has(
+        &codex_fresh,
+        "--dangerously-bypass-approvals-and-sandbox"
+    ));
     assert!(has(&codex_fresh, "check_for_update_on_startup=false"));
 
-    let codex = launch_args(&CodexAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    let codex = launch_args(
+        &CodexAdapter::default(),
+        &request(SessionStartMode::ContinueLastInDir, false),
+    )
+    .unwrap();
     assert_eq!(codex[..2], ["resume", "--last"]);
     assert!(has(&codex, "--no-daemon"));
     assert!(has(&codex, "--dangerously-bypass-approvals-and-sandbox"));
@@ -70,10 +102,18 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
 
 #[test]
 fn the_sandbox_is_the_agents_own_and_refused_where_it_has_none() {
-    let agy = launch_args(&AgyAdapter::default(), &request(SessionStartMode::Fresh, true)).unwrap();
+    let agy = launch_args(
+        &AgyAdapter::default(),
+        &request(SessionStartMode::Fresh, true),
+    )
+    .unwrap();
     assert!(has(&agy, "--sandbox") && has(&agy, "--dangerously-skip-permissions"));
 
-    let codex = launch_args(&CodexAdapter::default(), &request(SessionStartMode::Fresh, true)).unwrap();
+    let codex = launch_args(
+        &CodexAdapter::default(),
+        &request(SessionStartMode::Fresh, true),
+    )
+    .unwrap();
     assert!(!has(&codex, "--dangerously-bypass-approvals-and-sandbox"));
     let policy = codex.iter().position(|a| a == "-a").unwrap();
     assert_eq!(codex[policy + 1], "never");
@@ -81,7 +121,10 @@ fn the_sandbox_is_the_agents_own_and_refused_where_it_has_none() {
     assert_eq!(codex[mode + 1], "workspace-write");
 
     assert!(matches!(
-        launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::Fresh, true)),
+        launch_args(
+            &ClaudeAdapter::default(),
+            &request(SessionStartMode::Fresh, true)
+        ),
         Err(AdapterError::SandboxUnsupported { .. })
     ));
 }
@@ -113,12 +156,16 @@ fn codex_and_claude_headless_review_specs_are_strictly_read_only() {
         model_override: None,
     };
 
-    let codex_spec = CodexAdapter::default().build_headless_review(&review_req).unwrap();
+    let codex_spec = CodexAdapter::default()
+        .build_headless_review(&review_req)
+        .unwrap();
     assert_eq!(codex_spec.args[0], "exec");
     assert!(has(&codex_spec.args, "read-only"));
     assert!(has(&codex_spec.args, "--ephemeral"));
 
-    let claude_spec = ClaudeAdapter::default().build_headless_review(&review_req).unwrap();
+    let claude_spec = ClaudeAdapter::default()
+        .build_headless_review(&review_req)
+        .unwrap();
     assert!(has(&claude_spec.args, "--no-session-persistence"));
     assert!(has(&claude_spec.args, "Read,Grep,Glob"));
 }
@@ -139,7 +186,11 @@ env = { AIDER_DARK_MODE = "true" }
 
     let fresh = launch_args(adapter.as_ref(), &request(SessionStartMode::Fresh, false)).unwrap();
     assert_eq!(fresh[2], "C:/Projects/AGame/Source/GameCore");
-    let resumed = launch_args(adapter.as_ref(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
+    let resumed = launch_args(
+        adapter.as_ref(),
+        &request(SessionStartMode::ContinueLastInDir, false),
+    )
+    .unwrap();
     assert!(has(&resumed, "--restore-chat-history"));
     assert!(matches!(
         launch_args(adapter.as_ref(), &request(SessionStartMode::Fresh, true)),
@@ -167,7 +218,10 @@ fn handoff_enforces_ten_line_cap_and_failover_hotswap_selects_backup() {
     let eleven: Vec<String> = (1..=11).map(|i| format!("Line {i}")).collect();
     assert!(matches!(
         HandoffDocument::from_strict_lines(&eleven),
-        Err(HandoffError::TooManyLines { actual: 11, max: 10 })
+        Err(HandoffError::TooManyLines {
+            actual: 11,
+            max: 10
+        })
     ));
     assert!(matches!(
         HandoffDocument::from_strict_lines(&["   ".to_owned()]),

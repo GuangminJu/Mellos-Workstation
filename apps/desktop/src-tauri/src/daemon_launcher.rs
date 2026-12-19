@@ -16,24 +16,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DaemonLaunchReport {
-    AlreadyRunning {
-        port: u16,
-    },
-    Spawned {
-        binary: String,
-        port: u16,
-    },
-    BinaryNotFound {
-        searched: Vec<String>,
-    },
-    SpawnFailed {
-        binary: String,
-        detail: String,
-    },
-    TimedOut {
-        binary: String,
-        timeout_ms: u64,
-    },
+    AlreadyRunning { port: u16 },
+    Spawned { binary: String, port: u16 },
+    BinaryNotFound { searched: Vec<String> },
+    SpawnFailed { binary: String, detail: String },
+    TimedOut { binary: String, timeout_ms: u64 },
 }
 
 fn daemon_binary_name() -> &'static str {

@@ -335,10 +335,11 @@ fn encode_order_state_json(state: &OrderState) -> Result<String, StoreError> {
 }
 
 fn decode_order_state_json(json: &str) -> Result<OrderState, StoreError> {
-    let stored: StoredOrderState = serde_json::from_str(json).map_err(|source| StoreError::Json {
-        context: "work_orders.state_payload_json",
-        source,
-    })?;
+    let stored: StoredOrderState =
+        serde_json::from_str(json).map_err(|source| StoreError::Json {
+            context: "work_orders.state_payload_json",
+            source,
+        })?;
     let corrupt = |detail: String| StoreError::CorruptRecord {
         table: "work_orders",
         column: "state_payload_json",
@@ -355,7 +356,8 @@ fn decode_order_state_json(json: &str) -> Result<OrderState, StoreError> {
             last_by,
         } => Ok(OrderState::Countered {
             round,
-            last_proposal: NonEmptyText::parse(&last_proposal).map_err(|e| corrupt(e.to_string()))?,
+            last_proposal: NonEmptyText::parse(&last_proposal)
+                .map_err(|e| corrupt(e.to_string()))?,
             last_by: NodeId::parse(&last_by).map_err(|e| corrupt(e.to_string()))?,
         }),
         StoredOrderState::EscalatedToBoss {
@@ -424,11 +426,13 @@ fn parse_work_order_row(row: &Row<'_>) -> rusqlite::Result<Result<WorkOrder, Sto
             detail: e.to_string(),
         })?;
         let group_id = match raw_group {
-            Some(g) => Some(OrderGroupId::parse(&g).map_err(|e| StoreError::CorruptRecord {
-                table: "work_orders",
-                column: "group_id",
-                detail: e.to_string(),
-            })?),
+            Some(g) => Some(
+                OrderGroupId::parse(&g).map_err(|e| StoreError::CorruptRecord {
+                    table: "work_orders",
+                    column: "group_id",
+                    detail: e.to_string(),
+                })?,
+            ),
             None => None,
         };
         let kind = OrderKind::parse(&raw_kind).ok_or_else(|| StoreError::CorruptRecord {

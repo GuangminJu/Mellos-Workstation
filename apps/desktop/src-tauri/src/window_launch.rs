@@ -129,7 +129,10 @@ pub fn build_popup_relative_url(
         percent_encode_query(node.as_str()),
     );
     match clicked_path {
-        Some(path) => format!("{base}&clicked_path={}", percent_encode_query(path.as_str())),
+        Some(path) => format!(
+            "{base}&clicked_path={}",
+            percent_encode_query(path.as_str())
+        ),
         None => base,
     }
 }
@@ -194,7 +197,13 @@ mod tests {
         let underscore = NonEmptyId::parse("a_b").unwrap();
         let cjk_one = NonEmptyId::parse("战斗").unwrap();
         let cjk_two = NonEmptyId::parse("系统").unwrap();
-        assert_ne!(build_popup_label(&ws, &slash), build_popup_label(&ws, &underscore));
-        assert_ne!(build_popup_label(&ws, &cjk_one), build_popup_label(&ws, &cjk_two));
+        assert_ne!(
+            build_popup_label(&ws, &slash),
+            build_popup_label(&ws, &underscore)
+        );
+        assert_ne!(
+            build_popup_label(&ws, &cjk_one),
+            build_popup_label(&ws, &cjk_two)
+        );
     }
 }

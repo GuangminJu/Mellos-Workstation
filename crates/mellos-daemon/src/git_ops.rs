@@ -132,8 +132,14 @@ pub struct PendingChanges {
 
 /// Lists all staged, unstaged, and untracked working-tree paths relative to `HEAD`.
 pub fn working_tree_dirty_paths(repo_root: &RepoRoot) -> Result<Vec<String>, GitOpError> {
-    let against_head = git_nul_paths(repo_root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
-    let untracked = git_nul_paths(repo_root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let against_head = git_nul_paths(
+        repo_root,
+        &["diff", "--name-only", "--no-renames", "-z", "HEAD"],
+    )?;
+    let untracked = git_nul_paths(
+        repo_root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
     let mut dirty: Vec<String> = against_head.into_iter().chain(untracked).collect();
     dirty.sort();
     dirty.dedup();
@@ -171,7 +177,17 @@ pub fn pending_changes(
     for commit in commits.lines().filter(|c| !gate_commits.contains(*c)) {
         committed_paths.extend(git_nul_paths(
             repo_root,
-            &["diff-tree", "-r", "-m", "--root", "--no-commit-id", "--no-renames", "--name-only", "-z", commit],
+            &[
+                "diff-tree",
+                "-r",
+                "-m",
+                "--root",
+                "--no-commit-id",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                commit,
+            ],
         )?);
     }
     committed_paths.sort();
@@ -261,7 +277,10 @@ pub fn resolve_node_git_root(
         return Err(GitOpError::WorktreeMissing { path: wt });
     }
     RepoRoot::parse(&wt.display().to_string()).map_err(|err| GitOpError::CommandFailed {
-        message: format!("worktree path '{}' is not a valid repository root: {err}", wt.display()),
+        message: format!(
+            "worktree path '{}' is not a valid repository root: {err}",
+            wt.display()
+        ),
     })
 }
 
@@ -466,11 +485,9 @@ pub fn cherry_pick_commits(
         return Ok(CherryPickOutcome::Applied);
     }
 
-    let conflict_paths = git_nul_paths(
-        repo_root,
-        &["diff", "--name-only", "--diff-filter=U", "-z"],
-    )
-    .unwrap_or_default();
+    let conflict_paths =
+        git_nul_paths(repo_root, &["diff", "--name-only", "--diff-filter=U", "-z"])
+            .unwrap_or_default();
 
     // Always abort an active cherry-pick so main worktree stays clean.
     let _ = git_command(&root_path)
@@ -483,7 +500,9 @@ pub fn cherry_pick_commits(
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = format!("{} {}", stderr.trim(), stdout.trim()).trim().to_owned();
+    let combined = format!("{} {}", stderr.trim(), stdout.trim())
+        .trim()
+        .to_owned();
     if combined.to_ascii_lowercase().contains("conflict") {
         return Ok(CherryPickOutcome::Conflict {
             conflict_paths: Vec::new(),
@@ -558,7 +577,9 @@ pub fn commit_verified_files(
         let stderr = String::from_utf8_lossy(&commit_out.stderr);
         let stdout = String::from_utf8_lossy(&commit_out.stdout);
         return Err(GitOpError::CommandFailed {
-            message: format!("{} {}", stderr.trim(), stdout.trim()).trim().to_owned(),
+            message: format!("{} {}", stderr.trim(), stdout.trim())
+                .trim()
+                .to_owned(),
         });
     }
 

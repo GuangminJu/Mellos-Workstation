@@ -47,7 +47,9 @@ pub enum WorkOrderEvent {
 pub enum WorkOrderTransitionError {
     #[error("work order is already in terminal state '{current_state}'")]
     AlreadyTerminal { current_state: &'static str },
-    #[error("actor '{actual}' is not authorized to perform this transition (expected '{expected}')")]
+    #[error(
+        "actor '{actual}' is not authorized to perform this transition (expected '{expected}')"
+    )]
     UnauthorizedActor { expected: NodeId, actual: NodeId },
     #[error("actor '{actual}' is neither sender nor recipient of this work order")]
     NotOrderParticipant { actual: NodeId },

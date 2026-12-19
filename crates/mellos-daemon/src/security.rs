@@ -384,7 +384,9 @@ impl DaemonAuth {
             if self.ws_tickets.consume(ticket, now) {
                 return Ok(());
             }
-            return Err(ApiError::unauthorized("invalid, expired, or already-used ws-ticket"));
+            return Err(ApiError::unauthorized(
+                "invalid, expired, or already-used ws-ticket",
+            ));
         }
 
         if let Some(key) = headers
@@ -421,7 +423,9 @@ pub fn apply_cors_headers(headers: &mut HeaderMap, validated_origin: Option<&str
 
 fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
-    let token = raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer "))?;
+    let token = raw
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))?;
     let trimmed = token.trim();
     if trimmed.is_empty() {
         None
@@ -503,7 +507,11 @@ mod tests {
             .authenticate_boss(&agent_headers)
             .expect_err("agent token must be forbidden on BOSS routes");
         assert_eq!(boss_err.status, axum::http::StatusCode::FORBIDDEN);
-        assert_eq!(auth.authenticate_agent(&agent_headers).expect("valid agent"), principal);
+        assert_eq!(
+            auth.authenticate_agent(&agent_headers)
+                .expect("valid agent"),
+            principal
+        );
 
         let mut boss_headers = HeaderMap::new();
         boss_headers.insert(

@@ -1,11 +1,15 @@
 use mellos_core::data::identity::{BossTrigger, SenderIdentity, SystemEventKind};
-use mellos_core::data::node::{AgentKind, ContractApprover, DirectoryMode, GitMode, NodeError, NodeId};
+use mellos_core::data::node::{
+    AgentKind, ContractApprover, DirectoryMode, GitMode, NodeError, NodeId,
+};
 use mellos_core::data::paths::{RelDirPath, RelFilePath};
 use mellos_core::data::project::{AsrProvider, TtsProvider, WakePolicy};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::{TopologyHolder, TreeError, TreeTopology};
-use mellos_core::data::waiver::{BossApprovalProof, Waiver, WaiverError, WaiverId, WaiverRequest, WaiverRequestParams};
+use mellos_core::data::waiver::{
+    BossApprovalProof, Waiver, WaiverError, WaiverId, WaiverRequest, WaiverRequestParams,
+};
 use mellos_core::parse::node_parser::{NodeParseError, parse_node_toml};
 use mellos_core::parse::project_parser::{ProjectParseError, parse_project_toml};
 use mellos_core::parse::waiver_parser::{WaiverParseError, parse_waivers_toml};
@@ -341,7 +345,10 @@ fn tree_topology_builds_valid_tree_and_transactional_reload_preserves_previous()
     );
 
     let mut holder = TopologyHolder::new(valid_tree.clone());
-    assert_eq!(TreeTopology::build(vec![source]), Err(TreeError::MissingRoot));
+    assert_eq!(
+        TreeTopology::build(vec![source]),
+        Err(TreeError::MissingRoot)
+    );
     assert_eq!(holder.current(), &valid_tree);
 
     let next_tree = TreeTopology::build(vec![root, prototypes]).expect("valid prepared tree");

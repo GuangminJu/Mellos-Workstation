@@ -165,8 +165,7 @@ mod platform {
 
         /// Opens a process by PID with `PROCESS_SET_QUOTA | PROCESS_TERMINATE` and binds it.
         pub fn assign_pid(&self, pid: u32) -> Result<(), JobObjectError> {
-            let proc_handle =
-                OwnedProcessHandle::open(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
+            let proc_handle = OwnedProcessHandle::open(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
             self.assign_process_handle(proc_handle.raw())
         }
 

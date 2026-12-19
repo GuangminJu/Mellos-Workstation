@@ -107,7 +107,12 @@ impl Orchestrator {
             .iter()
             .map(|r| WaiverDto::from_record(r, now))
             .filter(|dto| query.status.as_deref().is_none_or(|s| dto.status == s))
-            .filter(|dto| query.node_id.as_deref().is_none_or(|n| dto.node_id.as_str() == n))
+            .filter(|dto| {
+                query
+                    .node_id
+                    .as_deref()
+                    .is_none_or(|n| dto.node_id.as_str() == n)
+            })
             .collect();
         Ok(WaiversListResponse { waivers })
     }
@@ -123,13 +128,13 @@ impl Orchestrator {
             .map_err(|err| ApiError::invalid_request(format!("invalid waiver_id: {err}")))?;
         let rationale = NonEmptyText::parse(&req.note)
             .map_err(|_| ApiError::invalid_request("approval note cannot be empty"))?;
-        let expires_override = match req.expires_at {
-            Some(ts) => Some(
-                TimestampMs::parse_rfc3339(&ts)
-                    .map_err(|err| ApiError::invalid_request(format!("invalid expires_at: {err}")))?,
-            ),
-            None => None,
-        };
+        let expires_override =
+            match req.expires_at {
+                Some(ts) => Some(TimestampMs::parse_rfc3339(&ts).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid expires_at: {err}"))
+                })?),
+                None => None,
+            };
         let now = now_timestamp_ms();
         let (repo_root, branch) = self.with_workspace(workspace_id, |ws| {
             Ok((ws.repo_root.clone(), ws.branch.clone()))
@@ -145,15 +150,18 @@ impl Orchestrator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let repo = ApprovalRepository::new(conn.conn());
-            let existing = repo.get_waiver(&wid)?.filter(|r| r.workspace_id == *workspace_id);
+            let existing = repo
+                .get_waiver(&wid)?
+                .filter(|r| r.workspace_id == *workspace_id);
             if existing.is_none() {
                 return Err(ApiError::not_found(
                     ApiErrorCode::WaiverNotFound,
                     format!("waiver '{wid}' not found"),
                 ));
             }
-            let approved = repo.approve_waiver(&wid, proof, expires_override).map_err(|err| {
-                match err {
+            let approved = repo
+                .approve_waiver(&wid, proof, expires_override)
+                .map_err(|err| match err {
                     mellos_store::error::StoreError::NotFound { .. } => ApiError::not_found(
                         ApiErrorCode::WaiverNotFound,
                         format!("waiver '{wid}' not found"),
@@ -163,8 +171,7 @@ impl Orchestrator {
                         other.to_string(),
                         json!({}),
                     ),
-                }
-            })?;
+                })?;
             let active = repo.list_active_waivers(workspace_id, now)?;
             (approved, active)
         };
@@ -241,22 +248,27 @@ impl Orchestrator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let repo = ApprovalRepository::new(conn.conn());
-            let existing = repo.get_waiver(&wid)?.filter(|r| r.workspace_id == *workspace_id);
+            let existing = repo
+                .get_waiver(&wid)?
+                .filter(|r| r.workspace_id == *workspace_id);
             if existing.is_none() {
                 return Err(ApiError::not_found(
                     ApiErrorCode::WaiverNotFound,
                     format!("waiver '{wid}' not found"),
                 ));
             }
-            repo.reject_waiver(&wid, &boss, &reason, now).map_err(|err| match err {
-                mellos_store::error::StoreError::NotFound { .. } => ApiError::not_found(
-                    ApiErrorCode::WaiverNotFound,
-                    format!("waiver '{wid}' not found"),
-                ),
-                other => {
-                    ApiError::unprocessable(ApiErrorCode::InvalidRequest, other.to_string(), json!({}))
-                }
-            })?;
+            repo.reject_waiver(&wid, &boss, &reason, now)
+                .map_err(|err| match err {
+                    mellos_store::error::StoreError::NotFound { .. } => ApiError::not_found(
+                        ApiErrorCode::WaiverNotFound,
+                        format!("waiver '{wid}' not found"),
+                    ),
+                    other => ApiError::unprocessable(
+                        ApiErrorCode::InvalidRequest,
+                        other.to_string(),
+                        json!({}),
+                    ),
+                })?;
             repo.get_waiver(&wid)?.expect("rejected waiver exists")
         };
 
@@ -268,8 +280,11 @@ impl Orchestrator {
             branch,
             node_id: dto.node_id.clone(),
             kind: TimelineEventKind::WaiverDecided,
-            summary: NonEmptyText::parse(&format!("BOSS rejected waiver '{wid}': {}", reason.as_str()))
-                .expect("non-empty"),
+            summary: NonEmptyText::parse(&format!(
+                "BOSS rejected waiver '{wid}': {}",
+                reason.as_str()
+            ))
+            .expect("non-empty"),
             thought_id: None,
             work_order_id: None,
             group_id: None,
@@ -313,7 +328,12 @@ impl Orchestrator {
         };
         let approvals = all
             .iter()
-            .filter(|a| query.status.as_deref().is_none_or(|s| a.status.as_str() == s))
+            .filter(|a| {
+                query
+                    .status
+                    .as_deref()
+                    .is_none_or(|s| a.status.as_str() == s)
+            })
             .map(DirectoryDeleteApprovalDto::from)
             .collect();
         Ok(DeleteApprovalsListResponse { approvals })
@@ -361,8 +381,9 @@ impl Orchestrator {
         if req.allow_immediate_empty && is_empty && !is_managed {
             let abs = node_abs_dir(&repo_root, &target_dir);
             if abs.exists() {
-                std::fs::remove_dir(&abs)
-                    .map_err(|err| ApiError::internal(format!("failed deleting empty dir: {err}")))?;
+                std::fs::remove_dir(&abs).map_err(|err| {
+                    ApiError::internal(format!("failed deleting empty dir: {err}"))
+                })?;
             }
             self.reload_workspace(workspace_id)?;
             return Ok(DeleteDirBossResponse {
@@ -420,7 +441,10 @@ impl Orchestrator {
         if approval.status != ApprovalStatus::PendingBoss {
             return Err(ApiError::conflict(
                 ApiErrorCode::InvalidRequest,
-                format!("delete approval '{aid}' is already '{}'", approval.status.as_str()),
+                format!(
+                    "delete approval '{aid}' is already '{}'",
+                    approval.status.as_str()
+                ),
                 json!({}),
             ));
         }
@@ -458,7 +482,8 @@ impl Orchestrator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let repo = ApprovalRepository::new(conn.conn());
             repo.decide_delete_approval(&aid, ApprovalStatus::Approved, note.as_ref(), now)?;
-            repo.get_delete_approval(&aid)?.expect("updated approval exists")
+            repo.get_delete_approval(&aid)?
+                .expect("updated approval exists")
         };
 
         let tl_id = generate_prefixed_id("tl");
@@ -539,7 +564,8 @@ impl Orchestrator {
                 ));
             }
             repo.decide_delete_approval(&aid, ApprovalStatus::Rejected, Some(&reason), now)?;
-            repo.get_delete_approval(&aid)?.expect("updated approval exists")
+            repo.get_delete_approval(&aid)?
+                .expect("updated approval exists")
         };
 
         let tl_id = generate_prefixed_id("tl");
@@ -623,14 +649,10 @@ impl Orchestrator {
         }
 
         let branch = self.with_workspace_mut(workspace_id, |ws| {
-            let display = ws
-                .config
-                .topology
-                .get(requested_by_node)
-                .map_or_else(
-                    || NonEmptyText::parse(requested_by_node.as_str()).expect("non-empty"),
-                    |n| n.display_name().clone(),
-                );
+            let display = ws.config.topology.get(requested_by_node).map_or_else(
+                || NonEmptyText::parse(requested_by_node.as_str()).expect("non-empty"),
+                |n| n.display_name().clone(),
+            );
             let voice_evt = VoiceEvent::BossApprovalRequired {
                 node_id: requested_by_node.clone(),
                 display_name: display,

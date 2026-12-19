@@ -75,12 +75,14 @@ pub fn parse_git_numstat_log(stdout: &str) -> Vec<FileChurn> {
 
     by_path
         .into_iter()
-        .map(|(rel_path, (commits_count, lines_added, lines_deleted))| FileChurn {
-            rel_path,
-            commits_count,
-            lines_added,
-            lines_deleted,
-        })
+        .map(
+            |(rel_path, (commits_count, lines_added, lines_deleted))| FileChurn {
+                rel_path,
+                commits_count,
+                lines_added,
+                lines_deleted,
+            },
+        )
         .collect()
 }
 
@@ -112,10 +114,7 @@ pub fn rank_hotspots(
     let mut ranked: Vec<FileHotspot> = churn
         .iter()
         .map(|item| {
-            let cyclo = cyclomatic_by_file
-                .get(&item.rel_path)
-                .copied()
-                .unwrap_or(1);
+            let cyclo = cyclomatic_by_file.get(&item.rel_path).copied().unwrap_or(1);
             let score = u64::from(item.commits_count).saturating_mul(u64::from(cyclo));
             FileHotspot {
                 rel_path: item.rel_path.clone(),
@@ -136,7 +135,10 @@ pub fn rank_hotspots(
 }
 
 /// Executes `git log --since="<days>.days"` in `repo_root` and parses file churn cleanly.
-pub fn collect_git_churn(repo_root: &Path, lookback_days: u32) -> Result<Vec<FileChurn>, GitHotspotError> {
+pub fn collect_git_churn(
+    repo_root: &Path,
+    lookback_days: u32,
+) -> Result<Vec<FileChurn>, GitHotspotError> {
     let since_arg = format!("--since={lookback_days}.days");
     let output = Command::new("git")
         .arg("-C")

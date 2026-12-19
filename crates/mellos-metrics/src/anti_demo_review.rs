@@ -1,9 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use mellos_adapters::adapter::{
-    AdapterError, HeadlessReviewRequest, LaunchSpec, resolve_adapter,
-};
+use mellos_adapters::adapter::{AdapterError, HeadlessReviewRequest, LaunchSpec, resolve_adapter};
 use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_adapters::session_launcher::materialize_runtime_files;
 use mellos_core::data::node::AgentKind;
@@ -226,7 +224,10 @@ fn unwrap_cli_envelope(value: &serde_json::Value) -> Option<serde_json::Value> {
         {
             return Some(inner);
         }
-        if let Some(content) = item_obj.get("content").and_then(serde_json::Value::as_array) {
+        if let Some(content) = item_obj
+            .get("content")
+            .and_then(serde_json::Value::as_array)
+        {
             for part in content.iter().rev() {
                 if let Some(text) = part.get("text").and_then(serde_json::Value::as_str)
                     && let Some(inner) = parse_embedded_json_object(text)

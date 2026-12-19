@@ -112,13 +112,26 @@ fn shutdown_state_machine_and_gate_enforce_idempotent_single_cleanup() {
 
 #[test]
 fn protocol_dimensions_clamp_and_frames_serialize_to_wire_contract() {
-    assert_eq!(PtyDimensions::clamped(5, 1), PtyDimensions::parse(MIN_PTY_COLS, MIN_PTY_ROWS).unwrap());
-    assert_eq!(PtyDimensions::clamped(999, 999), PtyDimensions::parse(MAX_PTY_COLS, MAX_PTY_ROWS).unwrap());
+    assert_eq!(
+        PtyDimensions::clamped(5, 1),
+        PtyDimensions::parse(MIN_PTY_COLS, MIN_PTY_ROWS).unwrap()
+    );
+    assert_eq!(
+        PtyDimensions::clamped(999, 999),
+        PtyDimensions::parse(MAX_PTY_COLS, MAX_PTY_ROWS).unwrap()
+    );
     assert!(PtyDimensions::parse(19, 24).is_err());
     assert!(PtyDimensions::parse(80, 4).is_err());
 
-    let parsed = PtyClientControlFrame::parse_json(r#"{"type":"Resize","cols":120,"rows":36}"#).unwrap();
-    assert_eq!(parsed, PtyClientControlFrame::Resize { cols: 120, rows: 36 });
+    let parsed =
+        PtyClientControlFrame::parse_json(r#"{"type":"Resize","cols":120,"rows":36}"#).unwrap();
+    assert_eq!(
+        parsed,
+        PtyClientControlFrame::Resize {
+            cols: 120,
+            rows: 36
+        }
+    );
 
     let frame = PtyServerControlFrame::ReplayBegin {
         bytes: 131_072,
@@ -218,7 +231,10 @@ async fn multi_subscriber_fanout_and_job_object_cleanup_on_double_shutdown() {
 
     let session = registry.spawn_session(&spec).unwrap();
     assert_eq!(registry.len(), 1);
-    assert!(session.is_job_bound(), "live cmd.exe should be bound to Win32 Job Object");
+    assert!(
+        session.is_job_bound(),
+        "live cmd.exe should be bound to Win32 Job Object"
+    );
     assert_eq!(session.is_child_in_job(), Some(true));
 
     // Client 1 attaches immediately (Studio).

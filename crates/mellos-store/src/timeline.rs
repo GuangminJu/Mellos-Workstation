@@ -163,7 +163,10 @@ impl<'conn> TimelineRepository<'conn> {
     }
 
     /// Hashes of every commit the Scope Gate created in this workspace.
-    pub fn list_gate_commits(&self, workspace_id: &WorkspaceId) -> Result<Vec<NonEmptyText>, StoreError> {
+    pub fn list_gate_commits(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<NonEmptyText>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT commit_hash FROM decision_timeline
              WHERE workspace_id = ?1 AND commit_hash IS NOT NULL",
@@ -172,11 +175,13 @@ impl<'conn> TimelineRepository<'conn> {
         let mut out = Vec::new();
         for row in rows {
             let raw = row?;
-            out.push(NonEmptyText::parse(&raw).map_err(|e| StoreError::CorruptRecord {
-                table: "decision_timeline",
-                column: "commit_hash",
-                detail: e.to_string(),
-            })?);
+            out.push(
+                NonEmptyText::parse(&raw).map_err(|e| StoreError::CorruptRecord {
+                    table: "decision_timeline",
+                    column: "commit_hash",
+                    detail: e.to_string(),
+                })?,
+            );
         }
         Ok(out)
     }
@@ -212,11 +217,13 @@ fn decode_optional_column<T, E: std::fmt::Display>(
     parse_fn: impl FnOnce(&str) -> Result<T, E>,
 ) -> Result<Option<T>, StoreError> {
     match raw {
-        Some(v) => parse_fn(&v).map(Some).map_err(|e| StoreError::CorruptRecord {
-            table: "decision_timeline",
-            column,
-            detail: e.to_string(),
-        }),
+        Some(v) => parse_fn(&v)
+            .map(Some)
+            .map_err(|e| StoreError::CorruptRecord {
+                table: "decision_timeline",
+                column,
+                detail: e.to_string(),
+            }),
         None => Ok(None),
     }
 }
@@ -240,11 +247,12 @@ fn parse_timeline_row(
 
     let parsed = (|| -> Result<DecisionTimelineEntry, StoreError> {
         let t = "decision_timeline";
-        let kind = TimelineEventKind::parse(&raw_kind).ok_or_else(|| StoreError::CorruptRecord {
-            table: t,
-            column: "kind",
-            detail: format!("unknown kind '{raw_kind}'"),
-        })?;
+        let kind =
+            TimelineEventKind::parse(&raw_kind).ok_or_else(|| StoreError::CorruptRecord {
+                table: t,
+                column: "kind",
+                detail: format!("unknown kind '{raw_kind}'"),
+            })?;
         Ok(DecisionTimelineEntry {
             id: TimelineEntryId::parse(&raw_id).map_err(|e| StoreError::CorruptRecord {
                 table: t,
@@ -277,10 +285,12 @@ fn parse_timeline_row(
             group_id: decode_optional_column(raw_group, "group_id", OrderGroupId::parse)?,
             waiver_id: decode_optional_column(raw_waiver, "waiver_id", WaiverId::parse)?,
             commit_hash: decode_optional_column(raw_commit, "commit_hash", NonEmptyText::parse)?,
-            actor_label: NonEmptyText::parse(&raw_actor).map_err(|e| StoreError::CorruptRecord {
-                table: t,
-                column: "actor_label",
-                detail: e.to_string(),
+            actor_label: NonEmptyText::parse(&raw_actor).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: t,
+                    column: "actor_label",
+                    detail: e.to_string(),
+                }
             })?,
             created_at: StoreError::decode_timestamp(created_ms, t, "created_at_ms")?,
         })

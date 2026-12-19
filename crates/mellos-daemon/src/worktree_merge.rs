@@ -105,8 +105,9 @@ impl Orchestrator {
             return Ok(up_to_date_response(node_id, &snap, main_head.as_str()));
         }
 
-        let incoming_files = commit_touched_paths(&snap.wt_root, &commits)
-            .map_err(|err| ApiError::internal(format!("cannot inspect worktree commit paths: {err}")))?;
+        let incoming_files = commit_touched_paths(&snap.wt_root, &commits).map_err(|err| {
+            ApiError::internal(format!("cannot inspect worktree commit paths: {err}"))
+        })?;
         let gate_report = evaluate_paths_against_scope_gate(
             &PathBuf::from(snap.wt_root.as_str()),
             &snap.tree,
@@ -131,7 +132,13 @@ impl Orchestrator {
             ));
         }
 
-        match integrate_commits_into_main(&snap.main_root, main_head.as_str(), wt_head.as_str(), &commits, &incoming_files)? {
+        match integrate_commits_into_main(
+            &snap.main_root,
+            main_head.as_str(),
+            wt_head.as_str(),
+            &commits,
+            &incoming_files,
+        )? {
             MainIntegrationOutcome::MainDirtyBlocked {
                 blocking_paths,
                 reason,
@@ -274,7 +281,9 @@ impl Orchestrator {
             status: ThoughtStatus::Open,
             created_at: now,
         })
-        .map_err(|err| ApiError::internal(format!("failed constructing conflict thought: {err}")))?;
+        .map_err(|err| {
+            ApiError::internal(format!("failed constructing conflict thought: {err}"))
+        })?;
 
         let _ = self.persist_and_broadcast_thought(workspace_id, &thought, None)?;
         Ok(tid)
@@ -294,7 +303,8 @@ impl Orchestrator {
         now: TimestampMs,
     ) -> Result<WorktreeMergeResponse, ApiError> {
         if strategy == "cherry_pick" {
-            let _ = sync_clean_worktree_branch(&snap.wt_root, &snap.wt_branch, new_main_head.as_str());
+            let _ =
+                sync_clean_worktree_branch(&snap.wt_root, &snap.wt_branch, new_main_head.as_str());
         }
         let synced_head = head_commit_full(&snap.wt_root).unwrap_or_else(|_| new_main_head.clone());
 

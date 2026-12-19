@@ -24,12 +24,6 @@ use crate::boss_actions::{
     BossMessageRequest, CreateNodeRequest, EmergencyBrakeRequest, PromoteNodeRequest,
     PttTranscriptRequest, SetNodeModeRequest, TimelineQuery,
 };
-use crate::thought_governance::{
-    ReplyThoughtRequest, ResolveThoughtRequest, RuleConflictRequest, ThoughtsQuery,
-};
-use crate::work_order_governance::{
-    CompleteOrderRequest, CreateOrderRequest, OrdersQuery, RespondOrderRequest,
-};
 use crate::dto::{VoiceConfigDto, decode_node_param};
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::Orchestrator;
@@ -37,6 +31,12 @@ use crate::runtime_files::{DAEMON_VERSION, MAX_SCREENSHOT_BYTES, PROTOCOL_VERSIO
 use crate::security::apply_cors_headers;
 use crate::session_lifecycle::{
     HandoffNodeRequest, OpenPathRequest, SwitchAgentRequest, WakeNodeRequest,
+};
+use crate::thought_governance::{
+    ReplyThoughtRequest, ResolveThoughtRequest, RuleConflictRequest, ThoughtsQuery,
+};
+use crate::work_order_governance::{
+    CompleteOrderRequest, CreateOrderRequest, OrdersQuery, RespondOrderRequest,
 };
 use crate::ws_handlers::{ws_events_handler, ws_pty_handler};
 
@@ -50,52 +50,152 @@ pub fn build_router(orch: Arc<Orchestrator>) -> Router {
         .route("/api/v1/workspaces", get(list_workspaces_handler))
         .route("/api/v1/workspaces/open", post(open_workspace_handler))
         .route("/api/v1/workspaces/{id}/tree", get(get_tree_handler))
-        .route("/api/v1/workspaces/{id}/nodes/mode", post(set_node_mode_handler))
-        .route("/api/v1/workspaces/{id}/nodes/create", post(create_node_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/promote", post(promote_node_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/watch-voice", patch(watch_voice_handler))
-        .route("/api/v1/workspaces/{id}/reload", post(reload_workspace_handler))
+        .route(
+            "/api/v1/workspaces/{id}/nodes/mode",
+            post(set_node_mode_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/create",
+            post(create_node_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/promote",
+            post(promote_node_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/watch-voice",
+            patch(watch_voice_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/reload",
+            post(reload_workspace_handler),
+        )
         // §3.3 Sessions, Right-Click Open, Handoff, Failover & Screenshots
         .route("/api/v1/open", post(open_path_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/wake", post(wake_node_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/handoff", post(handoff_node_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/switch-agent", post(switch_agent_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/boss-message", post(boss_message_handler))
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/wake",
+            post(wake_node_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/handoff",
+            post(handoff_node_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/switch-agent",
+            post(switch_agent_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/boss-message",
+            post(boss_message_handler),
+        )
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/screenshot",
-            post(screenshot_handler).layer(DefaultBodyLimit::max(MAX_SCREENSHOT_BYTES + 1024 * 1024)),
+            post(screenshot_handler)
+                .layer(DefaultBodyLimit::max(MAX_SCREENSHOT_BYTES + 1024 * 1024)),
         )
-        .route("/api/v1/workspaces/{id}/nodes/{node}/charter", get(node_charter_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/diff-gate", get(node_diff_gate_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/merge-worktree", post(merge_worktree_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready", post(confirm_terminal_ready_handler))
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/charter",
+            get(node_charter_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/diff-gate",
+            get(node_diff_gate_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/merge-worktree",
+            post(merge_worktree_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready",
+            post(confirm_terminal_ready_handler),
+        )
         // §3.4 Thoughts, Pulse & Conflict Rulings
-        .route("/api/v1/workspaces/{id}/thoughts", get(list_thoughts_handler))
-        .route("/api/v1/workspaces/{id}/thoughts/{tid}/reply", post(reply_thought_handler))
-        .route("/api/v1/workspaces/{id}/thoughts/{tid}/resolve", post(resolve_thought_handler))
-        .route("/api/v1/workspaces/{id}/thoughts/{tid}/rule-conflict", post(rule_conflict_handler))
+        .route(
+            "/api/v1/workspaces/{id}/thoughts",
+            get(list_thoughts_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/thoughts/{tid}/reply",
+            post(reply_thought_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/thoughts/{tid}/resolve",
+            post(resolve_thought_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/thoughts/{tid}/rule-conflict",
+            post(rule_conflict_handler),
+        )
         // §3.5 Work Orders, Linked Groups & Waivers
-        .route("/api/v1/workspaces/{id}/orders", get(list_orders_handler).post(create_order_handler))
-        .route("/api/v1/workspaces/{id}/orders/{oid}/respond", post(respond_order_handler))
-        .route("/api/v1/workspaces/{id}/orders/{oid}/complete", post(complete_order_handler))
+        .route(
+            "/api/v1/workspaces/{id}/orders",
+            get(list_orders_handler).post(create_order_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/orders/{oid}/respond",
+            post(respond_order_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/orders/{oid}/complete",
+            post(complete_order_handler),
+        )
         .route("/api/v1/workspaces/{id}/waivers", get(list_waivers_handler))
-        .route("/api/v1/workspaces/{id}/waivers/{wid}/approve", post(approve_waiver_handler))
-        .route("/api/v1/workspaces/{id}/waivers/{wid}/reject", post(reject_waiver_handler))
+        .route(
+            "/api/v1/workspaces/{id}/waivers/{wid}/approve",
+            post(approve_waiver_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/waivers/{wid}/reject",
+            post(reject_waiver_handler),
+        )
         // §3.6 Directory Approvals
-        .route("/api/v1/workspaces/{id}/approvals/directory-deletes", get(list_delete_approvals_handler))
-        .route("/api/v1/workspaces/{id}/nodes/{node}/delete-request", post(delete_request_handler))
-        .route("/api/v1/workspaces/{id}/approvals/directory-deletes/{aid}/approve", post(approve_delete_handler))
-        .route("/api/v1/workspaces/{id}/approvals/directory-deletes/{aid}/reject", post(reject_delete_handler))
+        .route(
+            "/api/v1/workspaces/{id}/approvals/directory-deletes",
+            get(list_delete_approvals_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/delete-request",
+            post(delete_request_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/approvals/directory-deletes/{aid}/approve",
+            post(approve_delete_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/approvals/directory-deletes/{aid}/reject",
+            post(reject_delete_handler),
+        )
         // §3.7 Serialized Build/Test Runner, Metrics & Causal Timeline
-        .route("/api/v1/workspaces/{id}/build-test", post(submit_build_test_handler))
-        .route("/api/v1/workspaces/{id}/build-test/{run_id}", get(get_build_test_handler))
+        .route(
+            "/api/v1/workspaces/{id}/build-test",
+            post(submit_build_test_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/build-test/{run_id}",
+            get(get_build_test_handler),
+        )
         .route("/api/v1/workspaces/{id}/metrics", get(get_metrics_handler))
-        .route("/api/v1/workspaces/{id}/timeline", get(get_timeline_handler))
+        .route(
+            "/api/v1/workspaces/{id}/timeline",
+            get(get_timeline_handler),
+        )
         // §3.8 Controls & Voice
-        .route("/api/v1/workspaces/{id}/participation-mode", put(participation_mode_handler))
-        .route("/api/v1/workspaces/{id}/emergency-brake", post(emergency_brake_handler))
-        .route("/api/v1/workspaces/{id}/voice-config", put(voice_config_handler))
-        .route("/api/v1/workspaces/{id}/voice/ptt-transcript", post(ptt_transcript_handler))
+        .route(
+            "/api/v1/workspaces/{id}/participation-mode",
+            put(participation_mode_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/emergency-brake",
+            post(emergency_brake_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/voice-config",
+            put(voice_config_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/voice/ptt-transcript",
+            post(ptt_transcript_handler),
+        )
         // §3.9 Agent Internal Bridge
         .route("/api/v1/agent/tool/{name}", post(agent_tool_handler))
         // §4 WebSockets
@@ -368,8 +468,7 @@ async fn screenshot_handler(
     let (mime_type, bytes) = if content_type.starts_with("multipart/form-data") {
         let mut multipart =
             <Multipart as axum::extract::FromRequest<Arc<Orchestrator>>>::from_request(
-                request,
-                &orch,
+                request, &orch,
             )
             .await
             .map_err(|err| ApiError::invalid_request(format!("invalid multipart body: {err}")))?;
@@ -387,18 +486,20 @@ async fn screenshot_handler(
                 found_bytes = field
                     .bytes()
                     .await
-                    .map_err(|err| ApiError::invalid_request(format!("multipart bytes error: {err}")))?
+                    .map_err(|err| {
+                        ApiError::invalid_request(format!("multipart bytes error: {err}"))
+                    })?
                     .to_vec();
             }
         }
         (found_mime, found_bytes)
     } else {
-        let raw_bytes = <Bytes as axum::extract::FromRequest<Arc<Orchestrator>>>::from_request(
-            request,
-            &orch,
-        )
-        .await
-        .map_err(|err| ApiError::invalid_request(format!("invalid screenshot body: {err}")))?;
+        let raw_bytes =
+            <Bytes as axum::extract::FromRequest<Arc<Orchestrator>>>::from_request(request, &orch)
+                .await
+                .map_err(|err| {
+                    ApiError::invalid_request(format!("invalid screenshot body: {err}"))
+                })?;
         let parsed: ScreenshotJsonBody = serde_json::from_slice(&raw_bytes)
             .map_err(|err| ApiError::invalid_request(format!("invalid screenshot JSON: {err}")))?;
         let decoded = base64::engine::general_purpose::STANDARD
@@ -656,9 +757,8 @@ async fn submit_build_test_handler(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
-    let kind = BuildRunKind::parse(&body.kind).ok_or_else(|| {
-        ApiError::invalid_request(format!("invalid build kind '{}'", body.kind))
-    })?;
+    let kind = BuildRunKind::parse(&body.kind)
+        .ok_or_else(|| ApiError::invalid_request(format!("invalid build kind '{}'", body.kind)))?;
     let node_id = NodeId::parse(&body.requested_by_node)
         .map_err(|err| ApiError::invalid_request(format!("invalid requested_by_node: {err}")))?;
     let spec = orch.build_job_spec_for(&ws_id, &node_id, kind, body.command_override)?;
@@ -776,6 +876,8 @@ async fn agent_tool_handler(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let principal = orch.auth().authenticate_agent(&headers)?;
-    let resp = orch.dispatch_agent_tool(&principal, &tool_name, payload).await?;
+    let resp = orch
+        .dispatch_agent_tool(&principal, &tool_name, payload)
+        .await?;
     Ok(Json(json!(resp)))
 }

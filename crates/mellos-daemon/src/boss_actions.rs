@@ -29,9 +29,7 @@ use crate::dto::{
 };
 use crate::events::ServerEvent;
 use crate::id_gen::{generate_non_empty_id, generate_prefixed_id, now_timestamp_ms};
-use crate::orchestrator::{
-    BossInboxEvent, Orchestrator, StoredScreenshot, WorkspaceContext,
-};
+use crate::orchestrator::{BossInboxEvent, Orchestrator, StoredScreenshot, WorkspaceContext};
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::workspace_loader::{
     node_abs_dir, write_charter_md, write_node_toml, write_project_toml,
@@ -231,10 +229,8 @@ impl Orchestrator {
 
         let (repo_root, candidate_node) = self.with_workspace(workspace_id, |ws| {
             let existing = ws.config.topology.get_by_dir(&rel_dir);
-            let node_id = existing.map_or_else(
-                || derive_node_id_from_dir(&rel_dir),
-                |n| n.id().clone(),
-            );
+            let node_id =
+                existing.map_or_else(|| derive_node_id_from_dir(&rel_dir), |n| n.id().clone());
             let git_mode = existing.map_or(GitMode::Inherit, ManagedNode::git_mode);
             let watch_voice = existing.is_some_and(ManagedNode::watch_voice);
             let agent_sandbox = existing.is_some_and(ManagedNode::agent_sandbox);
@@ -273,7 +269,11 @@ impl Orchestrator {
                 } else {
                     ApiErrorCode::TopologyValidationFailed
                 };
-                ApiError::unprocessable(code, err.to_string(), json!({ "rel_dir": rel_dir.as_str() }))
+                ApiError::unprocessable(
+                    code,
+                    err.to_string(),
+                    json!({ "rel_dir": rel_dir.as_str() }),
+                )
             })?;
 
             Ok((ws.repo_root.clone(), candidate))
@@ -284,9 +284,7 @@ impl Orchestrator {
             .map_err(|err| ApiError::internal(format!("failed creating dir: {err}")))?;
         write_node_toml(&repo_root, &candidate_node)
             .map_err(|err| ApiError::internal(err.to_string()))?;
-        if req.mission.is_some()
-            || !abs_dir.join(".mellos").join("CHARTER.md").exists()
-        {
+        if req.mission.is_some() || !abs_dir.join(".mellos").join("CHARTER.md").exists() {
             write_charter_md(
                 &repo_root,
                 candidate_node.dir(),
@@ -361,7 +359,11 @@ impl Orchestrator {
                     } else {
                         ApiErrorCode::TopologyValidationFailed
                     };
-                    Err(ApiError::unprocessable(code, msg, json!({ "denial": denial })))
+                    Err(ApiError::unprocessable(
+                        code,
+                        msg,
+                        json!({ "denial": denial }),
+                    ))
                 }
             }
         })?;
@@ -369,7 +371,8 @@ impl Orchestrator {
         let abs_dir = node_abs_dir(&repo_root, new_node.dir());
         std::fs::create_dir_all(&abs_dir)
             .map_err(|err| ApiError::internal(format!("failed creating child dir: {err}")))?;
-        write_node_toml(&repo_root, &new_node).map_err(|err| ApiError::internal(err.to_string()))?;
+        write_node_toml(&repo_root, &new_node)
+            .map_err(|err| ApiError::internal(err.to_string()))?;
         write_charter_md(
             &repo_root,
             new_node.dir(),
@@ -505,7 +508,8 @@ impl Orchestrator {
         let trigger = parse_boss_trigger(&req.trigger);
         let now = now_timestamp_ms();
 
-        let target = self.snapshot_boss_message_target(workspace_id, node_id, &req.attachment_ids)?;
+        let target =
+            self.snapshot_boss_message_target(workspace_id, node_id, &req.attachment_ids)?;
 
         if target.has_agent && !target.is_live {
             self.wake_node(
@@ -560,8 +564,14 @@ impl Orchestrator {
             let _ = self.deliver_envelope_to_live_pty(workspace_id, pid, &cc_env);
         }
 
-        let tl_id =
-            self.append_boss_message_timeline(workspace_id, target.branch, node_id, body, trigger, now)?;
+        let tl_id = self.append_boss_message_timeline(
+            workspace_id,
+            target.branch,
+            node_id,
+            body,
+            trigger,
+            now,
+        )?;
         Ok(BossMessageResponse {
             delivered,
             pty_id,
@@ -617,9 +627,7 @@ impl Orchestrator {
                     created_at: now,
                 });
             }
-            if cc_parent
-                && let Some(pid) = parent_id
-            {
+            if cc_parent && let Some(pid) = parent_id {
                 cc_notified.push(pid.clone());
                 if let Some(parent_live) = ws.nodes_runtime.get_mut(pid) {
                     parent_live.boss_inbox.push(BossInboxEvent {
@@ -754,13 +762,11 @@ impl Orchestrator {
                 .collect();
 
             let docs = ws.config.node_docs.get(node_id);
-            let handoff_md = docs
-                .and_then(|d| d.handoff_md.clone())
-                .or_else(|| {
-                    ws.nodes_runtime
-                        .get(node_id)
-                        .and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
-                });
+            let handoff_md = docs.and_then(|d| d.handoff_md.clone()).or_else(|| {
+                ws.nodes_runtime
+                    .get(node_id)
+                    .and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
+            });
 
             Ok(NodeCharterResponse {
                 node_id: node_id.clone(),
@@ -799,8 +805,7 @@ impl Orchestrator {
         })?;
         let report = self.run_scope_gate(workspace_id, node_id, &inputs, now)?;
         let (worktree_branch, worktree_ahead_commits) = if is_per_node_wt {
-            crate::git_ops::worktree_ahead_status(&main_root, &inputs.git_root)
-                .unwrap_or((None, 0))
+            crate::git_ops::worktree_ahead_status(&main_root, &inputs.git_root).unwrap_or((None, 0))
         } else {
             (None, 0)
         };
@@ -1066,7 +1071,11 @@ impl Orchestrator {
             };
             let plan = route_voice_transcript(&ws.config.topology, &req.transcript, &ctx, now)
                 .map_err(|err| {
-                    ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
+                    ApiError::unprocessable(
+                        ApiErrorCode::InvalidRequest,
+                        err.to_string(),
+                        json!({}),
+                    )
                 })?;
             Ok((ws.branch.clone(), plan))
         })?;
@@ -1090,7 +1099,8 @@ impl Orchestrator {
                     }
                     Ok(())
                 });
-                let _ = self.deliver_envelope_to_live_pty(workspace_id, &envelope.recipient, envelope);
+                let _ =
+                    self.deliver_envelope_to_live_pty(workspace_id, &envelope.recipient, envelope);
                 let _ = self.append_boss_message_timeline(
                     workspace_id,
                     branch.clone(),
@@ -1257,7 +1267,10 @@ pub fn derive_node_id_from_dir(dir: &RelDirPath) -> NodeId {
         .collect();
     let candidate = segments.join("/");
     NodeId::parse(&candidate).unwrap_or_else(|_| {
-        let fallback = format!("node-{}", generate_non_empty_id("n").as_str().to_ascii_lowercase());
+        let fallback = format!(
+            "node-{}",
+            generate_non_empty_id("n").as_str().to_ascii_lowercase()
+        );
         NodeId::parse(&fallback.replace('_', "-")).expect("fallback node id is valid")
     })
 }

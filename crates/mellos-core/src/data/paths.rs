@@ -629,7 +629,8 @@ fn match_chars(pat: &[char], text: &[char], case_insensitive: bool) -> bool {
             pat_idx += 1;
             txt_idx += 1;
         } else if pat_idx < pat.len() && pat[pat_idx] == '[' {
-            let (matched, next_pat) = match_char_class(pat, pat_idx, text[txt_idx], case_insensitive);
+            let (matched, next_pat) =
+                match_char_class(pat, pat_idx, text[txt_idx], case_insensitive);
             if matched {
                 pat_idx = next_pat;
                 txt_idx += 1;
@@ -659,7 +660,12 @@ fn match_chars(pat: &[char], text: &[char], case_insensitive: bool) -> bool {
     pat_idx == pat.len()
 }
 
-fn match_char_class(pat: &[char], open_idx: usize, ch: char, case_insensitive: bool) -> (bool, usize) {
+fn match_char_class(
+    pat: &[char],
+    open_idx: usize,
+    ch: char,
+    case_insensitive: bool,
+) -> (bool, usize) {
     let mut idx = open_idx + 1;
     let negated = if idx < pat.len() && (pat[idx] == '!' || pat[idx] == '^') {
         idx += 1;

@@ -152,7 +152,10 @@ fn append_identity_and_quality_directives(md: &mut String) {
         "- `SYSTEM` (L3): Objective daemon facts (cold-start git diff, boundary blocks, build attribution, Scope Gate, BOSS ruling sync)."
     );
 
-    let _ = writeln!(md, "\n## 3. Anti-Demo, Anti-Hardcode & Anti-Generality-Erosion Directives");
+    let _ = writeln!(
+        md,
+        "\n## 3. Anti-Demo, Anti-Hardcode & Anti-Generality-Erosion Directives"
+    );
     let _ = writeln!(
         md,
         "- ZERO demo placeholders, fake stubs, magic-number hardcodes, or silent fallback hacks."

@@ -299,12 +299,13 @@ impl ToolInvocation {
                 own_writable_globs,
                 child_specs_json,
             } => {
-                let child_specs: Value = serde_json::from_str(&child_specs_json).map_err(|err| {
-                    ToolCommandError::InvalidJsonArg {
-                        field: "--child-specs-json",
-                        detail: err.to_string(),
-                    }
-                })?;
+                let child_specs: Value =
+                    serde_json::from_str(&child_specs_json).map_err(|err| {
+                        ToolCommandError::InvalidJsonArg {
+                            field: "--child-specs-json",
+                            detail: err.to_string(),
+                        }
+                    })?;
                 if !child_specs.is_array() {
                     return Err(ToolCommandError::InvalidJsonArg {
                         field: "--child-specs-json",
@@ -336,10 +337,7 @@ impl ToolInvocation {
                 map.insert("to_node".to_owned(), Value::String(to_node));
                 map.insert("title".to_owned(), Value::String(title));
                 map.insert("intent".to_owned(), Value::String(intent));
-                map.insert(
-                    "acceptance_criteria".to_owned(),
-                    json!(acceptance_criteria),
-                );
+                map.insert("acceptance_criteria".to_owned(), json!(acceptance_criteria));
                 if let Some(gid) = group_id {
                     map.insert("group_id".to_owned(), Value::String(gid));
                 }
@@ -361,8 +359,7 @@ impl ToolInvocation {
                 map.insert("action".to_owned(), Value::String(action.clone()));
                 map.insert("reason".to_owned(), Value::String(reason));
                 if action.eq_ignore_ascii_case("reject") {
-                    let (Some(vr), Some(alt), Some(tf)) =
-                        (violated_rule, alternative, tradeoff)
+                    let (Some(vr), Some(alt), Some(tf)) = (violated_rule, alternative, tradeoff)
                     else {
                         return Err(ToolCommandError::IncompleteRejection);
                     };

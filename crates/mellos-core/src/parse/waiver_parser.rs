@@ -104,34 +104,36 @@ pub fn parse_waivers_toml(text: &str) -> Result<Vec<Waiver>, WaiverParseError> {
             return Err(WaiverParseError::DuplicateWaiverId { id });
         }
 
-        let node_id = NodeId::parse(&entry.node_id).map_err(|source| {
-            WaiverParseError::InvalidNodeId {
+        let node_id =
+            NodeId::parse(&entry.node_id).map_err(|source| WaiverParseError::InvalidNodeId {
                 id: id.clone(),
                 source,
-            }
-        })?;
+            })?;
         let rule = NonEmptyText::parse(&entry.rule)
             .map_err(|_| WaiverParseError::EmptyRule { id: id.clone() })?;
         let reason = NonEmptyText::parse(&entry.reason)
             .map_err(|_| WaiverParseError::EmptyReason { id: id.clone() })?;
-        let approval_rationale = NonEmptyText::parse(&entry.approval_rationale).map_err(|_| {
-            WaiverParseError::EmptyApprovalRationale { id: id.clone() }
-        })?;
+        let approval_rationale = NonEmptyText::parse(&entry.approval_rationale)
+            .map_err(|_| WaiverParseError::EmptyApprovalRationale { id: id.clone() })?;
 
-        let approved_at = entry.approved_at.parse().map_err(|source| {
-            WaiverParseError::InvalidTimestamp {
-                id: id.clone(),
-                field: "approved_at",
-                source,
-            }
-        })?;
-        let expires_at = entry.expires_at.parse().map_err(|source| {
-            WaiverParseError::InvalidTimestamp {
-                id: id.clone(),
-                field: "expires_at",
-                source,
-            }
-        })?;
+        let approved_at =
+            entry
+                .approved_at
+                .parse()
+                .map_err(|source| WaiverParseError::InvalidTimestamp {
+                    id: id.clone(),
+                    field: "approved_at",
+                    source,
+                })?;
+        let expires_at =
+            entry
+                .expires_at
+                .parse()
+                .map_err(|source| WaiverParseError::InvalidTimestamp {
+                    id: id.clone(),
+                    field: "expires_at",
+                    source,
+                })?;
 
         let mut scope_files = Vec::with_capacity(entry.scope_files.len());
         for raw_file in entry.scope_files {

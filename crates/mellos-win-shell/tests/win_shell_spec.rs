@@ -144,12 +144,19 @@ fn ide_snippets_cover_vscode_rider_and_visual_studio_with_popup_flag() {
     let tasks = parsed_json["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 2);
     assert_eq!(tasks[0]["command"], r"C:\Tools\Mellos & Co\mellos.exe");
-    assert_eq!(tasks[0]["args"], serde_json::json!(["open", "${fileDirname}", "--popup"]));
+    assert_eq!(
+        tasks[0]["args"],
+        serde_json::json!(["open", "${fileDirname}", "--popup"])
+    );
 
     let rider = generate_rider_snippet(&exe);
     assert_eq!(rider.ide, IdeKind::JetBrainsRider);
     assert_eq!(rider.format, SnippetFormat::Xml);
-    assert!(rider.content.contains(r"C:\Tools\Mellos &amp; Co\mellos.exe"));
+    assert!(
+        rider
+            .content
+            .contains(r"C:\Tools\Mellos &amp; Co\mellos.exe")
+    );
     assert!(rider.content.contains(r"&quot;$FileDir$&quot; --popup"));
 
     let vs = generate_visual_studio_snippet(&exe);
@@ -175,7 +182,10 @@ impl WindowSystem for FakeWindowSystem {
 
 #[test]
 fn window_focus_selects_visible_window_and_reports_explicit_outcomes() {
-    assert_eq!(WindowQuery::new(None, None), Err(WindowQueryError::EmptyQuery));
+    assert_eq!(
+        WindowQuery::new(None, None),
+        Err(WindowQueryError::EmptyQuery)
+    );
 
     let windows = vec![
         WindowDescriptor {

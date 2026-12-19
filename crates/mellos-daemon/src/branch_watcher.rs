@@ -83,9 +83,11 @@ fn is_git_head_path(path: &Path) -> bool {
 }
 
 fn is_mellos_config_path(path: &Path) -> bool {
-    let has_mellos_component = path
-        .components()
-        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".mellos"));
+    let has_mellos_component = path.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".mellos")
+    });
     if !has_mellos_component {
         return false;
     }

@@ -37,7 +37,10 @@ impl NodePulse {
 /// Computes per-node pulse colors and bubbles child Yellow/Red alerts upward through every ancestor
 /// up to root so collapsed parent directories never hide descendant alerts.
 #[must_use]
-pub fn compute_tree_pulses(tree: &TreeTopology, thoughts: &[Thought]) -> BTreeMap<NodeId, NodePulse> {
+pub fn compute_tree_pulses(
+    tree: &TreeTopology,
+    thoughts: &[Thought],
+) -> BTreeMap<NodeId, NodePulse> {
     let mut pulses: BTreeMap<NodeId, NodePulse> = tree
         .nodes()
         .map(|node| (node.id().clone(), NodePulse::green()))

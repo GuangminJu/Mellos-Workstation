@@ -188,7 +188,9 @@ impl AnnounceQueue {
             .enumerate()
             .min_by(|(_, a), (_, b)| {
                 // Reverse priority so Red (highest) sorts first; ascending sequence for FIFO.
-                b.priority.cmp(&a.priority).then(a.sequence.cmp(&b.sequence))
+                b.priority
+                    .cmp(&a.priority)
+                    .then(a.sequence.cmp(&b.sequence))
             })
             .map(|(idx, _)| idx)
     }
@@ -199,7 +201,9 @@ impl AnnounceQueue {
             .enumerate()
             .min_by(|(_, a), (_, b)| {
                 // Lowest priority first; among equal low-priority items evict the newest.
-                a.priority.cmp(&b.priority).then(b.sequence.cmp(&a.sequence))
+                a.priority
+                    .cmp(&b.priority)
+                    .then(b.sequence.cmp(&a.sequence))
             })
             .map(|(idx, _)| idx)
     }

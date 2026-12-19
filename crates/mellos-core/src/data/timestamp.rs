@@ -55,7 +55,9 @@ impl TimestampMs {
         let s = raw.trim();
         let bytes = s.as_bytes();
         if bytes.len() < 20 || !bytes.ends_with(b"Z") {
-            return Err(TimestampError::InvalidFormat { raw: raw.to_owned() });
+            return Err(TimestampError::InvalidFormat {
+                raw: raw.to_owned(),
+            });
         }
         if bytes[4] != b'-'
             || bytes[7] != b'-'
@@ -63,7 +65,9 @@ impl TimestampMs {
             || bytes[13] != b':'
             || bytes[16] != b':'
         {
-            return Err(TimestampError::InvalidFormat { raw: raw.to_owned() });
+            return Err(TimestampError::InvalidFormat {
+                raw: raw.to_owned(),
+            });
         }
 
         let year = parse_digits(&s[0..4], raw)?;
@@ -78,38 +82,54 @@ impl TimestampMs {
         } else if bytes[19] == b'.' {
             let frac = &s[20..bytes.len() - 1];
             if frac.is_empty() || frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(TimestampError::InvalidFormat { raw: raw.to_owned() });
+                return Err(TimestampError::InvalidFormat {
+                    raw: raw.to_owned(),
+                });
             }
             let padded = format!("{frac:0<3}");
             parse_digits(&padded[0..3], raw)?
         } else {
-            return Err(TimestampError::InvalidFormat { raw: raw.to_owned() });
+            return Err(TimestampError::InvalidFormat {
+                raw: raw.to_owned(),
+            });
         };
 
         if year < 1970 {
-            return Err(TimestampError::BeforeUnixEpoch { raw: raw.to_owned() });
+            return Err(TimestampError::BeforeUnixEpoch {
+                raw: raw.to_owned(),
+            });
         }
         if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
-            return Err(TimestampError::OutOfRange { raw: raw.to_owned() });
+            return Err(TimestampError::OutOfRange {
+                raw: raw.to_owned(),
+            });
         }
         let max_day = days_in_month(year, month);
         if day < 1 || day > max_day {
-            return Err(TimestampError::OutOfRange { raw: raw.to_owned() });
+            return Err(TimestampError::OutOfRange {
+                raw: raw.to_owned(),
+            });
         }
 
         let days = days_from_civil(year.cast_signed(), month, day);
         if days < 0 {
-            return Err(TimestampError::BeforeUnixEpoch { raw: raw.to_owned() });
+            return Err(TimestampError::BeforeUnixEpoch {
+                raw: raw.to_owned(),
+            });
         }
         let total_secs = days
             .cast_unsigned()
             .checked_mul(86_400)
             .and_then(|d| d.checked_add(hour * 3_600 + minute * 60 + second))
-            .ok_or_else(|| TimestampError::OutOfRange { raw: raw.to_owned() })?;
+            .ok_or_else(|| TimestampError::OutOfRange {
+                raw: raw.to_owned(),
+            })?;
         let total_ms = total_secs
             .checked_mul(1_000)
             .and_then(|ms| ms.checked_add(millis))
-            .ok_or_else(|| TimestampError::OutOfRange { raw: raw.to_owned() })?;
+            .ok_or_else(|| TimestampError::OutOfRange {
+                raw: raw.to_owned(),
+            })?;
         Ok(Self(total_ms))
     }
 
@@ -134,11 +154,15 @@ impl TimestampMs {
 
 fn parse_digits(slice: &str, raw: &str) -> Result<u64, TimestampError> {
     if !slice.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(TimestampError::InvalidFormat { raw: raw.to_owned() });
+        return Err(TimestampError::InvalidFormat {
+            raw: raw.to_owned(),
+        });
     }
     slice
         .parse::<u64>()
-        .map_err(|_| TimestampError::InvalidFormat { raw: raw.to_owned() })
+        .map_err(|_| TimestampError::InvalidFormat {
+            raw: raw.to_owned(),
+        })
 }
 
 const fn is_leap_year(year: u64) -> bool {

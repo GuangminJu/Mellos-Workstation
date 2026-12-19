@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mellos_adapters::adapter::{
-    AgentAdapter, LaunchRequest, LaunchSpec, LoopbackDaemonUrl, SecretEnvVar,
-    SessionStartMode, resolve_adapter,
+    AgentAdapter, LaunchRequest, LaunchSpec, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode,
+    resolve_adapter,
 };
 use mellos_adapters::handoff::{
     FailoverTrigger, HandoffContext, HandoffDocument, plan_failover_hotswap,
@@ -34,7 +34,9 @@ use sha2::{Digest, Sha256};
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::dto::effective_git_mode;
 use crate::events::ServerEvent;
-use crate::git_ops::{cold_start_diff_summary, ensure_node_worktree, head_commit_full, resolve_node_git_root};
+use crate::git_ops::{
+    cold_start_diff_summary, ensure_node_worktree, head_commit_full, resolve_node_git_root,
+};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext};
 use crate::scope_gate_run::snapshot_baseline_external_digests;
@@ -86,9 +88,9 @@ impl OpenPathResponse {
 
 fn parse_optional_agent_override(raw: Option<&str>) -> Result<Option<AgentKind>, ApiError> {
     match raw {
-        Some(val) if !val.trim().is_empty() => AgentKind::parse(val)
-            .map(Some)
-            .map_err(|err| ApiError::invalid_request(format!("invalid agent override '{val}': {err}"))),
+        Some(val) if !val.trim().is_empty() => AgentKind::parse(val).map(Some).map_err(|err| {
+            ApiError::invalid_request(format!("invalid agent override '{val}': {err}"))
+        }),
         _ => Ok(None),
     }
 }
@@ -165,7 +167,10 @@ pub struct ConfirmTerminalReadyResponse {
 
 impl Orchestrator {
     /// Deterministic 4-state router for `POST /api/v1/open` (Explorer right-click, IDE, CLI).
-    pub fn open_path(self: &Arc<Self>, req: &OpenPathRequest) -> Result<OpenPathResponse, ApiError> {
+    pub fn open_path(
+        self: &Arc<Self>,
+        req: &OpenPathRequest,
+    ) -> Result<OpenPathResponse, ApiError> {
         let abs_trimmed = req.abs_path.trim();
         if abs_trimmed.is_empty() {
             return Err(ApiError::invalid_request("abs_path cannot be empty"));
@@ -227,8 +232,14 @@ impl Orchestrator {
                 force_fresh_session: false,
             },
         )?;
-        let (final_agent, final_pty_id, final_session_id) =
-            self.maybe_switch_open_agent(&workspace_id, &node_id, wake.agent, wake.pty_id, wake.session_id, requested_agent)?;
+        let (final_agent, final_pty_id, final_session_id) = self.maybe_switch_open_agent(
+            &workspace_id,
+            &node_id,
+            wake.agent,
+            wake.pty_id,
+            wake.session_id,
+            requested_agent,
+        )?;
 
         let outcome = if has_live_pty {
             "attached_live"
@@ -360,7 +371,12 @@ impl Orchestrator {
                     )
                 })?;
 
-                let doc = build_handoff_doc(ws, node_id, req.summary_lines.as_deref(), req.reason.as_deref())?;
+                let doc = build_handoff_doc(
+                    ws,
+                    node_id,
+                    req.summary_lines.as_deref(),
+                    req.reason.as_deref(),
+                )?;
                 let abs_node_dir = node_abs_dir(&ws.repo_root, node.dir());
                 write_handoff_file(&abs_node_dir, &doc).map_err(|err| {
                     ApiError::internal(format!("failed writing HANDOFF.md: {err}"))
@@ -436,7 +452,10 @@ impl Orchestrator {
         req: &SwitchAgentRequest,
     ) -> Result<SwitchAgentResponse, ApiError> {
         let target_agent = AgentKind::parse(&req.target_agent).map_err(|err| {
-            ApiError::invalid_request(format!("invalid target_agent '{}': {err}", req.target_agent))
+            ApiError::invalid_request(format!(
+                "invalid target_agent '{}': {err}",
+                req.target_agent
+            ))
         })?;
         // Verify adapter exists before mutating live state.
         let _ = resolve_adapter(&target_agent, &self.custom_agents).map_err(|err| {
@@ -504,7 +523,12 @@ impl Orchestrator {
                 .and_then(|l| l.active_agent.clone())
                 .or_else(|| node.agent().cloned());
 
-            let plan = build_failover_plan(node, current_agent.as_ref(), target_agent, req.reason.as_deref())?;
+            let plan = build_failover_plan(
+                node,
+                current_agent.as_ref(),
+                target_agent,
+                req.reason.as_deref(),
+            )?;
             let abs_node_dir = node_abs_dir(&ws.repo_root, node.dir());
             write_handoff_file(&abs_node_dir, &plan.handoff)
                 .map_err(|err| ApiError::internal(format!("failed writing HANDOFF.md: {err}")))?;
@@ -589,7 +613,10 @@ impl Orchestrator {
                     (
                         nid.clone(),
                         live.last_active_at.as_epoch_ms(),
-                        !matches!(live.gate_state, mellos_core::data::thought::NodeGateState::Open),
+                        !matches!(
+                            live.gate_state,
+                            mellos_core::data::thought::NodeGateState::Open
+                        ),
                     )
                 })
                 .collect();
@@ -641,16 +668,22 @@ impl Orchestrator {
         let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
         let spawn_spec = self.build_spawn_spec(&prep)?;
 
-        let session = self.pty_registry.spawn_session(&spawn_spec).map_err(|err| {
-            self.auth
-                .agent_tokens()
-                .revoke_node(workspace_id, &prep.branch, node_id);
-            ApiError::unprocessable(
-                ApiErrorCode::AgentUnavailable,
-                format!("failed spawning agent '{}' ConPTY: {err}", prep.agent.as_str()),
-                json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
-            )
-        })?;
+        let session = self
+            .pty_registry
+            .spawn_session(&spawn_spec)
+            .map_err(|err| {
+                self.auth
+                    .agent_tokens()
+                    .revoke_node(workspace_id, &prep.branch, node_id);
+                ApiError::unprocessable(
+                    ApiErrorCode::AgentUnavailable,
+                    format!(
+                        "failed spawning agent '{}' ConPTY: {err}",
+                        prep.agent.as_str()
+                    ),
+                    json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
+                )
+            })?;
 
         let pty_id = session.id().clone();
         let cb_orch = Arc::clone(self);
@@ -665,7 +698,8 @@ impl Orchestrator {
                 cb_orch.publish_node_runtime_changed(&cb_ws, &cb_node);
             },
         );
-        let runtime_event = self.record_spawned_node_state(workspace_id, node_id, &mut prep, &pty_id, now)?;
+        let runtime_event =
+            self.record_spawned_node_state(workspace_id, node_id, &mut prep, &pty_id, now)?;
         let _ = self.events.publish(workspace_id.clone(), runtime_event);
         spawn_pty_exit_monitor(
             Arc::clone(self),
@@ -720,13 +754,10 @@ impl Orchestrator {
             ws.last_launched_branch_by_node
                 .insert(node_id.clone(), prep.branch.clone());
             {
-                let live = ws
-                    .nodes_runtime
-                    .entry(node_id.clone())
-                    .or_insert_with(|| {
-                        let node = ws.config.topology.get(node_id).expect("node exists");
-                        crate::orchestrator::NodeLiveState::dormant_for(node, now)
-                    });
+                let live = ws.nodes_runtime.entry(node_id.clone()).or_insert_with(|| {
+                    let node = ws.config.topology.get(node_id).expect("node exists");
+                    crate::orchestrator::NodeLiveState::dormant_for(node, now)
+                });
                 live.active_agent = Some(prep.agent.clone());
                 live.active_pty_id = Some(pty_id.clone());
                 live.session_id = Some(prep.launch_id.clone());
@@ -775,7 +806,10 @@ impl Orchestrator {
                 queued_terminal_messages: 0,
             });
         };
-        let status = self.terminal_mailboxes.confirm_ready(&pty_id).unwrap_or_default();
+        let status = self
+            .terminal_mailboxes
+            .confirm_ready(&pty_id)
+            .unwrap_or_default();
         self.publish_node_runtime_changed(workspace_id, node_id);
         Ok(ConfirmTerminalReadyResponse {
             node_id: node_id.clone(),
@@ -812,13 +846,8 @@ impl Orchestrator {
                 "cannot record the Scope Gate base commit (the repository needs at least one commit): {err}"
             ))
         })?;
-        let digests = snapshot_baseline_external_digests(
-            &git_root,
-            &snap.tree,
-            node_id,
-            snap.eff_git,
-            now,
-        )?;
+        let digests =
+            snapshot_baseline_external_digests(&git_root, &snap.tree, node_id, snap.eff_git, now)?;
         Ok(ResolvedLaunchBaseline {
             base_commit: head,
             baseline_external_digests: Some(digests),
@@ -835,8 +864,9 @@ impl Orchestrator {
         start_mode: SessionStartMode,
     ) -> Result<IssuedLaunchSpec, ApiError> {
         let launch_id = generate_non_empty_id("launch");
-        let daemon_url = LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", self.daemon_port))
-            .map_err(|err| ApiError::internal(format!("invalid loopback daemon url: {err}")))?;
+        let daemon_url =
+            LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", self.daemon_port))
+                .map_err(|err| ApiError::internal(format!("invalid loopback daemon url: {err}")))?;
         let raw_token = self
             .auth
             .agent_tokens()
@@ -904,7 +934,10 @@ impl Orchestrator {
         let baseline = self.resolve_launch_baseline(workspace_id, node_id, &snap, now)?;
         let caps = adapter.capabilities();
         let same_branch = snap.eff_git == GitMode::PerNodeWorktree
-            || snap.last_launched_branch.as_ref().is_some_and(|b| b == &snap.branch);
+            || snap
+                .last_launched_branch
+                .as_ref()
+                .is_some_and(|b| b == &snap.branch);
         let start_mode = if snap.has_prior_launch
             && !req.force_fresh_session
             && caps.continue_last_in_dir
@@ -1015,7 +1048,9 @@ impl Orchestrator {
                     ws.attachments
                         .get(id)
                         .and_then(|a| NonEmptyText::parse(&a.file_path.display().to_string()).ok())
-                        .ok_or_else(|| ApiError::invalid_request(format!("unknown attachment '{id}'")))
+                        .ok_or_else(|| {
+                            ApiError::invalid_request(format!("unknown attachment '{id}'"))
+                        })
                 })
                 .collect::<Result<_, _>>()?;
             let focus_path = req
@@ -1090,7 +1125,8 @@ impl Orchestrator {
         };
 
         if let Some((ws_id, root, _)) = matched_open {
-            let (rel_dir, rel_display) = relative_dir_from_abs(&normalized_abs, root.as_str(), is_file);
+            let (rel_dir, rel_display) =
+                relative_dir_from_abs(&normalized_abs, root.as_str(), is_file);
             return Ok(Some((ws_id, rel_dir, rel_display)));
         }
 
@@ -1447,13 +1483,11 @@ fn compile_node_session_brief(
     let recent_decisions = docs
         .map(|d| recent_decision_lines(&d.decisions_md, 10))
         .unwrap_or_default();
-    let handoff_summary = docs
-        .and_then(|d| d.handoff_md.clone())
-        .or_else(|| {
-            ws.nodes_runtime
-                .get(node_id)
-                .and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
-        });
+    let handoff_summary = docs.and_then(|d| d.handoff_md.clone()).or_else(|| {
+        ws.nodes_runtime
+            .get(node_id)
+            .and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
+    });
 
     let input = CharterInput {
         project_name: ws.config.project.name.clone(),
@@ -1485,11 +1519,10 @@ fn build_handoff_doc(
         });
     }
 
-    let display = ws
-        .config
-        .topology
-        .get(node_id)
-        .map_or_else(|| node_id.as_str().to_owned(), |n| n.display_name().as_str().to_owned());
+    let display = ws.config.topology.get(node_id).map_or_else(
+        || node_id.as_str().to_owned(),
+        |n| n.display_name().as_str().to_owned(),
+    );
     let ctx = HandoffContext {
         node_id: node_id.clone(),
         reason: NonEmptyText::parse(reason.unwrap_or("context_compaction")).expect("non-empty"),
@@ -1533,7 +1566,10 @@ fn normalize_windows_path(raw: &str) -> String {
 fn prefix_match_len(abs_norm: &str, root_norm: &str) -> Option<usize> {
     let root_clean = root_norm.trim_end_matches('/');
     let (a, r) = if cfg!(windows) {
-        (abs_norm.to_ascii_lowercase(), root_clean.to_ascii_lowercase())
+        (
+            abs_norm.to_ascii_lowercase(),
+            root_clean.to_ascii_lowercase(),
+        )
     } else {
         (abs_norm.to_owned(), root_clean.to_owned())
     };
@@ -1600,7 +1636,8 @@ mod tests {
     #[test]
     fn opening_messages_send_full_brief_on_fresh_and_delta_only_on_resume() {
         let node = NodeId::parse("source/game-core").expect("node");
-        let brief = NonEmptyText::parse("# Full Mellos Session Brief\nLong charter...").expect("brief");
+        let brief =
+            NonEmptyText::parse("# Full Mellos Session Brief\nLong charter...").expect("brief");
         let now = TimestampMs::from_epoch_ms(1_700_000_000_000);
 
         // Fresh launch sends full SessionBrief.
@@ -1651,10 +1688,22 @@ mod tests {
         );
         assert_eq!(resume_delta.len(), 2);
         assert!(resume_delta[0].rendered.contains("SYSTEM:session_resumed"));
-        assert!(!resume_delta[0].rendered.contains("Full Mellos Session Brief"));
-        assert!(resume_delta[0].rendered.contains("Governance or charter files changed"));
+        assert!(
+            !resume_delta[0]
+                .rendered
+                .contains("Full Mellos Session Brief")
+        );
+        assert!(
+            resume_delta[0]
+                .rendered
+                .contains("Governance or charter files changed")
+        );
         assert!(resume_delta[0].rendered.contains("Hit.cpp"));
         assert!(resume_delta[1].rendered.contains("BOSS"));
-        assert!(resume_delta[1].rendered.contains("Continue combat refactor"));
+        assert!(
+            resume_delta[1]
+                .rendered
+                .contains("Continue combat refactor")
+        );
     }
 }

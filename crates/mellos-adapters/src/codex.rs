@@ -121,7 +121,12 @@ impl AgentAdapter for CodexAdapter {
             secret_env: Vec::new(),
             ephemeral_files: Vec::new(),
         };
-        Ok(spec.with_mellos_env(&request.node_id, &request.launch_id, &request.daemon_url, session_token))
+        Ok(spec.with_mellos_env(
+            &request.node_id,
+            &request.launch_id,
+            &request.daemon_url,
+            session_token,
+        ))
     }
 
     fn build_headless_review(

@@ -167,14 +167,21 @@ impl GenericAdapter {
     }
 }
 
-fn expand_template(args: &[String], working_dir: &std::path::Path, prompt: Option<&str>) -> Vec<String> {
+fn expand_template(
+    args: &[String],
+    working_dir: &std::path::Path,
+    prompt: Option<&str>,
+) -> Vec<String> {
     let dir_str = working_dir.display().to_string();
     let mut out = Vec::with_capacity(args.len());
     for raw in args {
         if raw == "{prompt}" && prompt.is_none() {
             continue;
         }
-        out.push(raw.replace("{dir}", &dir_str).replace("{prompt}", prompt.unwrap_or("")));
+        out.push(
+            raw.replace("{dir}", &dir_str)
+                .replace("{prompt}", prompt.unwrap_or("")),
+        );
     }
     out
 }
@@ -224,7 +231,12 @@ impl AgentAdapter for GenericAdapter {
             secret_env: Vec::new(),
             ephemeral_files: Vec::new(),
         };
-        Ok(spec.with_mellos_env(&request.node_id, &request.launch_id, &request.daemon_url, session_token))
+        Ok(spec.with_mellos_env(
+            &request.node_id,
+            &request.launch_id,
+            &request.daemon_url,
+            session_token,
+        ))
     }
 
     fn build_headless_review(

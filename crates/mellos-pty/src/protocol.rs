@@ -209,11 +209,26 @@ impl PtyExitInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PtyServerControlFrame {
-    ReplayBegin { bytes: usize, truncated: bool },
-    ReplayEnd { cols: u16, rows: u16, live: bool },
-    PtyExited { exit_code: Option<i32>, reason: String },
-    PtyError { code: String, message: String },
-    Pong { ts: u64 },
+    ReplayBegin {
+        bytes: usize,
+        truncated: bool,
+    },
+    ReplayEnd {
+        cols: u16,
+        rows: u16,
+        live: bool,
+    },
+    PtyExited {
+        exit_code: Option<i32>,
+        reason: String,
+    },
+    PtyError {
+        code: String,
+        message: String,
+    },
+    Pong {
+        ts: u64,
+    },
 }
 
 /// Client-to-server JSON text control frames on `GET /ws/pty/:pty_id` (wire-protocol §4.2).

@@ -168,7 +168,9 @@ fn seed_pre_crash_battlefield(path: &std::path::Path, ws_id: &WorkspaceId, t1: T
             session_id: Some(NonEmptyText::parse("conv_main_01").unwrap()),
             last_seen_commit: Some(NonEmptyText::parse("abc1234").unwrap()),
             base_commit: Some(NonEmptyText::parse("abc1234").unwrap()),
-            handoff_summary: Some(NonEmptyText::parse("Objective: extract modifier table").unwrap()),
+            handoff_summary: Some(
+                NonEmptyText::parse("Objective: extract modifier table").unwrap(),
+            ),
             runtime_state: NodeRuntimeState::Working,
             gate_state: NodeGateState::SoftPaused {
                 thought_id: ThoughtId::parse("tht_red_01").unwrap(),
@@ -438,7 +440,10 @@ fn thought_replies_and_conflict_rulings_round_trip() {
         .unwrap();
     assert_eq!(thought_repo.list_replies(thought.id()).unwrap().len(), 1);
     assert_eq!(
-        thought_repo.list_conflict_rulings(&ws_id, &branch).unwrap().len(),
+        thought_repo
+            .list_conflict_rulings(&ws_id, &branch)
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -475,7 +480,10 @@ fn directory_delete_approvals_round_trip() {
         })
         .unwrap();
     assert_eq!(
-        approval_repo.list_pending_delete_approvals(&ws_id).unwrap().len(),
+        approval_repo
+            .list_pending_delete_approvals(&ws_id)
+            .unwrap()
+            .len(),
         1
     );
     approval_repo
@@ -487,7 +495,10 @@ fn directory_delete_approvals_round_trip() {
         )
         .unwrap();
     assert_eq!(
-        approval_repo.list_pending_delete_approvals(&ws_id).unwrap().len(),
+        approval_repo
+            .list_pending_delete_approvals(&ws_id)
+            .unwrap()
+            .len(),
         0
     );
 }
@@ -520,7 +531,10 @@ fn pending_approved_and_rejected_waiver_lifecycle_enforces_boss_authority() {
     .unwrap();
     approval_repo.insert_waiver_request(&ws_id, &req1).unwrap();
     assert_eq!(approval_repo.list_pending_waivers(&ws_id).unwrap().len(), 1);
-    assert_eq!(approval_repo.list_active_waivers(&ws_id, t1).unwrap().len(), 0);
+    assert_eq!(
+        approval_repo.list_active_waivers(&ws_id, t1).unwrap().len(),
+        0
+    );
 
     let boss = SenderIdentity::boss(BossTrigger::TriageApproval, None);
     let proof = BossApprovalProof::issue_by_boss(
@@ -532,9 +546,15 @@ fn pending_approved_and_rejected_waiver_lifecycle_enforces_boss_authority() {
     let approved = approval_repo.approve_waiver(&wvr1_id, proof, None).unwrap();
     assert_eq!(approved.id(), &wvr1_id);
     assert_eq!(approval_repo.list_pending_waivers(&ws_id).unwrap().len(), 0);
-    assert_eq!(approval_repo.list_active_waivers(&ws_id, t2).unwrap().len(), 1);
     assert_eq!(
-        approval_repo.list_active_waivers(&ws_id, expires).unwrap().len(),
+        approval_repo.list_active_waivers(&ws_id, t2).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        approval_repo
+            .list_active_waivers(&ws_id, expires)
+            .unwrap()
+            .len(),
         0
     );
 
@@ -559,7 +579,9 @@ fn pending_approved_and_rejected_waiver_lifecycle_enforces_boss_authority() {
             &NonEmptyText::parse("no").unwrap(),
             t2
         ),
-        Err(StoreError::WaiverInvariant(WaiverError::BossAuthorityRequired))
+        Err(StoreError::WaiverInvariant(
+            WaiverError::BossAuthorityRequired
+        ))
     ));
     approval_repo
         .reject_waiver(

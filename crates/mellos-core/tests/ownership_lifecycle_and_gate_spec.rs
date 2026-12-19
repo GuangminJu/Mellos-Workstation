@@ -19,7 +19,8 @@ use mellos_core::rules::path_ownership::{
     resolve_owner,
 };
 use mellos_core::rules::scope_gate::{
-    ChangedPath, FileReference, ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate, evaluate_scope_gate,
+    ChangedPath, FileReference, ScopeGateOutcome, ScopeViolation, evaluate_full_scope_gate,
+    evaluate_scope_gate,
 };
 
 fn build_agame_tree() -> TreeTopology {
@@ -122,7 +123,10 @@ fn resolve_owner_walks_up_from_deep_unmanaged_subdirs() {
     let deep_dir = RelDirPath::parse("Source/GameCore/Combat/Skills").unwrap();
     let dir_res = resolve_dir_owner(&tree, &deep_dir);
     assert_eq!(dir_res.owner_id.as_str(), "source/game-core");
-    assert_eq!(dir_res.clicked_dir.as_str(), "Source/GameCore/Combat/Skills");
+    assert_eq!(
+        dir_res.clicked_dir.as_str(),
+        "Source/GameCore/Combat/Skills"
+    );
 
     let root_file = RelFilePath::parse("CMakeLists.txt").unwrap();
     assert_eq!(resolve_owner(&tree, &root_file).owner_id.as_str(), "root");
@@ -466,11 +470,21 @@ fn directory_lifecycle_requires_boss_approval_for_non_empty_or_managed_deletes()
         DeleteDirPlan::Denied(DeleteDirDenial::CannotDeleteRoot)
     );
     assert!(matches!(
-        plan_delete_dir(&tree, &root_mgr, &RelDirPath::parse("ThirdParty").unwrap(), true),
+        plan_delete_dir(
+            &tree,
+            &root_mgr,
+            &RelDirPath::parse("ThirdParty").unwrap(),
+            true
+        ),
         DeleteDirPlan::Denied(DeleteDirDenial::CannotDeleteFrozen { .. })
     ));
     assert!(matches!(
-        plan_delete_dir(&tree, &boss, &RelDirPath::parse("Source/Shared").unwrap(), false),
+        plan_delete_dir(
+            &tree,
+            &boss,
+            &RelDirPath::parse("Source/Shared").unwrap(),
+            false
+        ),
         DeleteDirPlan::Denied(DeleteDirDenial::ActiveDependentsExist { .. })
     ));
 

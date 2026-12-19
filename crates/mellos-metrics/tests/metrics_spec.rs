@@ -126,7 +126,8 @@ fn sample_game_topology() -> TreeTopology {
 }
 
 #[test]
-fn cpp_include_audit_catches_illegal_cross_node_dep_and_sandbox_violation_and_degrades_without_compile_commands() {
+fn cpp_include_audit_catches_illegal_cross_node_dep_and_sandbox_violation_and_degrades_without_compile_commands()
+ {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path();
     fs::create_dir_all(repo.join("Source/Shared/Public")).unwrap();
@@ -136,9 +137,21 @@ fn cpp_include_audit_catches_illegal_cross_node_dep_and_sandbox_violation_and_de
     fs::create_dir_all(repo.join("ThirdParty/Fmt")).unwrap();
     fs::create_dir_all(repo.join("_Sandbox")).unwrap();
 
-    fs::write(repo.join("Source/Shared/Public/Attr.h"), "#include \"ThirdParty/Fmt/format.h\"\nstruct Attr {};\n").unwrap();
-    fs::write(repo.join("Source/Shared/Private/SecretImpl.h"), "struct Secret {};\n").unwrap();
-    fs::write(repo.join("Source/Rendering/Shader.h"), "struct Shader {};\n").unwrap();
+    fs::write(
+        repo.join("Source/Shared/Public/Attr.h"),
+        "#include \"ThirdParty/Fmt/format.h\"\nstruct Attr {};\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("Source/Shared/Private/SecretImpl.h"),
+        "struct Secret {};\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("Source/Rendering/Shader.h"),
+        "struct Shader {};\n",
+    )
+    .unwrap();
     fs::write(repo.join("ThirdParty/Fmt/format.h"), "struct Fmt {};\n").unwrap();
     fs::write(repo.join("_Sandbox/ProtoPhysics.h"), "struct Proto {};\n").unwrap();
 
@@ -161,19 +174,26 @@ int ComputeDamage(int x) { return x; }
     let tree = sample_game_topology();
     let damage_rel = RelFilePath::parse("Source/GameCore/Combat/Damage.cpp").unwrap();
     let shared_attr_rel = RelFilePath::parse("Source/Shared/Public/Attr.h").unwrap();
-    let report = audit_cpp_includes(repo, &tree, &[damage_rel.clone(), shared_attr_rel], &[]).unwrap();
+    let report =
+        audit_cpp_includes(repo, &tree, &[damage_rel.clone(), shared_attr_rel], &[]).unwrap();
 
     assert_eq!(report.scanned_files, 2);
     // 1) inline-commented `#include "Source/Rendering/Shader.h"` caught (undeclared cross-node dep)
     // 2) `#include "Source/Shared/Private/SecretImpl.h"` caught (private header outside Shared's `Public/**/*.h`)
     // 3) Contract `Shared/Public/Attr.h` -> Frozen `ThirdParty/Fmt/format.h` is ALLOWED!
     assert_eq!(report.illegal_deps.len(), 2);
-    assert!(report.illegal_deps.iter().any(|d| d.to_node.as_str() == "source/rendering"));
     assert!(
         report
             .illegal_deps
             .iter()
-            .any(|d| d.to_node.as_str() == "source/shared" && d.detail.as_str().contains("public_api_globs"))
+            .any(|d| d.to_node.as_str() == "source/rendering")
+    );
+    assert!(
+        report
+            .illegal_deps
+            .iter()
+            .any(|d| d.to_node.as_str() == "source/shared"
+                && d.detail.as_str().contains("public_api_globs"))
     );
 
     assert_eq!(report.sandbox_violations.len(), 1);
@@ -319,7 +339,8 @@ fn language_plugin_diagnostic_parsers_decode_cargo_tsc_and_ruff() {
     assert_eq!(rust_diags[0].file.as_str(), "crates/mellos-core/src/lib.rs");
     assert_eq!(rust_diags[0].severity, DiagnosticSeverity::Warning);
 
-    let tsc_out = "src/api/client.ts(42,13): error TS2345: Argument of type 'string' is not assignable.\n";
+    let tsc_out =
+        "src/api/client.ts(42,13): error TS2345: Argument of type 'string' is not assignable.\n";
     let ts_diags = parse_tsc_output(tsc_out);
     assert_eq!(ts_diags.len(), 1);
     assert_eq!(ts_diags[0].line, Some(42));
@@ -392,7 +413,10 @@ fn anti_demo_reviewer_prefers_cross_vendor_and_strictly_validates_five_variant_e
     );
     let codex_findings = parse_anti_demo_findings_json(codex_jsonl, &AgentKind::Codex).unwrap();
     assert_eq!(codex_findings.len(), 1);
-    assert_eq!(codex_findings[0].category, AntiDemoCategory::DemoPlaceholder);
+    assert_eq!(
+        codex_findings[0].category,
+        AntiDemoCategory::DemoPlaceholder
+    );
     assert_eq!(codex_findings[0].severity, AntiDemoSeverity::Error);
 
     // Real `claude --print --output-format json --json-schema` envelope with `structured_output`
@@ -400,7 +424,10 @@ fn anti_demo_reviewer_prefers_cross_vendor_and_strictly_validates_five_variant_e
     let claude_findings =
         parse_anti_demo_findings_json(claude_envelope, &AgentKind::Claude).unwrap();
     assert_eq!(claude_findings.len(), 1);
-    assert_eq!(claude_findings[0].category, AntiDemoCategory::GeneralityErosion);
+    assert_eq!(
+        claude_findings[0].category,
+        AntiDemoCategory::GeneralityErosion
+    );
 
     // Agy/Claude envelope with JSON embedded inside `"result"` string
     let result_string_envelope = r#"{"type":"result","result":"```json\n{\"findings\":[{\"severity\":\"info\",\"category\":\"invariant_leak\",\"rel_path\":\"Source/Shared/Attr.h\",\"line\":null,\"summary\":\"Leaks raw internal vector.\"}]}\n```"}"#;

@@ -102,12 +102,22 @@ impl ApiError {
 
     #[must_use]
     pub fn unauthorized(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, ApiErrorCode::Unauthorized, message, json!({}))
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            message,
+            json!({}),
+        )
     }
 
     #[must_use]
     pub fn forbidden_channel(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::FORBIDDEN, ApiErrorCode::Unauthorized, message, json!({}))
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Unauthorized,
+            message,
+            json!({}),
+        )
     }
 
     #[must_use]
@@ -122,7 +132,12 @@ impl ApiError {
 
     #[must_use]
     pub fn invalid_request(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, message, json!({}))
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::InvalidRequest,
+            message,
+            json!({}),
+        )
     }
 
     #[must_use]

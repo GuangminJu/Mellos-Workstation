@@ -117,7 +117,8 @@ impl DaemonHandle {
         }
         self.orchestrator.pty_registry().shutdown_all();
         if self.owns_discovery_file {
-            self.paths.cleanup_discovery_file_if_owned(std::process::id());
+            self.paths
+                .cleanup_discovery_file_if_owned(std::process::id());
         }
     }
 }
@@ -142,7 +143,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
     let custom_agents = options
         .custom_agents
         .unwrap_or_else(load_custom_agent_registry);
-    let mellos_bin = options.mellos_bin.unwrap_or_else(resolve_default_mellos_bin);
+    let mellos_bin = options
+        .mellos_bin
+        .unwrap_or_else(resolve_default_mellos_bin);
     let tts_worker = if options.enable_native_tts {
         WinRtTtsWorker::spawn_default().ok().map(Arc::new)
     } else {
@@ -174,7 +177,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
                 }
                 WorkspaceWatchSignal::ConfigChanged { workspace_id } => {
                     if let Err(err) = orch_for_watcher.note_disk_config_change(&workspace_id) {
-                        eprintln!("mellosd: cannot compare governance files for {}: {}", workspace_id.as_str(), err.message);
+                        eprintln!(
+                            "mellosd: cannot compare governance files for {}: {}",
+                            workspace_id.as_str(),
+                            err.message
+                        );
                     }
                 }
             }
@@ -233,5 +240,9 @@ fn resolve_default_mellos_bin() -> PathBuf {
             return sibling;
         }
     }
-    PathBuf::from(if cfg!(windows) { "mellos.exe" } else { "mellos" })
+    PathBuf::from(if cfg!(windows) {
+        "mellos.exe"
+    } else {
+        "mellos"
+    })
 }

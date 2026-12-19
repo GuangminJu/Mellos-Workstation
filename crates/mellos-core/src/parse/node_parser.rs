@@ -115,7 +115,10 @@ fn reject_if_some<T>(
     Ok(())
 }
 
-fn parse_globs(raw: Option<Vec<String>>, field: &'static str) -> Result<Vec<RelGlob>, NodeParseError> {
+fn parse_globs(
+    raw: Option<Vec<String>>,
+    field: &'static str,
+) -> Result<Vec<RelGlob>, NodeParseError> {
     let Some(list) = raw else {
         return Ok(Vec::new());
     };
@@ -140,11 +143,16 @@ fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodePars
             reject_if_some(raw.allowed_readers.as_ref(), "manager", "allowed_readers")?;
             reject_if_some(raw.approver.as_ref(), "manager", "approver")?;
             reject_if_some(raw.expires_at.as_ref(), "manager", "expires_at")?;
-            let own_writable_globs = parse_globs(raw.own_writable_globs.take(), "own_writable_globs")?;
+            let own_writable_globs =
+                parse_globs(raw.own_writable_globs.take(), "own_writable_globs")?;
             DirectoryMode::Manager { own_writable_globs }
         }
         "leaf" => {
-            reject_if_some(raw.own_writable_globs.as_ref(), "leaf", "own_writable_globs")?;
+            reject_if_some(
+                raw.own_writable_globs.as_ref(),
+                "leaf",
+                "own_writable_globs",
+            )?;
             reject_if_some(raw.allowed_readers.as_ref(), "leaf", "allowed_readers")?;
             reject_if_some(raw.approver.as_ref(), "leaf", "approver")?;
             reject_if_some(raw.expires_at.as_ref(), "leaf", "expires_at")?;
@@ -164,7 +172,11 @@ fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodePars
             }
         }
         "contract" => {
-            reject_if_some(raw.own_writable_globs.as_ref(), "contract", "own_writable_globs")?;
+            reject_if_some(
+                raw.own_writable_globs.as_ref(),
+                "contract",
+                "own_writable_globs",
+            )?;
             reject_if_some(raw.allowed_deps.as_ref(), "contract", "allowed_deps")?;
             reject_if_some(raw.expires_at.as_ref(), "contract", "expires_at")?;
             let mut allowed_readers = Vec::new();
@@ -192,7 +204,11 @@ fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodePars
             }
         }
         "frozen" => {
-            reject_if_some(raw.own_writable_globs.as_ref(), "frozen", "own_writable_globs")?;
+            reject_if_some(
+                raw.own_writable_globs.as_ref(),
+                "frozen",
+                "own_writable_globs",
+            )?;
             reject_if_some(raw.allowed_deps.as_ref(), "frozen", "allowed_deps")?;
             reject_if_some(raw.public_api_globs.as_ref(), "frozen", "public_api_globs")?;
             reject_if_some(raw.allowed_readers.as_ref(), "frozen", "allowed_readers")?;
@@ -201,7 +217,11 @@ fn parse_directory_mode(raw: &mut RawNodeFile) -> Result<DirectoryMode, NodePars
             DirectoryMode::Frozen
         }
         "sandbox" => {
-            reject_if_some(raw.own_writable_globs.as_ref(), "sandbox", "own_writable_globs")?;
+            reject_if_some(
+                raw.own_writable_globs.as_ref(),
+                "sandbox",
+                "own_writable_globs",
+            )?;
             reject_if_some(raw.allowed_deps.as_ref(), "sandbox", "allowed_deps")?;
             reject_if_some(raw.public_api_globs.as_ref(), "sandbox", "public_api_globs")?;
             reject_if_some(raw.allowed_readers.as_ref(), "sandbox", "allowed_readers")?;
@@ -242,16 +262,18 @@ pub fn parse_node_toml(dir: RelDirPath, text: &str) -> Result<ManagedNode, NodeP
     let core = raw;
 
     let id = NodeId::parse(&core.id).map_err(|source| NodeParseError::InvalidNodeId { source })?;
-    let display_name = NonEmptyText::parse(&core.display_name)
-        .map_err(|_| NodeParseError::EmptyDisplayName)?;
-    let git_mode = GitMode::parse(&core.git_mode).ok_or_else(|| NodeParseError::InvalidGitMode {
-        value: core.git_mode.clone(),
-    })?;
+    let display_name =
+        NonEmptyText::parse(&core.display_name).map_err(|_| NodeParseError::EmptyDisplayName)?;
+    let git_mode =
+        GitMode::parse(&core.git_mode).ok_or_else(|| NodeParseError::InvalidGitMode {
+            value: core.git_mode.clone(),
+        })?;
 
     let agent = match core.agent {
-        Some(value) => Some(AgentKind::parse(&value).map_err(|source| {
-            NodeParseError::InvalidAgent { value, source }
-        })?),
+        Some(value) => Some(
+            AgentKind::parse(&value)
+                .map_err(|source| NodeParseError::InvalidAgent { value, source })?,
+        ),
         None => None,
     };
 

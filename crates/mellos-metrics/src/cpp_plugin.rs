@@ -154,7 +154,8 @@ pub fn resolve_include_target(
 
     // Fallback: lexical resolution when the included path resolves lexically inside the repo
     // (catches synthetic/generated headers or sandbox paths even before build artifacts exist).
-    let lexical_from_source = lexically_join_relative(source_file.parent_dir().as_str(), &normalized_inc);
+    let lexical_from_source =
+        lexically_join_relative(source_file.parent_dir().as_str(), &normalized_inc);
     if let Some(rel) = lexical_from_source
         && (repo_root.join(rel.as_str()).exists() || looks_like_repo_path(&normalized_inc))
     {
@@ -172,12 +173,15 @@ pub fn resolve_include_target(
 
 fn looks_like_repo_path(inc: &str) -> bool {
     inc.contains('/')
-        && Path::new(inc).extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("h")
-                || ext.eq_ignore_ascii_case("hpp")
-                || ext.eq_ignore_ascii_case("hh")
-                || ext.eq_ignore_ascii_case("inl")
-        })
+        && Path::new(inc)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("h")
+                    || ext.eq_ignore_ascii_case("hpp")
+                    || ext.eq_ignore_ascii_case("hh")
+                    || ext.eq_ignore_ascii_case("inl")
+            })
 }
 
 fn normalize_to_repo_relative(repo_root: &Path, abs_candidate: &Path) -> Option<RelFilePath> {
@@ -203,10 +207,7 @@ fn lexically_clean(path: &Path) -> PathBuf {
 }
 
 fn lexically_join_relative(base_dir: &str, rel_inc: &str) -> Option<RelFilePath> {
-    let mut stack: Vec<&str> = base_dir
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut stack: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
     for seg in rel_inc.split('/') {
         match seg {
             "" | "." => {}
@@ -353,7 +354,14 @@ pub fn audit_cpp_includes(
                 continue;
             };
 
-            match evaluate_include_boundary(tree, from_node, to_node, &target_file, line_no, &inc_raw) {
+            match evaluate_include_boundary(
+                tree,
+                from_node,
+                to_node,
+                &target_file,
+                line_no,
+                &inc_raw,
+            ) {
                 IncludeBoundaryVerdict::Allowed => {}
                 IncludeBoundaryVerdict::SandboxLeak => {
                     report.sandbox_violations.push(SandboxViolationRecord {
@@ -387,7 +395,10 @@ pub fn parse_clang_tidy_output(repo_root: &Path, output: &str) -> Vec<BuildDiagn
         let Some((severity_idx, severity)) = line
             .find(": error: ")
             .map(|i| (i, DiagnosticSeverity::Error))
-            .or_else(|| line.find(": warning: ").map(|i| (i, DiagnosticSeverity::Warning)))
+            .or_else(|| {
+                line.find(": warning: ")
+                    .map(|i| (i, DiagnosticSeverity::Warning))
+            })
         else {
             continue;
         };
@@ -432,8 +443,7 @@ pub fn run_clang_tidy_if_available(
     compile_commands_rel: Option<&RelFilePath>,
     target_files: &[RelFilePath],
 ) -> ClangTidyOutcome {
-    let rel = compile_commands_rel
-        .map_or("build/compile_commands.json", RelFilePath::as_str);
+    let rel = compile_commands_rel.map_or("build/compile_commands.json", RelFilePath::as_str);
     let compile_commands_abs = repo_root.join(rel);
     if !compile_commands_abs.is_file() {
         return ClangTidyOutcome::DegradedMissingCompileCommands {
@@ -441,9 +451,7 @@ pub fn run_clang_tidy_if_available(
         };
     }
 
-    let build_dir = compile_commands_abs
-        .parent()
-        .unwrap_or(repo_root);
+    let build_dir = compile_commands_abs.parent().unwrap_or(repo_root);
 
     let mut cmd = Command::new("clang-tidy");
     cmd.arg("-p").arg(build_dir);

@@ -380,8 +380,9 @@ impl Orchestrator {
                 .and_then(|n| n.to_str())
                 .unwrap_or("Workspace");
             let agent = default_agent.unwrap_or(AgentKind::Agy);
-            initialize_minimal_workspace(&repo_root, name, &agent)
-                .map_err(|err| ApiError::internal(format!("failed initializing workspace: {err}")))?;
+            initialize_minimal_workspace(&repo_root, name, &agent).map_err(|err| {
+                ApiError::internal(format!("failed initializing workspace: {err}"))
+            })?;
             initialized = true;
         }
 
@@ -397,22 +398,19 @@ impl Orchestrator {
         let branch = detect_current_branch(&repo_root);
         let now = now_timestamp_ms();
 
-        let (persisted_ws, persisted_sessions) =
-            self.upsert_and_hydrate_workspace_record(&workspace_id, &repo_root, &branch, &loaded, now)?;
-
-        let mut nodes_runtime = build_hydrated_node_states(
+        let (persisted_ws, persisted_sessions) = self.upsert_and_hydrate_workspace_record(
+            &workspace_id,
+            &repo_root,
+            &branch,
             &loaded,
-            &persisted_sessions,
             now,
-        );
+        )?;
+
+        let mut nodes_runtime = build_hydrated_node_states(&loaded, &persisted_sessions, now);
 
         let voice_profile = prepare_voice_profile_with_fallback(&loaded.project.voice);
-        let watcher = spawn_workspace_watcher(
-            workspace_id.clone(),
-            &repo_root,
-            self.watch_tx.clone(),
-        )
-        .ok();
+        let watcher =
+            spawn_workspace_watcher(workspace_id.clone(), &repo_root, self.watch_tx.clone()).ok();
 
         let summary = {
             let mut guard = self
@@ -556,8 +554,13 @@ impl Orchestrator {
         let evt = self.with_workspace_mut(workspace_id, |ws| {
             let pending = match &on_disk {
                 Ok(cfg) if cfg.governance_digest == ws.config.governance_digest => None,
-                Ok(_) => Some("Governance files changed on disk; they apply only when the BOSS reloads them.".to_owned()),
-                Err(err) => Some(format!("Governance files on disk are invalid and were not applied: {err}")),
+                Ok(_) => Some(
+                    "Governance files changed on disk; they apply only when the BOSS reloads them."
+                        .to_owned(),
+                ),
+                Err(err) => Some(format!(
+                    "Governance files on disk are invalid and were not applied: {err}"
+                )),
             };
             if pending == ws.disk_config_pending {
                 return Ok(None);
@@ -630,11 +633,7 @@ impl Orchestrator {
                     .unwrap_or_default()
             };
 
-            ws.nodes_runtime = build_hydrated_node_states(
-                &ws.config,
-                &persisted_sessions,
-                now,
-            );
+            ws.nodes_runtime = build_hydrated_node_states(&ws.config, &persisted_sessions, now);
 
             let tree_evt = self
                 .build_tree_snapshot_locked(ws)
@@ -643,7 +642,9 @@ impl Orchestrator {
             (suspended, ptys, tree_evt)
         };
 
-        self.auth.agent_tokens().revoke_branch(workspace_id, &prev_branch);
+        self.auth
+            .agent_tokens()
+            .revoke_branch(workspace_id, &prev_branch);
         for pty_id in ptys_to_close {
             let _ = self.pty_registry.shutdown_session(&pty_id);
         }
@@ -677,9 +678,12 @@ impl Orchestrator {
         event: &VoiceEvent,
         now: TimestampMs,
     ) -> bool {
-        let outcome =
-            ws.announce_queue
-                .enqueue_event(&ws.config.project.voice, ws.participation_mode, event, now);
+        let outcome = ws.announce_queue.enqueue_event(
+            &ws.config.project.voice,
+            ws.participation_mode,
+            event,
+            now,
+        );
         let utterance = match outcome {
             EnqueueOutcome::Queued { utterance } | EnqueueOutcome::Coalesced { utterance } => {
                 utterance
@@ -776,11 +780,12 @@ impl Orchestrator {
         let Some(live) = ws.nodes_runtime.get(node_id) else {
             return Ok(());
         };
-        let Some(agent) = live
-            .active_agent
-            .clone()
-            .or_else(|| ws.config.topology.get(node_id).and_then(|n| n.agent().cloned()))
-        else {
+        let Some(agent) = live.active_agent.clone().or_else(|| {
+            ws.config
+                .topology
+                .get(node_id)
+                .and_then(|n| n.agent().cloned())
+        }) else {
             return Ok(());
         };
         let rec = SessionRecord {
@@ -871,8 +876,8 @@ impl Orchestrator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let thoughts = ThoughtRepository::new(conn.conn())
                 .list_active_for_pulse_recovery(&ws.id, &ws.branch)?;
-            let orders = WorkOrderRepository::new(conn.conn())
-                .list_for_branch(&ws.id, &ws.branch)?;
+            let orders =
+                WorkOrderRepository::new(conn.conn()).list_for_branch(&ws.id, &ws.branch)?;
             (thoughts, orders)
         };
 
@@ -949,7 +954,8 @@ impl Orchestrator {
             ),
             pulse,
             unread_thoughts: unread_counts.get(node.id()).copied().unwrap_or(0),
-            active_pty_id: live.and_then(|l| l.active_pty_id.as_ref().map(|p| p.as_str().to_owned())),
+            active_pty_id: live
+                .and_then(|l| l.active_pty_id.as_ref().map(|p| p.as_str().to_owned())),
             awaiting_boss_key: delivery.awaiting_boss_key,
             queued_terminal_messages: delivery.queued_messages,
             session_id: live.and_then(|l| l.session_id.as_ref().map(|s| s.as_str().to_owned())),
@@ -964,7 +970,8 @@ impl Orchestrator {
         if let Some(live) = ws.nodes_runtime.get(node_id)
             && let Some(pty_id) = &live.active_pty_id
         {
-            let paused = ws.emergency_brake_active || !matches!(live.gate_state, NodeGateState::Open);
+            let paused =
+                ws.emergency_brake_active || !matches!(live.gate_state, NodeGateState::Open);
             self.terminal_mailboxes.pause_non_boss(pty_id, paused);
         }
     }
@@ -1005,7 +1012,9 @@ impl Orchestrator {
         f(ws)
     }
 
-    pub(crate) fn current_head_commit(repo_root: &RepoRoot) -> Option<mellos_core::data::text::NonEmptyText> {
+    pub(crate) fn current_head_commit(
+        repo_root: &RepoRoot,
+    ) -> Option<mellos_core::data::text::NonEmptyText> {
         head_commit_short(repo_root)
     }
 }

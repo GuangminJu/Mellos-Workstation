@@ -195,7 +195,10 @@ fn write_sample_source_files(repo_dir: &Path) {
             "int compile_shader() { return 0; }\n",
         ),
         ("Prototypes/Test.cpp", "int proto() { return 1; }\n"),
-        ("Source/LegacyScratch/old.cpp", "int legacy() { return 0; }\n"),
+        (
+            "Source/LegacyScratch/old.cpp",
+            "int legacy() { return 0; }\n",
+        ),
     ];
     for (rel, content) in files {
         fs::write(repo_dir.join(rel), content).expect("write fixture file");
@@ -402,7 +405,10 @@ async fn auth_fail_closed_origin_ws_tickets_and_channel_isolation() {
 
     let boss_on_agent = fx
         .client
-        .post(format!("{}/api/v1/agent/tool/get_tree_topology", fx.base_url()))
+        .post(format!(
+            "{}/api/v1/agent/tool/get_tree_topology",
+            fx.base_url()
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .json(&json!({ "scope": "self" }))
         .send()
@@ -412,7 +418,10 @@ async fn auth_fail_closed_origin_ws_tickets_and_channel_isolation() {
 
     let spoofed_agent = fx
         .client
-        .post(format!("{}/api/v1/agent/tool/get_tree_topology", fx.base_url()))
+        .post(format!(
+            "{}/api/v1/agent/tool/get_tree_topology",
+            fx.base_url()
+        ))
         .header("Authorization", "Bearer spoofed_invalid_token_123456")
         .json(&json!({ "scope": "self" }))
         .send()
@@ -432,13 +441,17 @@ async fn auth_fail_closed_origin_ws_tickets_and_channel_isolation() {
         .expect("pong timeout")
         .expect("pong frame")
         .expect("pong ok");
-    let pong_json: Value = serde_json::from_str(&pong_msg.into_text().expect("text")).expect("json");
+    let pong_json: Value =
+        serde_json::from_str(&pong_msg.into_text().expect("text")).expect("json");
     assert_eq!(pong_json["type"], "Pong");
     assert_eq!(pong_json["ts"], 12345);
     let _ = ws.close(None).await;
 
     let reuse = connect_async(&ws_url).await;
-    assert!(reuse.is_err(), "reused single-use ws-ticket must be rejected");
+    assert!(
+        reuse.is_err(),
+        "reused single-use ws-ticket must be rejected"
+    );
 
     fx.shutdown_daemon().await;
 }
@@ -518,12 +531,16 @@ async fn open_path_walkup_live_pty_reuse_and_direct_ws_pty_streaming() {
     let end_ctrl = wait_for_pty_text_type(&mut ws1, "ReplayEnd").await;
     assert_eq!(end_ctrl["live"], true);
 
-    ws1.send(WsMessage::Text(r#"{"type":"Resize","cols":120,"rows":36}"#.into()))
-        .await
-        .expect("resize");
-    ws1.send(WsMessage::Binary(b"echo MELLOS_LIVE_STREAM_OK\r\n".to_vec().into()))
-        .await
-        .expect("stdin");
+    ws1.send(WsMessage::Text(
+        r#"{"type":"Resize","cols":120,"rows":36}"#.into(),
+    ))
+    .await
+    .expect("resize");
+    ws1.send(WsMessage::Binary(
+        b"echo MELLOS_LIVE_STREAM_OK\r\n".to_vec().into(),
+    ))
+    .await
+    .expect("stdin");
 
     let output = collect_binary_until(&mut ws1, "MELLOS_LIVE_STREAM_OK").await;
     assert!(output.contains("MELLOS_LIVE_STREAM_OK"));
@@ -582,8 +599,11 @@ async fn cross_boundary_write_fails_the_scope_gate_and_non_empty_dir_delete_need
     let mut fx = boot_fixture().await;
     let source_mgr_tok = fx.issue_agent_token("source");
 
-    fs::write(fx.repo_dir.join("Source/Rendering/Shader.cpp"), "// written from GameCore\n")
-        .expect("cross-boundary write");
+    fs::write(
+        fx.repo_dir.join("Source/Rendering/Shader.cpp"),
+        "// written from GameCore\n",
+    )
+    .expect("cross-boundary write");
     let gate: Value = fx
         .client
         .get(format!(
@@ -604,7 +624,9 @@ async fn cross_boundary_write_fails_the_scope_gate_and_non_empty_dir_delete_need
             .as_array()
             .expect("violations")
             .iter()
-            .any(|v| v.as_str().is_some_and(|v| v.contains("Source/Rendering/Shader.cpp")))
+            .any(|v| v
+                .as_str()
+                .is_some_and(|v| v.contains("Source/Rendering/Shader.cpp")))
     );
 
     verify_non_empty_dir_delete_gate(&fx, &source_mgr_tok).await;
@@ -756,8 +778,16 @@ async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
     let ancestors = pulse_evt["event"]["affected_ancestors"]
         .as_array()
         .expect("ancestors array");
-    assert!(ancestors.iter().any(|a| a["node_id"] == "source" && a["effective_pulse"] == "red"));
-    assert!(ancestors.iter().any(|a| a["node_id"] == "root" && a["effective_pulse"] == "red"));
+    assert!(
+        ancestors
+            .iter()
+            .any(|a| a["node_id"] == "source" && a["effective_pulse"] == "red")
+    );
+    assert!(
+        ancestors
+            .iter()
+            .any(|a| a["node_id"] == "root" && a["effective_pulse"] == "red")
+    );
 
     let tree: Value = fx
         .client
@@ -783,8 +813,7 @@ async fn upward_pulse_bubbling_conflict_ruling_auto_cc_and_causal_timeline() {
     assert_eq!(source_node["effective_pulse"], "red");
     assert_eq!(source_node["bubbled_red_count"], 1);
 
-    verify_conflict_ruling_and_causal_timeline(&fx, &source_tok, &order_id, &thought_id)
-        .await;
+    verify_conflict_ruling_and_causal_timeline(&fx, &source_tok, &order_id, &thought_id).await;
     let _ = ev_ws.close(None).await;
     fx.shutdown_daemon().await;
 }
@@ -840,8 +869,14 @@ async fn verify_build_attribution(fx: &TestFixture) {
     }
     assert_eq!(final_build["status"], "failed");
     assert_eq!(final_build["cross_node_error_count"], 1);
-    assert_eq!(final_build["diagnostics"][0]["owner_node_id"], "source/rendering");
-    assert_eq!(final_build["diagnostics"][0]["attribution"], "cross_node_breakage");
+    assert_eq!(
+        final_build["diagnostics"][0]["owner_node_id"],
+        "source/rendering"
+    );
+    assert_eq!(
+        final_build["diagnostics"][0]["attribution"],
+        "cross_node_breakage"
+    );
 }
 
 async fn verify_waiver_and_screenshot(fx: &TestFixture, game_tok: &str) {
@@ -858,7 +893,10 @@ async fn verify_waiver_and_screenshot(fx: &TestFixture, game_tok: &str) {
     )
     .await;
     assert_eq!(wvr_req["result"]["status"], "pending_boss");
-    let wid = wvr_req["result"]["waiver_id"].as_str().expect("wid").to_owned();
+    let wid = wvr_req["result"]["waiver_id"]
+        .as_str()
+        .expect("wid")
+        .to_owned();
 
     let approve_wvr = fx
         .client
@@ -967,7 +1005,10 @@ async fn verify_sqlite_wal_reboot_recovery(fx: &mut TestFixture, game_tok: &str)
 
     let tree_after: Value = fx
         .client
-        .get(format!("{}/api/v1/workspaces/{ws_id}/tree", rebooted.base_url()))
+        .get(format!(
+            "{}/api/v1/workspaces/{ws_id}/tree",
+            rebooted.base_url()
+        ))
         .header(HEADER_MELLOS_KEY, &key)
         .send()
         .await
@@ -986,9 +1027,16 @@ async fn verify_sqlite_wal_reboot_recovery(fx: &mut TestFixture, game_tok: &str)
     assert_eq!(gc_after["runtime_state"], "Dormant");
     assert_eq!(gc_after["gate_state"]["kind"], "emergency_brake");
     // The last launch survives the reboot, so the next wake continues the node's conversation.
-    assert!(gc_after["session_id"].as_str().is_some_and(|id| id.starts_with("launch")));
+    assert!(
+        gc_after["session_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("launch"))
+    );
 
-    let root_after = nodes_after.iter().find(|n| n["id"] == "root").expect("root");
+    let root_after = nodes_after
+        .iter()
+        .find(|n| n["id"] == "root")
+        .expect("root");
     assert_eq!(root_after["effective_pulse"], "red");
     assert_eq!(root_after["bubbled_red_count"], 1);
     rebooted.shutdown().await;
@@ -1023,14 +1071,19 @@ async fn open_second_workspace_in_daemon(fx: &TestFixture) -> String {
         .client
         .post(format!("{}/api/v1/workspaces/open", fx.base_url()))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
-        .json(&json!({ "repo_root": second_repo.to_string_lossy(), "initialize_if_missing": false }))
+        .json(
+            &json!({ "repo_root": second_repo.to_string_lossy(), "initialize_if_missing": false }),
+        )
         .send()
         .await
         .expect("open ws b")
         .json()
         .await
         .expect("ws b json");
-    resp["workspace"]["id"].as_str().expect("ws b id").to_owned()
+    resp["workspace"]["id"]
+        .as_str()
+        .expect("ws b id")
+        .to_owned()
 }
 
 #[tokio::test]
@@ -1042,17 +1095,28 @@ async fn audit_build_wait_workspace_isolation_and_switch_agent_tree_refresh() {
     // 1. run_build_test(wait=true) completes deterministically without lost-wakeup hangs.
     let build_res = timeout(
         Duration::from_secs(10),
-        call_agent_tool(&fx, &game_tok, "run_build_test", json!({ "kind": "build", "wait": true })),
+        call_agent_tool(
+            &fx,
+            &game_tok,
+            "run_build_test",
+            json!({ "kind": "build", "wait": true }),
+        ),
     )
     .await
     .expect("wait_for_run must not hang");
     assert_eq!(build_res["result"]["status"], "passed");
-    let run_id = build_res["result"]["run_id"].as_str().expect("run_id").to_owned();
+    let run_id = build_res["result"]["run_id"]
+        .as_str()
+        .expect("run_id")
+        .to_owned();
 
     // 2. Cross-workspace GET /build-test/{run_id} must return 404.
     let cross_build = fx
         .client
-        .get(format!("{}/api/v1/workspaces/{ws_b}/build-test/{run_id}", fx.base_url()))
+        .get(format!(
+            "{}/api/v1/workspaces/{ws_b}/build-test/{run_id}",
+            fx.base_url()
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .send()
         .await
@@ -1076,7 +1140,11 @@ async fn audit_build_wait_workspace_isolation_and_switch_agent_tree_refresh() {
 
     let tree_transient: Value = fx
         .client
-        .get(format!("{}/api/v1/workspaces/{}/tree", fx.base_url(), fx.workspace_id))
+        .get(format!(
+            "{}/api/v1/workspaces/{}/tree",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .send()
         .await
@@ -1123,19 +1191,31 @@ async fn verify_cross_workspace_governance_isolation(
 ) {
     let probes = [
         (
-            format!("{}/api/v1/workspaces/{ws_b}/approvals/directory-deletes/{approval_id}/approve", fx.base_url()),
+            format!(
+                "{}/api/v1/workspaces/{ws_b}/approvals/directory-deletes/{approval_id}/approve",
+                fx.base_url()
+            ),
             json!({ "note": "cross-ws" }),
         ),
         (
-            format!("{}/api/v1/workspaces/{ws_b}/waivers/{waiver_id}/approve", fx.base_url()),
+            format!(
+                "{}/api/v1/workspaces/{ws_b}/waivers/{waiver_id}/approve",
+                fx.base_url()
+            ),
             json!({ "note": "cross-ws" }),
         ),
         (
-            format!("{}/api/v1/workspaces/{ws_b}/thoughts/{thought_id}/reply", fx.base_url()),
+            format!(
+                "{}/api/v1/workspaces/{ws_b}/thoughts/{thought_id}/reply",
+                fx.base_url()
+            ),
             json!({ "message": "cross-ws" }),
         ),
         (
-            format!("{}/api/v1/workspaces/{ws_b}/orders/{order_id}/respond", fx.base_url()),
+            format!(
+                "{}/api/v1/workspaces/{ws_b}/orders/{order_id}/respond",
+                fx.base_url()
+            ),
             json!({ "action": "accept" }),
         ),
     ];
@@ -1148,11 +1228,19 @@ async fn verify_cross_workspace_governance_isolation(
             .send()
             .await
             .expect("cross-ws probe");
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "cross-ws mutation must 404 for {url}");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "cross-ws mutation must 404 for {url}"
+        );
     }
 }
 
-async fn verify_sandbox_gate_separation_and_metrics_ownership(fx: &TestFixture, game_tok: &str, order_id: &str) {
+async fn verify_sandbox_gate_separation_and_metrics_ownership(
+    fx: &TestFixture,
+    game_tok: &str,
+    order_id: &str,
+) {
     // Write a Sandbox include into GameCore's own file (allowed write path, forbidden Sandbox reference).
     fs::write(
         fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"),
@@ -1168,13 +1256,29 @@ async fn verify_sandbox_gate_separation_and_metrics_ownership(fx: &TestFixture, 
     )
     .await;
     assert_eq!(comp["result"]["scope_gate_passed"], false);
-    assert_eq!(comp["result"]["violations"].as_array().expect("viols").len(), 0);
-    assert_eq!(comp["result"]["sandbox_violations"].as_array().expect("sb viols").len(), 1);
+    assert_eq!(
+        comp["result"]["violations"]
+            .as_array()
+            .expect("viols")
+            .len(),
+        0
+    );
+    assert_eq!(
+        comp["result"]["sandbox_violations"]
+            .as_array()
+            .expect("sb viols")
+            .len(),
+        1
+    );
 
     // Metrics must attribute the sandbox violation strictly to source/game-core (NOT source or root).
     let metrics: Value = fx
         .client
-        .get(format!("{}/api/v1/workspaces/{}/metrics", fx.base_url(), fx.workspace_id))
+        .get(format!(
+            "{}/api/v1/workspaces/{}/metrics",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .send()
         .await
@@ -1183,10 +1287,28 @@ async fn verify_sandbox_gate_separation_and_metrics_ownership(fx: &TestFixture, 
         .await
         .expect("metrics json");
     let nodes = metrics["nodes"].as_array().expect("metrics nodes");
-    let gc = nodes.iter().find(|n| n["node_id"] == "source/game-core").expect("gc metrics");
-    let src = nodes.iter().find(|n| n["node_id"] == "source").expect("source metrics");
-    assert_eq!(gc["sandbox_reference_violations"].as_array().expect("gc sb").len(), 1);
-    assert_eq!(src["sandbox_reference_violations"].as_array().expect("src sb").len(), 0);
+    let gc = nodes
+        .iter()
+        .find(|n| n["node_id"] == "source/game-core")
+        .expect("gc metrics");
+    let src = nodes
+        .iter()
+        .find(|n| n["node_id"] == "source")
+        .expect("source metrics");
+    assert_eq!(
+        gc["sandbox_reference_violations"]
+            .as_array()
+            .expect("gc sb")
+            .len(),
+        1
+    );
+    assert_eq!(
+        src["sandbox_reference_violations"]
+            .as_array()
+            .expect("src sb")
+            .len(),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1198,26 +1320,41 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
 
     // Create delete approval, waiver, order, and red conflict thought in ws_a.
     let del_req = call_agent_tool(
-        &fx, &source_tok, "request_delete_directory",
+        &fx,
+        &source_tok,
+        "request_delete_directory",
         json!({ "target_rel_path": "Source/LegacyScratch", "reason": "Legacy" }),
-    ).await;
-    let approval_id = del_req["result"]["approval_id"].as_str().expect("aid").to_owned();
+    )
+    .await;
+    let approval_id = del_req["result"]["approval_id"]
+        .as_str()
+        .expect("aid")
+        .to_owned();
 
     let wvr_req = call_agent_tool(
         &fx, &game_tok, "request_waiver",
         json!({ "rule": "Bridge", "reason": "Temp", "expires_at": "2030-01-01T00:00:00Z", "scope_files": ["Source/Rendering/Shader.cpp"] }),
     ).await;
-    let waiver_id = wvr_req["result"]["waiver_id"].as_str().expect("wid").to_owned();
+    let waiver_id = wvr_req["result"]["waiver_id"]
+        .as_str()
+        .expect("wid")
+        .to_owned();
 
     let ord_req = call_agent_tool(
         &fx, &source_tok, "open_work_order",
         json!({ "to_node": "source/game-core", "title": "Combat update", "intent": "Update hit", "acceptance_criteria": ["Compiles"] }),
     ).await;
-    let order_id = ord_req["result"]["order_id"].as_str().expect("oid").to_owned();
+    let order_id = ord_req["result"]["order_id"]
+        .as_str()
+        .expect("oid")
+        .to_owned();
     let _ = call_agent_tool(
-        &fx, &game_tok, "respond_work_order",
+        &fx,
+        &game_tok,
+        "respond_work_order",
         json!({ "order_id": order_id, "action": "accept", "reason": "Accepted" }),
-    ).await;
+    )
+    .await;
 
     // Verify sandbox violation separation & metrics strict ownership before Soft-Pause.
     verify_sandbox_gate_separation_and_metrics_ownership(&fx, &game_tok, &order_id).await;
@@ -1227,39 +1364,77 @@ async fn audit_governance_isolation_approvals_filter_sandbox_separation_and_ptt(
         &fx, &game_tok, "share_thought",
         json!({ "level": "red", "category": "design_tradeoff", "summary": "Order conflicts with module contract.", "evidence": ["Source/GameCore/Combat/Hit.cpp"], "related_order_id": order_id }),
     ).await;
-    let thought_id = tht_req["result"]["thought_id"].as_str().expect("tid").to_owned();
+    let thought_id = tht_req["result"]["thought_id"]
+        .as_str()
+        .expect("tid")
+        .to_owned();
 
     // Cross-workspace isolation checks must ALL 404.
-    verify_cross_workspace_governance_isolation(&fx, &ws_b, &approval_id, &waiver_id, &thought_id, &order_id).await;
+    verify_cross_workspace_governance_isolation(
+        &fx,
+        &ws_b,
+        &approval_id,
+        &waiver_id,
+        &thought_id,
+        &order_id,
+    )
+    .await;
 
     // PTT with no focused node routes to latest_red_node (`source/game-core`) and logs timeline.
     let ptt: Value = fx
         .client
-        .post(format!("{}/api/v1/workspaces/{}/voice/ptt-transcript", fx.base_url(), fx.workspace_id))
+        .post(format!(
+            "{}/api/v1/workspaces/{}/voice/ptt-transcript",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .json(&json!({ "transcript": "Hold off on that change", "confirm_immediately": true }))
-        .send().await.expect("ptt").json().await.expect("ptt json");
+        .send()
+        .await
+        .expect("ptt")
+        .json()
+        .await
+        .expect("ptt json");
     assert_eq!(ptt["routed_node_ids"][0], "source/game-core");
 
     // Agent self-resolving Red conflict thought cannot lift Soft-Pause.
     let self_res = call_agent_tool(
-        &fx, &game_tok, "resolve_thought",
+        &fx,
+        &game_tok,
+        "resolve_thought",
         json!({ "thought_id": thought_id, "resolution": "Trying to self-unpause" }),
-    ).await;
+    )
+    .await;
     assert_eq!(self_res["result"]["soft_pause_lifted"], false);
 
     // Approve delete in ws_a -> `?status=approved` lists it cleanly.
     let _ = fx
         .client
-        .post(format!("{}/api/v1/workspaces/{}/approvals/directory-deletes/{approval_id}/approve", fx.base_url(), fx.workspace_id))
+        .post(format!(
+            "{}/api/v1/workspaces/{}/approvals/directory-deletes/{approval_id}/approve",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .json(&json!({ "note": "Approved" }))
-        .send().await.expect("approve");
+        .send()
+        .await
+        .expect("approve");
     let approved_list: Value = fx
         .client
-        .get(format!("{}/api/v1/workspaces/{}/approvals/directory-deletes?status=approved", fx.base_url(), fx.workspace_id))
+        .get(format!(
+            "{}/api/v1/workspaces/{}/approvals/directory-deletes?status=approved",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
-        .send().await.expect("list approved").json().await.expect("approved json");
+        .send()
+        .await
+        .expect("list approved")
+        .json()
+        .await
+        .expect("approved json");
     assert_eq!(approved_list["approvals"].as_array().expect("arr").len(), 1);
     assert_eq!(approved_list["approvals"][0]["status"], "approved");
 
@@ -1479,11 +1654,22 @@ async fn setup_sparse_worktree_fixture() -> TestFixture {
     );
     fs::write(&proj_path, updated).expect("write project.toml");
     run_git(&fx.repo_dir, &["add", "--", "."]);
-    run_git(&fx.repo_dir, &["commit", "-m", "chore: enable sparse per_node_worktree and UE Content"]);
+    run_git(
+        &fx.repo_dir,
+        &[
+            "commit",
+            "-m",
+            "chore: enable sparse per_node_worktree and UE Content",
+        ],
+    );
 
     let reload = fx
         .client
-        .post(format!("{}/api/v1/workspaces/{}/reload", fx.base_url(), fx.workspace_id))
+        .post(format!(
+            "{}/api/v1/workspaces/{}/reload",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .json(&json!({}))
         .send()
@@ -1565,7 +1751,10 @@ async fn verify_conflict_abort_and_red_thought(fx: &TestFixture, gc_wt: &Path) {
         "int compute_hit(int base) { return base * 100; }\n",
     )
     .expect("main edit");
-    run_git(&fx.repo_dir, &["add", "--", "Source/GameCore/Combat/Hit.cpp"]);
+    run_git(
+        &fx.repo_dir,
+        &["add", "--", "Source/GameCore/Combat/Hit.cpp"],
+    );
     run_git(&fx.repo_dir, &["commit", "-m", "main: boss hit formula"]);
 
     fs::write(
@@ -1587,7 +1776,8 @@ async fn verify_conflict_abort_and_red_thought(fx: &TestFixture, gc_wt: &Path) {
             .any(|p| p == "Source/GameCore/Combat/Hit.cpp")
     );
     // Main repo must remain completely clean (cherry-pick cleanly aborted) with BOSS's version intact.
-    let main_hit = fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp")).expect("read");
+    let main_hit =
+        fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp")).expect("read");
     assert!(main_hit.contains("base * 100"));
     assert!(!fx.repo_dir.join(".git/CHERRY_PICK_HEAD").exists());
 }
@@ -1595,7 +1785,11 @@ async fn verify_conflict_abort_and_red_thought(fx: &TestFixture, gc_wt: &Path) {
 async fn verify_terminal_ready_handshake(fx: &TestFixture) {
     let tree: Value = fx
         .client
-        .get(format!("{}/api/v1/workspaces/{}/tree", fx.base_url(), fx.workspace_id))
+        .get(format!(
+            "{}/api/v1/workspaces/{}/tree",
+            fx.base_url(),
+            fx.workspace_id
+        ))
         .header(HEADER_MELLOS_KEY, &fx.daemon_key)
         .send()
         .await
@@ -1689,8 +1883,10 @@ async fn per_node_sparse_worktree_parallel_merge_back_dirty_block_and_conflict_a
     .expect("ren wt edit");
 
     let source_tok = fx.issue_agent_token("source");
-    let gc_comp = complete_order_with_commit(&fx, &source_tok, "source/game-core", "gc: 5x hit").await;
-    let ren_comp = complete_order_with_commit(&fx, &source_tok, "source/rendering", "ren: shader 99").await;
+    let gc_comp =
+        complete_order_with_commit(&fx, &source_tok, "source/game-core", "gc: 5x hit").await;
+    let ren_comp =
+        complete_order_with_commit(&fx, &source_tok, "source/rendering", "ren: shader 99").await;
     assert_eq!(gc_comp["scope_gate_passed"], true);
     assert_eq!(ren_comp["scope_gate_passed"], true);
 
@@ -1699,14 +1895,22 @@ async fn per_node_sparse_worktree_parallel_merge_back_dirty_block_and_conflict_a
     assert_eq!(gc_gate["worktree_branch"], "mellos/main/source__game-core");
 
     let boss_edit = "// BOSS unsaved edit in main\n";
-    fs::write(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"), boss_edit).expect("boss edit");
+    fs::write(
+        fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"),
+        boss_edit,
+    )
+    .expect("boss edit");
     let blocked = post_merge_worktree(&fx, "source%2Fgame-core").await;
     assert_eq!(blocked["status"], "main_dirty_blocked");
     assert_eq!(
-        fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp")).expect("still intact"),
+        fs::read_to_string(fx.repo_dir.join("Source/GameCore/Combat/Hit.cpp"))
+            .expect("still intact"),
         boss_edit
     );
-    run_git(&fx.repo_dir, &["checkout", "--", "Source/GameCore/Combat/Hit.cpp"]);
+    run_git(
+        &fx.repo_dir,
+        &["checkout", "--", "Source/GameCore/Combat/Hit.cpp"],
+    );
 
     let gc_merged = post_merge_worktree(&fx, "source%2Fgame-core").await;
     assert_eq!(gc_merged["status"], "merged");
@@ -1742,9 +1946,8 @@ async fn call_agent_tool(fx: &TestFixture, agent_token: &str, tool: &str, payloa
     resp.json().await.expect("tool json")
 }
 
-type WsStream = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn read_next_text_json(ws: &mut WsStream) -> Value {
     loop {

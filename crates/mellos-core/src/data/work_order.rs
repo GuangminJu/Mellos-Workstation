@@ -111,10 +111,10 @@ impl RejectionPayload {
         alternative: &str,
         tradeoff: &str,
     ) -> Result<Self, RejectionPayloadError> {
-        let violated_rule =
-            NonEmptyText::parse(violated_rule).map_err(|_| RejectionPayloadError::EmptyViolatedRule)?;
-        let alternative =
-            NonEmptyText::parse(alternative).map_err(|_| RejectionPayloadError::EmptyAlternative)?;
+        let violated_rule = NonEmptyText::parse(violated_rule)
+            .map_err(|_| RejectionPayloadError::EmptyViolatedRule)?;
+        let alternative = NonEmptyText::parse(alternative)
+            .map_err(|_| RejectionPayloadError::EmptyAlternative)?;
         let tradeoff =
             NonEmptyText::parse(tradeoff).map_err(|_| RejectionPayloadError::EmptyTradeoff)?;
         Ok(Self::new(violated_rule, alternative, tradeoff))

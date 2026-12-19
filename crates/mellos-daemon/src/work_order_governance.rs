@@ -21,13 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api_error::{ApiError, ApiErrorCode};
-use crate::dto::{
-    RejectionPayloadDto, ThoughtDto, TimelineEntryDto, WorkOrderDto,
-};
+use crate::dto::{RejectionPayloadDto, ThoughtDto, TimelineEntryDto, WorkOrderDto};
 use crate::events::ServerEvent;
-use crate::git_ops::{
-    commit_verified_files,
-};
+use crate::git_ops::commit_verified_files;
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::Orchestrator;
 use crate::worktree_merge::WorktreeMergeResponse;
@@ -112,7 +108,6 @@ struct ParsedOrderInput {
     criteria: Vec<NonEmptyText>,
 }
 
-
 impl Orchestrator {
     /// Lists work orders and linked group progress summaries (`GET /orders`).
     pub fn list_orders(
@@ -121,7 +116,10 @@ impl Orchestrator {
         query: &OrdersQuery,
     ) -> Result<OrdersListResponse, ApiError> {
         let (branch, max_rounds) = self.with_workspace(workspace_id, |ws| {
-            Ok((ws.branch.clone(), ws.config.project.governance.max_order_rounds.get()))
+            Ok((
+                ws.branch.clone(),
+                ws.config.project.governance.max_order_rounds.get(),
+            ))
         })?;
         let orders = {
             let conn = self
@@ -135,13 +133,15 @@ impl Orchestrator {
         let mut dtos = Vec::new();
         for o in &orders {
             if let Some(gid) = o.group_id() {
-                let entry = group_map.entry(gid.clone()).or_insert_with(|| OrderGroupSummaryDto {
-                    group_id: gid.clone(),
-                    total: 0,
-                    completed: 0,
-                    blocked: 0,
-                    order_ids: Vec::new(),
-                });
+                let entry = group_map
+                    .entry(gid.clone())
+                    .or_insert_with(|| OrderGroupSummaryDto {
+                        group_id: gid.clone(),
+                        total: 0,
+                        completed: 0,
+                        blocked: 0,
+                        order_ids: Vec::new(),
+                    });
                 entry.total += 1;
                 if o.state().kind_name() == "completed" {
                     entry.completed += 1;
@@ -167,7 +167,12 @@ impl Orchestrator {
             {
                 continue;
             }
-            dtos.push(WorkOrderDto::from_domain(o, workspace_id, branch.as_str(), max_rounds));
+            dtos.push(WorkOrderDto::from_domain(
+                o,
+                workspace_id,
+                branch.as_str(),
+                max_rounds,
+            ));
         }
 
         Ok(OrdersListResponse {
@@ -184,42 +189,47 @@ impl Orchestrator {
     ) -> Result<(CreateOrderResponse, Vec<NodeId>), ApiError> {
         let parsed = parse_create_order_input(req)?;
         let now = now_timestamp_ms();
-        let (branch, max_rounds, order_kind, cc_nodes) = self.with_workspace(workspace_id, |ws| {
-            if ws.config.topology.get(&parsed.from_node).is_none() {
-                return Err(ApiError::not_found(
-                    ApiErrorCode::NodeNotFound,
-                    format!("from_node '{}' not found", parsed.from_node),
-                ));
-            }
-            if ws.config.topology.get(&parsed.to_node).is_none() {
-                return Err(ApiError::not_found(
-                    ApiErrorCode::NodeNotFound,
-                    format!("to_node '{}' not found", parsed.to_node),
-                ));
-            }
-            let kind = if ws.config.topology.is_ancestor_of(&parsed.from_node, &parsed.to_node) {
-                OrderKind::Delegation
-            } else {
-                OrderKind::PeerRequest
-            };
-            let mut cc = Vec::new();
-            if kind == OrderKind::PeerRequest
-                && let Some(anc) = ws
+        let (branch, max_rounds, order_kind, cc_nodes) =
+            self.with_workspace(workspace_id, |ws| {
+                if ws.config.topology.get(&parsed.from_node).is_none() {
+                    return Err(ApiError::not_found(
+                        ApiErrorCode::NodeNotFound,
+                        format!("from_node '{}' not found", parsed.from_node),
+                    ));
+                }
+                if ws.config.topology.get(&parsed.to_node).is_none() {
+                    return Err(ApiError::not_found(
+                        ApiErrorCode::NodeNotFound,
+                        format!("to_node '{}' not found", parsed.to_node),
+                    ));
+                }
+                let kind = if ws
                     .config
                     .topology
-                    .common_ancestor(&parsed.from_node, &parsed.to_node)
-                && anc != parsed.from_node
-                && anc != parsed.to_node
-            {
-                cc.push(anc);
-            }
-            Ok((
-                ws.branch.clone(),
-                ws.config.project.governance.max_order_rounds.get(),
-                kind,
-                cc,
-            ))
-        })?;
+                    .is_ancestor_of(&parsed.from_node, &parsed.to_node)
+                {
+                    OrderKind::Delegation
+                } else {
+                    OrderKind::PeerRequest
+                };
+                let mut cc = Vec::new();
+                if kind == OrderKind::PeerRequest
+                    && let Some(anc) = ws
+                        .config
+                        .topology
+                        .common_ancestor(&parsed.from_node, &parsed.to_node)
+                    && anc != parsed.from_node
+                    && anc != parsed.to_node
+                {
+                    cc.push(anc);
+                }
+                Ok((
+                    ws.branch.clone(),
+                    ws.config.project.governance.max_order_rounds.get(),
+                    kind,
+                    cc,
+                ))
+            })?;
 
         let order = WorkOrder::open(NewWorkOrderParams {
             id: WorkOrderId::parse(&generate_prefixed_id("ord")).expect("valid ord id"),
@@ -338,7 +348,8 @@ impl Orchestrator {
         }
 
         let escalated_thought = if outcome.auto_escalated {
-            let thought = build_auto_escalation_thought(&tree, &outcome.updated, max_rounds.get(), now)?;
+            let thought =
+                build_auto_escalation_thought(&tree, &outcome.updated, max_rounds.get(), now)?;
             let (dto, _, _) =
                 self.persist_and_broadcast_thought(workspace_id, &thought, Some(&outcome.updated))?;
             Some(dto)
@@ -346,8 +357,12 @@ impl Orchestrator {
             None
         };
 
-        let order_dto =
-            WorkOrderDto::from_domain(&outcome.updated, workspace_id, branch.as_str(), max_rounds.get());
+        let order_dto = WorkOrderDto::from_domain(
+            &outcome.updated,
+            workspace_id,
+            branch.as_str(),
+            max_rounds.get(),
+        );
         let _ = self.events.publish(
             workspace_id.clone(),
             ServerEvent::WorkOrderChanged {
@@ -395,7 +410,9 @@ impl Orchestrator {
             .cloned()
             .unwrap_or_else(|| existing.to_node().clone());
         let inputs = self.snapshot_scope_gate_inputs(workspace_id, &executor, now)?;
-        let max_rounds = self.with_workspace(workspace_id, |ws| Ok(ws.config.project.governance.max_order_rounds))?;
+        let max_rounds = self.with_workspace(workspace_id, |ws| {
+            Ok(ws.config.project.governance.max_order_rounds)
+        })?;
 
         let lock = self.subtree_lock_for(workspace_id);
         let _guard = lock.acquire(inputs.node_dir.clone()).await;
@@ -563,8 +580,9 @@ fn parse_create_order_input(req: CreateOrderRequest) -> Result<ParsedOrderInput,
         .acceptance_criteria
         .iter()
         .map(|c| {
-            NonEmptyText::parse(c)
-                .map_err(|_| ApiError::invalid_request("acceptance_criteria cannot contain blank items"))
+            NonEmptyText::parse(c).map_err(|_| {
+                ApiError::invalid_request("acceptance_criteria cannot contain blank items")
+            })
         })
         .collect::<Result<_, _>>()?;
     if criteria.is_empty() {
@@ -678,4 +696,3 @@ fn build_auto_escalation_thought(
     })
     .map_err(|err| ApiError::internal(err.to_string()))
 }
-

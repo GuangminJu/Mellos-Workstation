@@ -286,14 +286,14 @@ impl BossDaemonClient {
 
     pub async fn health(&self) -> Result<HealthResponse, DaemonClientError> {
         let url = format!("{}/api/v1/health", self.base_url.as_str());
-        let resp = self
-            .http
-            .get(&url)
-            .send()
-            .await
-            .map_err(|err| DaemonClientError::Transport {
-                detail: err.to_string(),
-            })?;
+        let resp =
+            self.http
+                .get(&url)
+                .send()
+                .await
+                .map_err(|err| DaemonClientError::Transport {
+                    detail: err.to_string(),
+                })?;
         decode_json_or_api_error(resp).await
     }
 
@@ -365,11 +365,11 @@ impl AgentDaemonClient {
         paths: &DaemonRuntimePaths,
     ) -> Result<Self, DaemonClientError> {
         let base_url = match daemon_url_env.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(url_str) => {
-                LoopbackDaemonUrl::parse(url_str).map_err(|_| DaemonClientError::InvalidDaemonUrl {
+            Some(url_str) => LoopbackDaemonUrl::parse(url_str).map_err(|_| {
+                DaemonClientError::InvalidDaemonUrl {
                     url: url_str.to_owned(),
-                })?
-            }
+                }
+            })?,
             None => DaemonDiscovery::load_from_file(&paths.daemon_json_path())?.base_url,
         };
         let token = RedactedSessionToken::parse(token_raw)?;

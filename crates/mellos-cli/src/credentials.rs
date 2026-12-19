@@ -68,8 +68,8 @@ impl RedactedDaemonKey {
     }
 
     pub(crate) fn header_value(&self) -> Result<HeaderValue, CredentialError> {
-        let mut header =
-            HeaderValue::from_bytes(&self.bytes).map_err(|_| CredentialError::InvalidHeaderEncoding)?;
+        let mut header = HeaderValue::from_bytes(&self.bytes)
+            .map_err(|_| CredentialError::InvalidHeaderEncoding)?;
         header.set_sensitive(true);
         Ok(header)
     }
@@ -256,7 +256,10 @@ impl DaemonRuntimePaths {
             && !home.trim().is_empty()
         {
             return Ok(Self::from_dir(
-                PathBuf::from(home).join(".local").join("share").join("mellos"),
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("mellos"),
             ));
         }
         Err(CredentialError::RuntimeDirUnavailable)

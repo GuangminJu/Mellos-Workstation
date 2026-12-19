@@ -96,12 +96,11 @@ impl HotkeySpec {
                     });
                 }
             } else {
-                let normalized = normalize_primary_key(token).ok_or_else(|| {
-                    HotkeyError::InvalidKeyToken {
+                let normalized =
+                    normalize_primary_key(token).ok_or_else(|| HotkeyError::InvalidKeyToken {
                         raw: raw.to_owned(),
                         token: token.to_owned(),
-                    }
-                })?;
+                    })?;
                 if let Some(first) = primary_key {
                     return Err(HotkeyError::MultiplePrimaryKeys {
                         raw: raw.to_owned(),
@@ -134,11 +133,7 @@ impl HotkeySpec {
     }
 
     pub fn canonical_string(&self) -> String {
-        let mut parts: Vec<&str> = self
-            .modifiers
-            .iter()
-            .map(|m| m.canonical_name())
-            .collect();
+        let mut parts: Vec<&str> = self.modifiers.iter().map(|m| m.canonical_name()).collect();
         parts.push(&self.primary_key);
         parts.join("+")
     }
@@ -367,9 +362,7 @@ fn find_explicit_mentions(
             continue;
         }
         if let Some((start, end)) = find_bounded_match(lower_transcript, &cand.pattern) {
-            let overlaps = claimed_ranges
-                .iter()
-                .any(|&(s, e)| start < e && end > s);
+            let overlaps = claimed_ranges.iter().any(|&(s, e)| start < e && end > s);
             if !overlaps {
                 claimed_ranges.push((start, end));
                 seen_nodes.insert(cand.node_id.clone());
@@ -408,10 +401,7 @@ fn find_bounded_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
         }
 
         // Advance safely past the matched start character boundary.
-        let step = haystack[start..]
-            .chars()
-            .next()
-            .map_or(1, char::len_utf8);
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
         search_from = start + step;
     }
     None

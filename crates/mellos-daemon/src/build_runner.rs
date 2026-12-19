@@ -13,9 +13,7 @@ use mellos_core::rules::build_attribution::{
 };
 use mellos_metrics::lang_plugins::{parse_cargo_clippy_json, parse_ruff_json};
 use mellos_store::db::StoreConnection;
-use mellos_store::metrics_repo::{
-    BuildRunKind, BuildRunRecord, BuildRunStatus, MetricsRepository,
-};
+use mellos_store::metrics_repo::{BuildRunKind, BuildRunRecord, BuildRunStatus, MetricsRepository};
 use mellos_store::workspaces::WorkspaceId;
 use serde::Serialize;
 use tokio::process::Command;
@@ -318,7 +316,10 @@ impl BuildRunner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match guard.runs.get(run_id) {
                 Some(entry) if entry.workspace_id == *workspace_id => {
-                    if !matches!(entry.dto.status, BuildRunStatus::Queued | BuildRunStatus::Running) {
+                    if !matches!(
+                        entry.dto.status,
+                        BuildRunStatus::Queued | BuildRunStatus::Running
+                    ) {
                         return Ok(entry.dto.clone());
                     }
                     Some(entry.done_rx.clone())
@@ -376,7 +377,8 @@ impl BuildRunner {
         let finished_at = now_timestamp_ms();
 
         let raw_diags = parse_build_diagnostics(&combined_output, root_path);
-        let report = attribute_build_errors(&job.spec.tree, &job.spec.requested_by_node, &raw_diags);
+        let report =
+            attribute_build_errors(&job.spec.tree, &job.spec.requested_by_node, &raw_diags);
         let mut all_attributed: Vec<AttributedDiagnostic> = Vec::new();
         all_attributed.extend(report.self_errors.clone());
         all_attributed.extend(report.contract_breakages.clone());

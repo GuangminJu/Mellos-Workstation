@@ -45,7 +45,10 @@ impl AgentAdapter for AgyAdapter {
         request: &LaunchRequest,
         session_token: SecretEnvVar,
     ) -> Result<LaunchSpec, AdapterError> {
-        let mut args = vec!["--no-server".to_owned(), "--dangerously-skip-permissions".to_owned()];
+        let mut args = vec![
+            "--no-server".to_owned(),
+            "--dangerously-skip-permissions".to_owned(),
+        ];
         if request.sandbox {
             args.push("--sandbox".to_owned());
         }
@@ -70,7 +73,12 @@ impl AgentAdapter for AgyAdapter {
             secret_env: Vec::new(),
             ephemeral_files: Vec::new(),
         };
-        Ok(spec.with_mellos_env(&request.node_id, &request.launch_id, &request.daemon_url, session_token))
+        Ok(spec.with_mellos_env(
+            &request.node_id,
+            &request.launch_id,
+            &request.daemon_url,
+            session_token,
+        ))
     }
 
     fn build_headless_review(

@@ -18,10 +18,7 @@ pub fn runtime_dir_for_session(
             reason: format!("session_id '{raw}' contains path separators or traversal"),
         });
     }
-    Ok(local_app_data_root
-        .join("mellos")
-        .join("runtime")
-        .join(raw))
+    Ok(local_app_data_root.join("mellos").join("runtime").join(raw))
 }
 
 /// Materialized runtime directory handle pointing to all written ephemeral files.

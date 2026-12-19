@@ -93,12 +93,11 @@ impl<'conn> ThoughtRepository<'conn> {
         thought: &Thought,
     ) -> Result<(), StoreError> {
         let evidence_raw: Vec<&str> = thought.evidence().iter().map(RelFilePath::as_str).collect();
-        let evidence_json = serde_json::to_string(&evidence_raw).map_err(|source| {
-            StoreError::Json {
+        let evidence_json =
+            serde_json::to_string(&evidence_raw).map_err(|source| StoreError::Json {
                 context: "thoughts.evidence_json",
                 source,
-            }
-        })?;
+            })?;
 
         let options_raw: Vec<StoredOption> = thought
             .options()
@@ -152,7 +151,9 @@ impl<'conn> ThoughtRepository<'conn> {
                     related_order_id, status_kind, resolution, resolved_at_ms, created_at_ms
              FROM thoughts WHERE id = ?1",
         )?;
-        let raw = stmt.query_row([id.as_str()], parse_thought_row).optional()?;
+        let raw = stmt
+            .query_row([id.as_str()], parse_thought_row)
+            .optional()?;
         raw.transpose()
     }
 
@@ -167,7 +168,10 @@ impl<'conn> ThoughtRepository<'conn> {
              FROM thoughts WHERE workspace_id = ?1 AND id = ?2",
         )?;
         let raw = stmt
-            .query_row(params![workspace_id.as_str(), id.as_str()], parse_thought_row)
+            .query_row(
+                params![workspace_id.as_str(), id.as_str()],
+                parse_thought_row,
+            )
             .optional()?;
         raw.transpose()
     }
@@ -273,7 +277,10 @@ impl<'conn> ThoughtRepository<'conn> {
         Ok(())
     }
 
-    pub fn list_replies(&self, thought_id: &ThoughtId) -> Result<Vec<ThoughtReplyRecord>, StoreError> {
+    pub fn list_replies(
+        &self,
+        thought_id: &ThoughtId,
+    ) -> Result<Vec<ThoughtReplyRecord>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, workspace_id, thought_id, sender_role, message, attachment_ids_json, created_at_ms
              FROM thought_replies
@@ -375,11 +382,13 @@ fn parse_thought_evidence_and_options(
         })?;
     let mut evidence = Vec::with_capacity(raw_evidence.len());
     for path in raw_evidence {
-        evidence.push(RelFilePath::parse(&path).map_err(|e| StoreError::CorruptRecord {
-            table: "thoughts",
-            column: "evidence_json",
-            detail: e.to_string(),
-        })?);
+        evidence.push(
+            RelFilePath::parse(&path).map_err(|e| StoreError::CorruptRecord {
+                table: "thoughts",
+                column: "evidence_json",
+                detail: e.to_string(),
+            })?,
+        );
     }
 
     let raw_options: Vec<StoredOption> =
@@ -400,10 +409,12 @@ fn parse_thought_evidence_and_options(
                 column: "options_json",
                 detail: e.to_string(),
             })?,
-            tradeoff: NonEmptyText::parse(&opt.tradeoff).map_err(|e| StoreError::CorruptRecord {
-                table: "thoughts",
-                column: "options_json",
-                detail: e.to_string(),
+            tradeoff: NonEmptyText::parse(&opt.tradeoff).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: "thoughts",
+                    column: "options_json",
+                    detail: e.to_string(),
+                }
             })?,
         });
     }
@@ -430,16 +441,14 @@ fn parse_thought_status(
                 detail: "missing resolved_at_ms for resolved thought".to_owned(),
             })?;
             Ok(ThoughtStatus::Resolved {
-                resolution: NonEmptyText::parse(&res_raw).map_err(|e| StoreError::CorruptRecord {
-                    table: "thoughts",
-                    column: "resolution",
-                    detail: e.to_string(),
+                resolution: NonEmptyText::parse(&res_raw).map_err(|e| {
+                    StoreError::CorruptRecord {
+                        table: "thoughts",
+                        column: "resolution",
+                        detail: e.to_string(),
+                    }
                 })?,
-                resolved_at: StoreError::decode_timestamp(
-                    res_ms,
-                    "thoughts",
-                    "resolved_at_ms",
-                )?,
+                resolved_at: StoreError::decode_timestamp(res_ms, "thoughts", "resolved_at_ms")?,
             })
         }
         other => Err(StoreError::CorruptRecord {
@@ -491,11 +500,13 @@ fn parse_thought_row(row: &Row<'_>) -> rusqlite::Result<Result<Thought, StoreErr
             parse_thought_evidence_and_options(&evidence_json, &options_json)?;
 
         let related_order_id = match raw_order_id {
-            Some(oid) => Some(WorkOrderId::parse(&oid).map_err(|e| StoreError::CorruptRecord {
-                table: "thoughts",
-                column: "related_order_id",
-                detail: e.to_string(),
-            })?),
+            Some(oid) => Some(
+                WorkOrderId::parse(&oid).map_err(|e| StoreError::CorruptRecord {
+                    table: "thoughts",
+                    column: "related_order_id",
+                    detail: e.to_string(),
+                })?,
+            ),
             None => None,
         };
 
@@ -554,15 +565,19 @@ fn parse_reply_row(row: &Row<'_>) -> rusqlite::Result<Result<ThoughtReplyRecord,
                 column: "id",
                 detail: e.to_string(),
             })?,
-            workspace_id: WorkspaceId::parse(&workspace_raw).map_err(|e| StoreError::CorruptRecord {
-                table: "thought_replies",
-                column: "workspace_id",
-                detail: e.to_string(),
+            workspace_id: WorkspaceId::parse(&workspace_raw).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: "thought_replies",
+                    column: "workspace_id",
+                    detail: e.to_string(),
+                }
             })?,
-            thought_id: ThoughtId::parse(&thought_ref_raw).map_err(|e| StoreError::CorruptRecord {
-                table: "thought_replies",
-                column: "thought_id",
-                detail: e.to_string(),
+            thought_id: ThoughtId::parse(&thought_ref_raw).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: "thought_replies",
+                    column: "thought_id",
+                    detail: e.to_string(),
+                }
             })?,
             sender_role: NonEmptyText::parse(&role_raw).map_err(|e| StoreError::CorruptRecord {
                 table: "thought_replies",
@@ -612,11 +627,13 @@ fn parse_ruling_row(row: &Row<'_>) -> rusqlite::Result<Result<ConflictRulingReco
             })?);
         }
         let work_order_id = match order_ref_raw {
-            Some(oid) => Some(WorkOrderId::parse(&oid).map_err(|e| StoreError::CorruptRecord {
-                table: "conflict_rulings",
-                column: "work_order_id",
-                detail: e.to_string(),
-            })?),
+            Some(oid) => Some(
+                WorkOrderId::parse(&oid).map_err(|e| StoreError::CorruptRecord {
+                    table: "conflict_rulings",
+                    column: "work_order_id",
+                    detail: e.to_string(),
+                })?,
+            ),
             None => None,
         };
         let action =
@@ -631,20 +648,24 @@ fn parse_ruling_row(row: &Row<'_>) -> rusqlite::Result<Result<ConflictRulingReco
                 column: "id",
                 detail: e.to_string(),
             })?,
-            workspace_id: WorkspaceId::parse(&workspace_raw).map_err(|e| StoreError::CorruptRecord {
-                table: "conflict_rulings",
-                column: "workspace_id",
-                detail: e.to_string(),
+            workspace_id: WorkspaceId::parse(&workspace_raw).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: "conflict_rulings",
+                    column: "workspace_id",
+                    detail: e.to_string(),
+                }
             })?,
             branch: NonEmptyText::parse(&branch_raw).map_err(|e| StoreError::CorruptRecord {
                 table: "conflict_rulings",
                 column: "branch",
                 detail: e.to_string(),
             })?,
-            thought_id: ThoughtId::parse(&thought_ref_raw).map_err(|e| StoreError::CorruptRecord {
-                table: "conflict_rulings",
-                column: "thought_id",
-                detail: e.to_string(),
+            thought_id: ThoughtId::parse(&thought_ref_raw).map_err(|e| {
+                StoreError::CorruptRecord {
+                    table: "conflict_rulings",
+                    column: "thought_id",
+                    detail: e.to_string(),
+                }
             })?,
             work_order_id,
             action,

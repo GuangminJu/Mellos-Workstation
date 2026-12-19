@@ -306,12 +306,13 @@ impl PreparedVoiceProfile {
 
         let mut req = self.client.post(cfg.endpoint.as_str()).json(&payload);
         if let Some(secret) = &cfg.api_key {
-            let header = secret.bearer_header_value().map_err(|source| {
-                RemoteVoiceError::InvalidApiKey {
-                    env_var: "tts_http.api_key_env".to_owned(),
-                    source,
-                }
-            })?;
+            let header =
+                secret
+                    .bearer_header_value()
+                    .map_err(|source| RemoteVoiceError::InvalidApiKey {
+                        env_var: "tts_http.api_key_env".to_owned(),
+                        source,
+                    })?;
             req = req.header(AUTHORIZATION, header);
         }
 
@@ -385,12 +386,13 @@ impl PreparedVoiceProfile {
 
         let mut req = self.client.post(cfg.endpoint.as_str()).multipart(form);
         if let Some(secret) = &cfg.api_key {
-            let header = secret.bearer_header_value().map_err(|source| {
-                RemoteVoiceError::InvalidApiKey {
-                    env_var: "asr_http.api_key_env".to_owned(),
-                    source,
-                }
-            })?;
+            let header =
+                secret
+                    .bearer_header_value()
+                    .map_err(|source| RemoteVoiceError::InvalidApiKey {
+                        env_var: "asr_http.api_key_env".to_owned(),
+                        source,
+                    })?;
             req = req.header(AUTHORIZATION, header);
         }
 
@@ -410,12 +412,13 @@ impl PreparedVoiceProfile {
             });
         }
 
-        let raw_body = response
-            .text()
-            .await
-            .map_err(|err| RemoteVoiceError::HttpRequestFailed {
-                reason: err.to_string(),
-            })?;
+        let raw_body =
+            response
+                .text()
+                .await
+                .map_err(|err| RemoteVoiceError::HttpRequestFailed {
+                    reason: err.to_string(),
+                })?;
 
         let parsed_text = if let Ok(json) = serde_json::from_str::<OpenAiAsrResponse>(&raw_body) {
             json.text

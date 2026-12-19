@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mellos_core::data::identity::{BossTrigger, SenderIdentity};
-use mellos_core::data::node::{AgentKind, DirectoryMode, GitMode, ManagedNode, ManagedNodeParams, NodeId};
+use mellos_core::data::node::{
+    AgentKind, DirectoryMode, GitMode, ManagedNode, ManagedNodeParams, NodeId,
+};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::project::{
     AsrHttpConfig, AsrProvider, TtsHttpConfig, TtsProvider, VoiceAnnouncePolicy, VoiceConfig,
@@ -221,7 +223,12 @@ fn announce_queue_enforces_priority_coalescing_per_node_voice_and_15s_budget() {
         EnqueueOutcome::Coalesced { utterance } => {
             assert_eq!(utterance.coalesced_count, 2);
             assert_eq!(utterance.priority, VoicePriority::Red);
-            assert!(utterance.spoken_text.as_str().contains("GameCore has 2 red alerts"));
+            assert!(
+                utterance
+                    .spoken_text
+                    .as_str()
+                    .contains("GameCore has 2 red alerts")
+            );
             assert!(
                 utterance.spoken_text.as_str().split_whitespace().count()
                     <= MAX_SPOKEN_WORDS_FOR_15S
@@ -336,7 +343,10 @@ fn transactional_provider_hotswap_commits_valid_and_rolls_back_on_failure() {
     };
     let err = slot.reload(bad_env_config, &env, None).unwrap_err();
     assert!(matches!(err, RemoteVoiceError::MissingApiKeyEnv { .. }));
-    assert_eq!(slot.snapshot().hotkey().canonical_string(), "Ctrl+Alt+Space");
+    assert_eq!(
+        slot.snapshot().hotkey().canonical_string(),
+        "Ctrl+Alt+Space"
+    );
 
     // Step 3: Bad URL scheme fails Verify -> previous profile stays intact.
     let bad_scheme_config = VoiceConfig {
@@ -473,7 +483,10 @@ fn voice_router_matches_explicit_mentions_and_falls_back_cleanly() {
         now,
     )
     .unwrap();
-    assert_eq!(plan.targets, vec![NodeId::parse("source/game-core").unwrap()]);
+    assert_eq!(
+        plan.targets,
+        vec![NodeId::parse("source/game-core").unwrap()]
+    );
     assert_eq!(
         plan.reason,
         VoiceRouteReason::ExplicitMention {
@@ -508,13 +521,9 @@ fn voice_router_matches_explicit_mentions_and_falls_back_cleanly() {
     );
 
     // Mentioning a Frozen node returns explicit error instead of silently misrouting.
-    let frozen_err = route_voice_transcript(
-        &topology,
-        "Tell ThirdParty to upgrade zlib",
-        &ctx,
-        now,
-    )
-    .unwrap_err();
+    let frozen_err =
+        route_voice_transcript(&topology, "Tell ThirdParty to upgrade zlib", &ctx, now)
+            .unwrap_err();
     assert!(matches!(
         frozen_err,
         VoiceRouteError::MentionedNodeHasNoAgent { mode: "frozen", .. }

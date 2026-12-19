@@ -54,7 +54,10 @@ impl ScopeGateReport {
 }
 
 /// The SHA-256 digest of `root/rel_path`'s content, or `None` when the file does not exist.
-pub(crate) fn file_content_sha256(root: &Path, rel_path: &str) -> Result<Option<[u8; 32]>, ApiError> {
+pub(crate) fn file_content_sha256(
+    root: &Path,
+    rel_path: &str,
+) -> Result<Option<[u8; 32]>, ApiError> {
     match std::fs::read(root.join(rel_path)) {
         Ok(bytes) => Ok(Some(Sha256::digest(&bytes).into())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -76,8 +79,9 @@ pub(crate) fn snapshot_baseline_external_digests(
     if eff_git == GitMode::PerNodeWorktree {
         return Ok(BTreeMap::new());
     }
-    let dirty = working_tree_dirty_paths(git_root)
-        .map_err(|err| ApiError::internal(format!("cannot snapshot baseline dirty paths: {err}")))?;
+    let dirty = working_tree_dirty_paths(git_root).map_err(|err| {
+        ApiError::internal(format!("cannot snapshot baseline dirty paths: {err}"))
+    })?;
     let root_path = PathBuf::from(git_root.as_str());
     let mut digests = BTreeMap::new();
     for raw_path in dirty {
@@ -151,7 +155,9 @@ pub(crate) fn evaluate_paths_against_scope_gate(
     let existing_cpp: Vec<RelFilePath> = changed
         .iter()
         .filter_map(|c| match c {
-            ChangedPath::File(f) if is_cpp_source_file(f) && root_path.join(f.as_str()).is_file() => {
+            ChangedPath::File(f)
+                if is_cpp_source_file(f) && root_path.join(f.as_str()).is_file() =>
+            {
                 Some(f.clone())
             }
             _ => None,
@@ -168,7 +174,8 @@ pub(crate) fn evaluate_paths_against_scope_gate(
         })
         .collect();
 
-    let outcome = evaluate_full_scope_gate(tree, node_id, &changed, &refs, gate_state, waivers, now);
+    let outcome =
+        evaluate_full_scope_gate(tree, node_id, &changed, &refs, gate_state, waivers, now);
     Ok(build_scope_gate_report(paths.to_vec(), outcome))
 }
 
@@ -217,7 +224,10 @@ impl Orchestrator {
     ) -> Result<ScopeGateInputs, ApiError> {
         self.with_workspace(workspace_id, |ws| {
             let node = ws.config.topology.get(node_id).ok_or_else(|| {
-                ApiError::not_found(ApiErrorCode::NodeNotFound, format!("node '{node_id}' not found"))
+                ApiError::not_found(
+                    ApiErrorCode::NodeNotFound,
+                    format!("node '{node_id}' not found"),
+                )
             })?;
             let eff_git = effective_git_mode(node, &ws.config.project);
             let git_root = resolve_node_git_root(
@@ -259,7 +269,8 @@ impl Orchestrator {
         inputs: &ScopeGateInputs,
         now: TimestampMs,
     ) -> Result<ScopeGateReport, ApiError> {
-        let git_failed = |err| ApiError::internal(format!("Scope Gate cannot read git state: {err}"));
+        let git_failed =
+            |err| ApiError::internal(format!("Scope Gate cannot read git state: {err}"));
         let base = match &inputs.base_commit {
             Some(base) => base.clone(),
             None => head_commit_full(&inputs.git_root).map_err(git_failed)?,
@@ -275,7 +286,8 @@ impl Orchestrator {
                 .map(|h| h.as_str().to_owned())
                 .collect()
         };
-        let pending = pending_changes(&inputs.git_root, &base, &gate_commits).map_err(git_failed)?;
+        let pending =
+            pending_changes(&inputs.git_root, &base, &gate_commits).map_err(git_failed)?;
         let root_path = PathBuf::from(inputs.git_root.as_str());
         let filtered = exclude_untouched_baseline_paths(
             &root_path,
@@ -321,7 +333,10 @@ impl Orchestrator {
     ) -> Result<(), ApiError> {
         let (git_root, tree, eff_git) = self.with_workspace(workspace_id, |ws| {
             let node = ws.config.topology.get(node_id).ok_or_else(|| {
-                ApiError::not_found(ApiErrorCode::NodeNotFound, format!("node '{node_id}' not found"))
+                ApiError::not_found(
+                    ApiErrorCode::NodeNotFound,
+                    format!("node '{node_id}' not found"),
+                )
             })?;
             let eff_git = effective_git_mode(node, &ws.config.project);
             let git_root = resolve_node_git_root(

@@ -112,8 +112,12 @@ pub fn parse_tsc_output(output: &str) -> Vec<BuildDiagnostic> {
         let rest = &line[close_paren + 3..];
 
         let mut coord_parts = coords.split(',');
-        let line_no = coord_parts.next().and_then(|s| s.trim().parse::<u32>().ok());
-        let col_no = coord_parts.next().and_then(|s| s.trim().parse::<u32>().ok());
+        let line_no = coord_parts
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let col_no = coord_parts
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok());
 
         let (severity, msg_raw) = if let Some(after) = rest.strip_prefix("error ") {
             (DiagnosticSeverity::Error, after)
@@ -178,7 +182,11 @@ pub fn parse_ruff_json(repo_root: &Path, stdout: &str) -> Vec<BuildDiagnostic> {
         let Ok(message) = NonEmptyText::parse(&formatted) else {
             continue;
         };
-        let severity = if item.code.as_deref().is_some_and(|c| c.starts_with('E') || c.starts_with('F')) {
+        let severity = if item
+            .code
+            .as_deref()
+            .is_some_and(|c| c.starts_with('E') || c.starts_with('F'))
+        {
             DiagnosticSeverity::Error
         } else {
             DiagnosticSeverity::Warning

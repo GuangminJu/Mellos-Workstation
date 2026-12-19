@@ -99,10 +99,10 @@ impl Orchestrator {
                 .store
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let thoughts = ThoughtRepository::new(conn.conn())
-                .list_for_branch(workspace_id, &branch)?;
-            let orders = WorkOrderRepository::new(conn.conn())
-                .list_for_branch(workspace_id, &branch)?;
+            let thoughts =
+                ThoughtRepository::new(conn.conn()).list_for_branch(workspace_id, &branch)?;
+            let orders =
+                WorkOrderRepository::new(conn.conn()).list_for_branch(workspace_id, &branch)?;
             let waivers = ApprovalRepository::new(conn.conn()).list_all_waivers(workspace_id)?;
             (thoughts, orders, waivers)
         };
@@ -111,8 +111,7 @@ impl Orchestrator {
         let churn = collect_git_churn(&root_path, 30).unwrap_or_default();
         let cutoff_7d = now.as_epoch_ms().saturating_sub(7 * 86_400_000);
         let cpp_files = collect_repo_cpp_files(&root_path);
-        let cpp_audit =
-            audit_cpp_includes(&root_path, &tree, &cpp_files, &[]).unwrap_or_default();
+        let cpp_audit = audit_cpp_includes(&root_path, &tree, &cpp_files, &[]).unwrap_or_default();
 
         let mut node_metrics = Vec::new();
         for node in tree.nodes() {
@@ -151,10 +150,7 @@ impl Orchestrator {
                 todo_hack_demo_delta: computed.dto.code_delta.todo_hack_demo_delta,
                 illegal_deps: computed.illegal_deps,
                 sandbox_violations: computed.sandbox_violations,
-                anti_demo_findings: findings_map
-                    .get(node.id())
-                    .cloned()
-                    .unwrap_or_default(),
+                anti_demo_findings: findings_map.get(node.id()).cloned().unwrap_or_default(),
                 captured_at: now,
             };
             if let Ok(conn) = self.store.lock() {
@@ -187,8 +183,15 @@ fn compute_node_metrics(
     now: TimestampMs,
 ) -> ComputedNodeMetrics {
     let nid = node.id();
-    let org_coupling =
-        compute_org_coupling(nid, thoughts, orders, waivers, boundary_blocks_7d, cutoff_7d, now);
+    let org_coupling = compute_org_coupling(
+        nid,
+        thoughts,
+        orders,
+        waivers,
+        boundary_blocks_7d,
+        cutoff_7d,
+        now,
+    );
 
     let (max_fn, max_nest, short_ratio, todo_count, file_scans) =
         scan_node_source_files(repo_root, tree, node);
@@ -346,8 +349,8 @@ fn scan_node_source_files(
         max_nest = max_nest.max(i32::try_from(scan.max_nesting_depth).unwrap_or(i32::MAX));
         total_fns = total_fns.saturating_add(scan.function_count);
         short_fns = short_fns.saturating_add(scan.short_function_count);
-        todo_markers =
-            todo_markers.saturating_add(i32::try_from(scan.marker_counts.total()).unwrap_or(i32::MAX));
+        todo_markers = todo_markers
+            .saturating_add(i32::try_from(scan.marker_counts.total()).unwrap_or(i32::MAX));
     }
 
     let short_ratio = if total_fns == 0 {
@@ -384,7 +387,9 @@ fn collect_source_scans(
             }
             if let Ok(rel_os) = path.strip_prefix(repo_root)
                 && let Ok(rel_dir) = RelDirPath::parse(&rel_os.to_string_lossy())
-                && tree.get_by_dir(&rel_dir).is_some_and(|n| n.id() != owner_node_id)
+                && tree
+                    .get_by_dir(&rel_dir)
+                    .is_some_and(|n| n.id() != owner_node_id)
             {
                 continue;
             }

@@ -7,9 +7,7 @@ use std::time::Duration;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, disable_raw_mode, enable_raw_mode};
 use futures_util::{SinkExt, StreamExt};
-use mellos_pty::protocol::{
-    PtyClientControlFrame, PtyDimensions, PtyId, PtyServerControlFrame,
-};
+use mellos_pty::protocol::{PtyClientControlFrame, PtyDimensions, PtyId, PtyServerControlFrame};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::mpsc;

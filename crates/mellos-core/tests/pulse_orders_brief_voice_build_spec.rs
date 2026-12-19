@@ -6,8 +6,8 @@ use mellos_core::data::paths::{RelDirPath, RelFilePath};
 use mellos_core::data::project::{AsrProvider, TtsProvider, VoiceAnnouncePolicy, VoiceConfig};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::thought::{
-    ParticipationMode, PulseColor, Thought, ThoughtCategory, ThoughtError, ThoughtId,
-    ThoughtLevel, ThoughtParams, ThoughtStatus,
+    ParticipationMode, PulseColor, Thought, ThoughtCategory, ThoughtError, ThoughtId, ThoughtLevel,
+    ThoughtParams, ThoughtStatus,
 };
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
@@ -19,7 +19,9 @@ use mellos_core::parse::node_parser::parse_node_toml;
 use mellos_core::rules::build_attribution::{
     BuildDiagnostic, DiagnosticSeverity, attribute_build_errors,
 };
-use mellos_core::rules::charter_compiler::{CharterInput, MAX_HANDOFF_LINES, compile_charter_brief};
+use mellos_core::rules::charter_compiler::{
+    CharterInput, MAX_HANDOFF_LINES, compile_charter_brief,
+};
 use mellos_core::rules::pulse_routing::{
     SoftPauseDecision, compute_tree_pulses, evaluate_soft_pause, sync_recipients_on_boss_ruling,
 };
@@ -182,7 +184,10 @@ fn pulse_routing_bubbles_child_alerts_to_collapsed_ancestors_and_computes_soft_p
     })
     .unwrap();
 
-    let pulses = compute_tree_pulses(&tree, &[red_thought.clone(), yellow_thought.clone(), note_thought]);
+    let pulses = compute_tree_pulses(
+        &tree,
+        &[red_thought.clone(), yellow_thought.clone(), note_thought],
+    );
 
     assert_eq!(pulses[&inv_id].own_color, PulseColor::Red);
     assert_eq!(pulses[&inv_id].effective_color, PulseColor::Red);
@@ -307,7 +312,10 @@ fn rejection_payload_rejects_any_empty_field_and_transitions_accept_structured_r
         max_rounds,
     )
     .unwrap();
-    assert!(matches!(rejected.updated.state(), OrderState::Rejected { .. }));
+    assert!(matches!(
+        rejected.updated.state(),
+        OrderState::Rejected { .. }
+    ));
 }
 
 #[test]
@@ -390,7 +398,8 @@ fn work_order_counter_cap_auto_escalates_and_requires_boss_to_supersede() {
         &r3.updated,
         WorkOrderEvent::SupersededByBoss {
             sender: SenderIdentity::boss(BossTrigger::ConflictRuling, None),
-            ruling_summary: NonEmptyText::parse("Extract generic modifier; +1 round approved").unwrap(),
+            ruling_summary: NonEmptyText::parse("Extract generic modifier; +1 round approved")
+                .unwrap(),
             at: TimestampMs::from_epoch_ms(5_000),
         },
         max_rounds,
@@ -425,21 +434,35 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
             node_charter: "Own item bags and equipment cleanly.".to_owned(),
             recent_decisions: vec!["D-08: Generic modifier approved by BOSS.".to_owned()],
             handoff_summary: Some(long_handoff),
-            external_git_diff_summary: Some("2 files changed in Source/GameCore/Inventory".to_owned()),
+            external_git_diff_summary: Some(
+                "2 files changed in Source/GameCore/Inventory".to_owned(),
+            ),
             mellos_command: "\"C:/Mellos/mellos.exe\"".to_owned(),
         },
     )
     .expect("compiled brief");
 
     assert!(brief.markdown.contains("Four-Level Identity Discipline"));
-    assert!(brief.markdown.contains("Anti-Demo, Anti-Hardcode & Anti-Generality-Erosion"));
+    assert!(
+        brief
+            .markdown
+            .contains("Anti-Demo, Anti-Hardcode & Anti-Generality-Erosion")
+    );
     assert!(brief.markdown.contains("Parse at boundary"));
     assert!(brief.markdown.contains("Keep Source modules acyclic"));
     assert!(brief.markdown.contains("Line 10: state detail"));
     assert!(!brief.markdown.contains("Line 11: state detail"));
-    assert!(brief.markdown.contains(&format!("<= {MAX_HANDOFF_LINES} lines")));
+    assert!(
+        brief
+            .markdown
+            .contains(&format!("<= {MAX_HANDOFF_LINES} lines"))
+    );
     assert!(brief.markdown.contains("`\"C:/Mellos/mellos.exe\" tools`"));
-    assert!(brief.markdown.contains("Cold-Start External Git Diff Summary"));
+    assert!(
+        brief
+            .markdown
+            .contains("Cold-Start External Git Diff Summary")
+    );
 }
 
 #[test]

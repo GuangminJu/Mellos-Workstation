@@ -136,9 +136,10 @@ impl RuntimePaths {
             path: self.daemon_key_path.display().to_string(),
             source,
         })?;
-        let key = DaemonKey::parse(&generated).map_err(|err| RuntimeFileError::InvalidDaemonKey {
-            reason: err.to_string(),
-        })?;
+        let key =
+            DaemonKey::parse(&generated).map_err(|err| RuntimeFileError::InvalidDaemonKey {
+                reason: err.to_string(),
+            })?;
 
         atomic_write_bytes(&self.daemon_key_path, generated.as_bytes())?;
         restrict_key_file_acl(&self.daemon_key_path);
@@ -146,16 +147,12 @@ impl RuntimePaths {
     }
 
     /// Atomically writes `daemon.json` via temporary sibling file + rename.
-    pub fn write_discovery_file(
-        &self,
-        info: &DaemonDiscoveryFile,
-    ) -> Result<(), RuntimeFileError> {
+    pub fn write_discovery_file(&self, info: &DaemonDiscoveryFile) -> Result<(), RuntimeFileError> {
         self.ensure_dirs()?;
-        let payload = serde_json::to_vec_pretty(info)
-            .map_err(|err| RuntimeFileError::Io {
-                path: self.daemon_json_path.display().to_string(),
-                source: std::io::Error::other(err.to_string()),
-            })?;
+        let payload = serde_json::to_vec_pretty(info).map_err(|err| RuntimeFileError::Io {
+            path: self.daemon_json_path.display().to_string(),
+            source: std::io::Error::other(err.to_string()),
+        })?;
         atomic_write_bytes(&self.daemon_json_path, &payload)
     }
 
@@ -180,16 +177,12 @@ impl RuntimePaths {
         if bytes.is_empty() || bytes.len() > MAX_SCREENSHOT_BYTES {
             return Err(RuntimeFileError::ScreenshotTooLarge);
         }
-        let ext = extension_for_mime(mime_type).ok_or_else(|| {
-            RuntimeFileError::UnsupportedMimeType {
+        let ext =
+            extension_for_mime(mime_type).ok_or_else(|| RuntimeFileError::UnsupportedMimeType {
                 mime: mime_type.to_owned(),
-            }
-        })?;
+            })?;
 
-        let dir = self
-            .tmp_dir
-            .join(workspace_id.as_str())
-            .join("screenshots");
+        let dir = self.tmp_dir.join(workspace_id.as_str()).join("screenshots");
         fs::create_dir_all(&dir).map_err(|source| RuntimeFileError::Io {
             path: dir.display().to_string(),
             source,
@@ -340,7 +333,9 @@ mod tests {
             std::process::id(),
             TimestampMs::from_epoch_ms(1_766_114_500_000),
         );
-        paths.write_discovery_file(&discovery).expect("write daemon.json");
+        paths
+            .write_discovery_file(&discovery)
+            .expect("write daemon.json");
         let loaded: DaemonDiscoveryFile =
             serde_json::from_str(&fs::read_to_string(&paths.daemon_json_path).expect("read json"))
                 .expect("parse discovery");
