@@ -24,7 +24,6 @@ import {
   readBoolean,
   readBrand,
   readEnum,
-  readNullableNumber,
   readNullableString,
   readNumber,
   readString,
@@ -64,10 +63,6 @@ export interface DaemonClient {
   issueWsTicket(): Promise<Result<WsTicket, ApiError>>;
   listWorkspaces(): Promise<Result<readonly WorkspaceSummary[], ApiError>>;
   getTree(workspaceId: WorkspaceId): Promise<Result<TreeSnapshot, ApiError>>;
-  setBossFamiliarity(
-    workspaceId: WorkspaceId,
-    percent: number | null,
-  ): Promise<Result<number | null, ApiError>>;
   setEmergencyBrake(
     workspaceId: WorkspaceId,
     active: boolean,
@@ -148,19 +143,6 @@ export function createHttpDaemonClient(options: {
     getTree(workspaceId) {
       return transport.requestJson('GET', `${workspacePath(workspaceId)}/tree`, undefined, (raw) =>
         decodeTreeSnapshot(raw, 'tree'),
-      );
-    },
-
-    setBossFamiliarity(workspaceId, percent) {
-      return transport.requestJson(
-        'PUT',
-        `${workspacePath(workspaceId)}/boss-familiarity`,
-        { percent },
-        (raw) => {
-          const rec = asRecord(raw, 'boss_familiarity');
-          if (!rec.ok) return rec;
-          return readNullableNumber(rec.value, 'boss_familiarity', 'boss_familiarity');
-        },
       );
     },
 

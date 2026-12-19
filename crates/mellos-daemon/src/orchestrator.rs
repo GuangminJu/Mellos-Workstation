@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mellos_adapters::generic::CustomAgentRegistry;
-use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
 use mellos_core::data::paths::RepoRoot;
@@ -82,7 +81,6 @@ pub struct WorkspaceContext {
     /// Why the files on disk did not load the last time they changed; `config` is then the last
     /// configuration that did.
     pub topology_error: Option<String>,
-    pub boss_familiarity: Option<BossFamiliarity>,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<NonEmptyText>,
     pub nodes_runtime: BTreeMap<NodeId, NodeLiveState>,
@@ -339,7 +337,6 @@ impl Orchestrator {
             repo_root,
             config: loaded,
             topology_error: None,
-            boss_familiarity: record.boss_familiarity,
             emergency_brake_active: record.emergency_brake_active,
             emergency_brake_reason: record.emergency_brake_reason,
             nodes_runtime,
@@ -383,7 +380,6 @@ impl Orchestrator {
                 repo_root: repo_root.clone(),
                 emergency_brake_active: false,
                 emergency_brake_reason: None,
-                boss_familiarity: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -530,7 +526,6 @@ fn build_workspace_summary(ws: &WorkspaceContext) -> WorkspaceSummaryDto {
         id: ws.id.clone(),
         name: ws.config.project.name.clone(),
         repo_root: ws.repo_root.as_str().to_owned(),
-        boss_familiarity: ws.boss_familiarity,
         emergency_brake_active: ws.emergency_brake_active,
         emergency_brake_reason: ws.emergency_brake_reason.clone(),
     }

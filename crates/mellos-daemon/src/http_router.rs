@@ -7,7 +7,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
-use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_store::workspaces::WorkspaceId;
@@ -61,10 +60,6 @@ fn workspace_routes() -> Router<Arc<Orchestrator>> {
         .route("/api/v1/workspaces", get(list_workspaces_handler))
         .route("/api/v1/workspaces/open", post(open_workspace_handler))
         .route("/api/v1/workspaces/{id}/tree", get(get_tree_handler))
-        .route(
-            "/api/v1/workspaces/{id}/boss-familiarity",
-            put(boss_familiarity_handler),
-        )
         .route(
             "/api/v1/workspaces/{id}/emergency-brake",
             put(emergency_brake_handler),
@@ -367,31 +362,6 @@ async fn list_messages_handler(
         .min(MAX_MESSAGE_LIMIT);
     let messages = orch.list_messages(&ws_id, node_id.as_ref(), limit)?;
     Ok(Json(json!({ "messages": messages })))
-}
-
-#[derive(Deserialize)]
-struct BossFamiliarityBody {
-    percent: Option<i64>,
-}
-
-async fn boss_familiarity_handler(
-    State(orch): State<Arc<Orchestrator>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<BossFamiliarityBody>,
-) -> Result<Json<Value>, ApiError> {
-    orch.auth().authenticate_boss(&headers)?;
-    let ws_id = parse_ws_id(&id)?;
-    let familiarity = body
-        .percent
-        .map(BossFamiliarity::from_percent)
-        .transpose()
-        .map_err(|err| ApiError::invalid_request(err.to_string()))?;
-    orch.set_boss_familiarity(&ws_id, familiarity)?;
-    Ok(Json(json!({
-        "workspace_id": ws_id,
-        "boss_familiarity": familiarity,
-    })))
 }
 
 async fn emergency_brake_handler(

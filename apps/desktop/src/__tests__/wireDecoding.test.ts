@@ -13,7 +13,6 @@ const WORKSPACE = {
   id: 'ws_1',
   name: 'GTA7',
   repo_root: 'C:/Projects/GTA7',
-  boss_familiarity: null,
   emergency_brake_active: false,
   emergency_brake_reason: null,
 };

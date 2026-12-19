@@ -6,7 +6,6 @@ use std::sync::Arc;
 use mellos_adapters::adapter::{
     LaunchRequest, LaunchSpec, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
-use mellos_core::data::boss_profile::BossProfile;
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::paths::RelDirPath;
@@ -469,10 +468,7 @@ impl Orchestrator {
                 node_charter: ws.config.charters.get(node_id).cloned(),
                 superior_charters,
                 mellos_command: format!("\"{}\"", self.mellos_bin.display()),
-                boss: BossProfile {
-                    language: self.boss_language(),
-                    familiarity: ws.boss_familiarity,
-                },
+                boss_language: self.boss_language(),
             },
         )
         .map_err(|err| ApiError::internal(format!("session brief failed: {err}")))?;

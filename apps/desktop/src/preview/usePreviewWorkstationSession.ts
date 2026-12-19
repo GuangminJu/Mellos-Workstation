@@ -9,7 +9,6 @@ import {
   INITIAL_WORKSTATION_STATE,
   patchUnit,
   selectUnit,
-  setBossFamiliarity,
   setEmergencyBrake,
   showCharter,
   showMessages,
@@ -67,10 +66,6 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
 
     selectNode(nodeId) {
       setState((prev) => selectPreviewUnit(prev, data, nodeId));
-    },
-
-    setBossFamiliarity(percent) {
-      setState((prev) => setBossFamiliarity(prev, workspaceId, percent));
     },
 
     toggleEmergencyBrake() {

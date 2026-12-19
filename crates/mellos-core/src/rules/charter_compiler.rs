@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use thiserror::Error;
 
-use crate::data::boss_profile::BossProfile;
+use crate::data::language::BossLanguage;
 use crate::data::node::{ManagedNode, NodeId};
 use crate::data::text::NonEmptyText;
 use crate::data::tree::TreeTopology;
@@ -22,7 +22,8 @@ pub struct BriefInput {
     pub superior_charters: Vec<(NodeId, String)>,
     /// How the agent invokes the `mellos` command, e.g. its absolute path in quotes.
     pub mellos_command: String,
-    pub boss: BossProfile,
+    /// `None` when the BOSS has not chosen a language; the agent is then told nothing about it.
+    pub boss_language: Option<BossLanguage>,
 }
 
 /// Where the unit stands in the tree, which decides the parts of the brief it gets.
@@ -285,12 +286,8 @@ pub fn compile_session_brief(
     write_charters(&mut out, input);
     write_conventions(&mut out, place, &input.mellos_command);
 
-    let boss_lines = input.boss.agent_instructions();
-    if !boss_lines.is_empty() {
-        let _ = writeln!(out, "\n## The BOSS\n");
-        for line in boss_lines {
-            let _ = writeln!(out, "- {line}");
-        }
+    if let Some(language) = input.boss_language {
+        let _ = writeln!(out, "\n## The BOSS\n\n- {}", language.agent_instruction());
     }
 
     let _ = writeln!(

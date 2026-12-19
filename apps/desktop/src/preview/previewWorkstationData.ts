@@ -180,7 +180,6 @@ export function createPreviewWorkstationData(now: number): PreviewWorkstationDat
         id: WS_ID,
         name: 'AGame',
         repo_root: 'C:/Projects/AGame',
-        boss_familiarity: 25,
         emergency_brake_active: false,
         emergency_brake_reason: null,
       },

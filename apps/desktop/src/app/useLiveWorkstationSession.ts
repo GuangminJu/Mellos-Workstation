@@ -24,7 +24,6 @@ import {
   patchUnit,
   projectServerEvent,
   selectUnit,
-  setBossFamiliarity,
   setEmergencyBrake,
   showCharter,
   showMessages,
@@ -290,15 +289,6 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
 
     selectNode(nodeId) {
       setState((prev) => selectUnit(prev, nodeId));
-    },
-
-    setBossFamiliarity(percent) {
-      const at = target();
-      if (!at) return;
-      void at.client.setBossFamiliarity(at.workspaceId, percent).then((saved) => {
-        if (saved.ok) setState((prev) => setBossFamiliarity(prev, at.workspaceId, saved.value));
-        else reportError(formatApiError(saved.error));
-      });
     },
 
     toggleEmergencyBrake() {

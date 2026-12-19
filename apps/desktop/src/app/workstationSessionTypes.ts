@@ -12,7 +12,6 @@ export interface WorkstationSession {
   readonly retryConnection: () => void;
   readonly selectWorkspace: (workspaceId: WorkspaceId) => void;
   readonly selectNode: (nodeId: NodeId) => void;
-  readonly setBossFamiliarity: (percent: number | null) => void;
   readonly toggleEmergencyBrake: () => void;
   readonly wakeNode: (nodeId: NodeId) => void;
   readonly confirmTerminalReady: (nodeId: NodeId) => void;

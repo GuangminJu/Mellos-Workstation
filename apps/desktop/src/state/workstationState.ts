@@ -106,16 +106,6 @@ export function showCharter(state: WorkstationState, charter: UnitCharter): Work
   return { ...state, selectedCharter: charter };
 }
 
-export function setBossFamiliarity(
-  state: WorkstationState,
-  workspaceId: WorkspaceId,
-  percent: number | null,
-): WorkstationState {
-  return mapWorkspace(state, (workspace) =>
-    workspace.id === workspaceId ? { ...workspace, boss_familiarity: percent } : workspace,
-  );
-}
-
 export function setEmergencyBrake(
   state: WorkstationState,
   workspaceId: WorkspaceId,

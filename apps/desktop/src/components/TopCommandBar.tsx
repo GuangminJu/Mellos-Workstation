@@ -7,19 +7,15 @@ export interface TopCommandBarProps {
   readonly workspaces: readonly WorkspaceSummary[];
   readonly activeWorkspace: WorkspaceSummary | null;
   readonly onSelectWorkspace: (workspaceId: WorkspaceId) => void;
-  readonly onChangeBossFamiliarity: (percent: number | null) => void;
   readonly onToggleEmergencyBrake: () => void;
   readonly onChangeLanguage: (language: UiLanguage) => void;
 }
-
-const BOSS_FAMILIARITY_STOPS = [0, 25, 50, 75, 100] as const;
 
 export function TopCommandBar(props: TopCommandBarProps) {
   const {
     workspaces,
     activeWorkspace,
     onSelectWorkspace,
-    onChangeBossFamiliarity,
     onToggleEmergencyBrake,
     onChangeLanguage,
   } = props;
@@ -53,26 +49,6 @@ export function TopCommandBar(props: TopCommandBarProps) {
               </option>
             ))
           )}
-        </select>
-
-        <select
-          className="control-select"
-          aria-label={t('How well I know this project')}
-          title={t(
-            'How much of this project\u2019s code you know. The less you know, the more agents decide technical details themselves and ask you only about what the product should do. Agents read it when they start.',
-          )}
-          value={activeWorkspace?.boss_familiarity ?? ''}
-          disabled={!activeWorkspace}
-          onChange={(event) =>
-            onChangeBossFamiliarity(event.target.value === '' ? null : Number(event.target.value))
-          }
-        >
-          <option value="">{t('I know: not said')}</option>
-          {BOSS_FAMILIARITY_STOPS.map((percent) => (
-            <option key={percent} value={percent}>
-              {t('I know: {percent}%', { percent })}
-            </option>
-          ))}
         </select>
       </div>
 

@@ -1,4 +1,3 @@
-use mellos_core::data::boss_profile::BossProfile;
 use mellos_core::data::identity::Envelope;
 use mellos_core::data::message::{
     Message, MessageContent, MessageDirection, MessageError, MessageId,
@@ -178,7 +177,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             node_charter: Some("Own the simulation.".to_owned()),
             superior_charters: vec![(id("root"), "Ship the game.".to_owned())],
             mellos_command: "\"C:/bin/mellos.exe\"".to_owned(),
-            boss: BossProfile::default(),
+            boss_language: None,
         },
     )
     .unwrap();
@@ -208,7 +207,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             node_charter: None,
             superior_charters: Vec::new(),
             mellos_command: "mellos".to_owned(),
-            boss: BossProfile::default(),
+            boss_language: None,
         },
     )
     .unwrap();

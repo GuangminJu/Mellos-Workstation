@@ -111,7 +111,6 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         workspaces={state.workspaces}
         activeWorkspace={workspace}
         onSelectWorkspace={session.selectWorkspace}
-        onChangeBossFamiliarity={session.setBossFamiliarity}
         onToggleEmergencyBrake={session.toggleEmergencyBrake}
         onChangeLanguage={(language) => {
           void saveLanguage(language).then((saved) => {

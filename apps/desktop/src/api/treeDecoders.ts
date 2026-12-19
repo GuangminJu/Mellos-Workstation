@@ -25,7 +25,6 @@ import {
   readBrand,
   readEnum,
   readNullableBrand,
-  readNullableNumber,
   readNullableString,
   readNumber,
   readString,
@@ -50,8 +49,6 @@ export function decodeWorkspaceSummary(
   if (!name.ok) return name;
   const repoRoot = readString(rec.value, 'repo_root', path);
   if (!repoRoot.ok) return repoRoot;
-  const bossFamiliarity = readNullableNumber(rec.value, 'boss_familiarity', path);
-  if (!bossFamiliarity.ok) return bossFamiliarity;
   const emergencyBrakeActive = readBoolean(rec.value, 'emergency_brake_active', path);
   if (!emergencyBrakeActive.ok) return emergencyBrakeActive;
   const emergencyBrakeReason = readNullableString(rec.value, 'emergency_brake_reason', path);
@@ -61,7 +58,6 @@ export function decodeWorkspaceSummary(
     id: id.value,
     name: name.value,
     repo_root: repoRoot.value,
-    boss_familiarity: bossFamiliarity.value,
     emergency_brake_active: emergencyBrakeActive.value,
     emergency_brake_reason: emergencyBrakeReason.value,
   });

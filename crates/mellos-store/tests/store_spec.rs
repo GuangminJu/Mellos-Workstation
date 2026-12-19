@@ -1,4 +1,3 @@
-use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::message::{Message, MessageContent, MessageDirection, MessageId};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::paths::RepoRoot;
@@ -32,7 +31,6 @@ fn seed_workspace(store: &StoreConnection) -> WorkspaceId {
             repo_root: RepoRoot::parse("D:/GTA7").unwrap(),
             emergency_brake_active: false,
             emergency_brake_reason: None,
-            boss_familiarity: Some(BossFamiliarity::from_percent(40).unwrap()),
             created_at: at(1_000),
             updated_at: at(1_000),
         })
@@ -80,7 +78,6 @@ fn installed_version_3_database_keeps_workspaces_and_the_newest_session_of_each_
     let workspaces = WorkspaceRepository::new(store.conn()).list().unwrap();
     assert_eq!(workspaces.len(), 1);
     assert_eq!(workspaces[0].repo_root.as_str(), "D:/GTA7");
-    assert_eq!(workspaces[0].boss_familiarity.unwrap().percent(), 30);
 
     let sessions = SessionRepository::new(store.conn())
         .list_for_workspace(&workspaces[0].id)

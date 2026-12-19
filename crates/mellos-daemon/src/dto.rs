@@ -1,4 +1,3 @@
-use mellos_core::data::boss_profile::BossFamiliarity;
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
@@ -30,7 +29,6 @@ pub struct WorkspaceSummaryDto {
     pub id: WorkspaceId,
     pub name: NonEmptyText,
     pub repo_root: String,
-    pub boss_familiarity: Option<BossFamiliarity>,
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<NonEmptyText>,
 }

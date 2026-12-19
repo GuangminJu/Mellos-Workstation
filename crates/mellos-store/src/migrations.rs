@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// The only earlier schema that was ever installed; older development schemas are not migrated.
 const OLDEST_MIGRATABLE_VERSION: u32 = 3;
@@ -14,7 +14,6 @@ CREATE TABLE workspaces (
     repo_root TEXT NOT NULL UNIQUE,
     emergency_brake_active INTEGER NOT NULL DEFAULT 0,
     emergency_brake_reason TEXT,
-    boss_familiarity_percent INTEGER,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );";
@@ -75,6 +74,9 @@ DROP TABLE build_runs;
 ALTER TABLE workspaces DROP COLUMN active_branch;
 ALTER TABLE workspaces DROP COLUMN participation_mode;";
 
+const DROP_BOSS_FAMILIARITY_SQL: &str =
+    "ALTER TABLE workspaces DROP COLUMN boss_familiarity_percent;";
+
 pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -105,7 +107,9 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             tx.execute_batch(CREATE_SESSIONS_SQL)?;
             tx.execute_batch(MIGRATE_V3_COPY_SESSIONS_SQL)?;
             tx.execute_batch(CREATE_MESSAGES_SQL)?;
+            tx.execute_batch(DROP_BOSS_FAMILIARITY_SQL)?;
         }
+        4 => tx.execute_batch(DROP_BOSS_FAMILIARITY_SQL)?,
         _ => {
             return Err(StoreError::UnsupportedSchemaVersion {
                 found,

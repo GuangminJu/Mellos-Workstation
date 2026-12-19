@@ -14,7 +14,7 @@ this file, this file is right and the other text is to be deleted.
    the recent messages between units.
 4. An emergency stop that tells every agent to stop.
 
-Kept because the BOSS asked for them separately: interface language, BOSS familiarity, the
+Kept because the BOSS asked for them separately: interface language, the
 background daemon with tray icon, and right-click "open in Mellos".
 
 Rules an agent can follow are told to it in its session brief. Mellos does not check them.
@@ -74,7 +74,7 @@ agent gets the same text typed as its first message. The brief says, in this ord
   assignments, `tell_peer` for what a peer should know now; answer what you can answer yourself, and pass up what you cannot, with your own
   view attached; the root asks the BOSS in its terminal;
 - to call `report_status` when what it is doing changes;
-- the BOSS profile lines (language, familiarity) from `BossProfile::agent_instructions`;
+- the BOSS profile lines (language) from `BossLanguage::agent_instruction`;
 - that an emergency stop message means stop and wait for the BOSS;
 - the path of the `mellos` command.
 
@@ -90,7 +90,6 @@ agent gets the same text typed as its first message. The brief says, in this ord
 | `GET /api/v1/workspaces` | | `{ "workspaces": [WorkspaceSummary] }` |
 | `POST /api/v1/workspaces/open` | unchanged | unchanged |
 | `GET /api/v1/workspaces/{id}/tree` | | `TreeSnapshot` |
-| `PUT /api/v1/workspaces/{id}/boss-familiarity` | `{ "percent": 0..100 \| null }` | unchanged |
 | `PUT /api/v1/workspaces/{id}/emergency-brake` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "mission" }` | `{ "node_id" }` |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/wake` | unchanged | unchanged |
@@ -105,7 +104,6 @@ Every other path that existed before is gone.
 ```jsonc
 // WorkspaceSummary
 { "id", "name", "repo_root",
-  "boss_familiarity": 0..100 | null,
   "emergency_brake_active": bool, "emergency_brake_reason": string | null }
 
 // TreeSnapshot
@@ -152,15 +150,15 @@ messages between units are held and are delivered when it is released.
 
 ## Store
 
-SQLite keeps workspaces (id, name, repo root, emergency stop, BOSS familiarity), each unit's
+SQLite keeps workspaces (id, name, repo root, emergency stop), each unit's
 last session (what is needed to continue it and to show its state after a restart), and
 messages. A migration removes the tables and columns of removed features from an existing
-database and keeps the workspaces and their familiarity setting.
+database and keeps the workspaces.
 
 ## Interface
 
 One view: the unit tree on the left, the selected unit's terminal in the middle, and on the
 right the selected unit's status, its recent messages, and its charter. The tree shows for
 each unit its agent, whether it is running, and its status summary. The top bar holds the
-workspace selector, the familiarity selector, the emergency stop, and the language selector.
+workspace selector, the emergency stop, and the language selector.
 The quick popup window stays. Every text goes through `t()` with a Chinese entry.

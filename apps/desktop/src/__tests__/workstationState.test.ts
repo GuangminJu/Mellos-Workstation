@@ -41,7 +41,6 @@ const TREE: TreeSnapshot = {
     id: WS,
     name: 'GTA7',
     repo_root: 'C:/GTA7',
-    boss_familiarity: null,
     emergency_brake_active: false,
     emergency_brake_reason: null,
   },
