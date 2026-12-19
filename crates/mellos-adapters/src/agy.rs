@@ -14,6 +14,12 @@ use crate::capabilities::AdapterCapabilities;
 /// `--dangerously-skip-permissions` never prompts, `--sandbox` restricts the terminal, and
 /// `--continue` resumes the most recent conversation of the current directory (verified by
 /// running it in two directories). `--settings` accepts neither `hooks` nor `mcpServers`.
+///
+/// In a directory it has not seen, `agy` 1.6.1 opens on a "Do you trust the contents of this
+/// project?" menu even with `--dangerously-skip-permissions`, and nothing typed into the
+/// terminal reaches the agent until a person answers it. The answer is the `trustedWorkspaces`
+/// setting, which matches only the directory spelled the way Windows reports it (backslashes);
+/// given through `--settings` it applies to this session and is not saved.
 #[derive(Debug, Clone)]
 pub struct AgyAdapter {
     program: PathBuf,
@@ -63,6 +69,13 @@ impl AgentAdapter for AgyAdapter {
         if request.start_mode == SessionStartMode::ContinueLastInDir {
             args.push("--continue".to_owned());
         }
+        args.push("--settings".to_owned());
+        args.push(
+            serde_json::json!({
+                "trustedWorkspaces": [request.working_dir.display().to_string().replace('/', "\\")],
+            })
+            .to_string(),
+        );
 
         let spec = LaunchSpec {
             agent: AgentKind::Agy,
