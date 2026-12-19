@@ -11,6 +11,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { TreeNode, UnmanagedDir } from '../domain/topology';
+import { t } from '../i18n/translate';
 
 export type ContextMenuTarget =
   | { readonly kind: 'managed'; readonly node: TreeNode }
@@ -81,7 +82,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Terminal size={13} />
-          Open / Focus Live Conversation
+          {t('Open / Focus Live Conversation')}
         </span>
       </button>
 
@@ -92,7 +93,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <ArrowUpRight size={13} />
-          Open Quick Popup
+          {t('Open Quick Popup')}
         </span>
       </button>
 
@@ -106,7 +107,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <FolderPlus size={13} />
-          Create Managed Subdir…
+          {t('Create Managed Subdir…')}
         </span>
       </button>
 
@@ -117,7 +118,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <SlidersHorizontal size={13} />
-          Designate Node Mode…
+          {t('Designate Node Mode…')}
         </span>
       </button>
 
@@ -129,7 +130,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Crown size={13} />
-          Split into Child Units…
+          {t('Split into Child Units…')}
         </span>
       </button>
 
@@ -143,7 +144,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Repeat2 size={13} />
-          Switch Agent / Failover…
+          {t('Switch Agent / Failover…')}
         </span>
       </button>
 
@@ -155,7 +156,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <RefreshCw size={13} />
-          Graceful Handoff (≤10 lines)
+          {t('Graceful Handoff (≤10 lines)')}
         </span>
       </button>
 
@@ -167,7 +168,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Volume2 size={13} />
-          {isManaged && target.node.watch_voice ? 'Disable Voice Watch' : 'Enable Voice Watch'}
+          {isManaged && target.node.watch_voice ? t('Disable Voice Watch') : t('Enable Voice Watch')}
         </span>
       </button>
 
@@ -180,7 +181,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <Trash2 size={13} />
-          Request Delete…
+          {t('Request Delete…')}
         </span>
       </button>
     </div>

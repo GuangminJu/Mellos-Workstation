@@ -8,6 +8,7 @@ import type {
   TreeNode,
   UnmanagedDir,
 } from '../domain/topology';
+import { t } from '../i18n/translate';
 
 export type NodeModalState =
   | { readonly kind: 'create_subdir'; readonly parent: TreeNode }
@@ -100,7 +101,7 @@ function buildModeConfig(
       if (!parsedTs.ok || Number.isNaN(Date.parse(parsedTs.value))) {
         return {
           ok: false,
-          error: 'Sandbox expiry must be a valid RFC 3339 UTC timestamp (or blank).',
+          error: t('Sandbox expiry must be a valid RFC 3339 UTC timestamp (or blank).'),
         };
       }
       return {
@@ -146,7 +147,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
       switch (modal.kind) {
         case 'create_subdir': {
           if (!name.trim()) {
-            setValidationError('Subdirectory name is required.');
+            setValidationError(t('Subdirectory name is required.'));
             return;
           }
           const built = buildModeConfig(mode, expiresAt);
@@ -159,8 +160,8 @@ export function NodeActionModal(props: NodeActionModalProps) {
             name: name.trim(),
             modeConfig: built.config,
             agent: mode === 'frozen' ? null : agent,
-            mission: mode === 'frozen' ? null : mission.trim() || `Owned directory unit ${name.trim()}`,
-            nonGoals: mode === 'frozen' ? null : nonGoals.trim() || 'No out-of-scope edits',
+            mission: mode === 'frozen' ? null : mission.trim() || t('Owned directory unit {name}', { name: name.trim() }),
+            nonGoals: mode === 'frozen' ? null : nonGoals.trim() || t('No out-of-scope edits'),
           });
           onClose();
           break;
@@ -176,7 +177,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
             displayName: name.trim() || modal.initialName,
             modeConfig: built.config,
             agent: mode === 'frozen' ? null : agent,
-            mission: mode === 'frozen' ? null : mission.trim() || 'Designated directory boundary',
+            mission: mode === 'frozen' ? null : mission.trim() || t('Designated directory boundary'),
           });
           onClose();
           break;
@@ -187,7 +188,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
             childSubdir: childSubdir.trim() || 'Core',
             childDisplayName: childSubdir.trim() || 'Core',
             childAgent: agent,
-            childMission: mission.trim() || 'Focused leaf implementation',
+            childMission: mission.trim() || t('Focused leaf implementation'),
           });
           onClose();
           break;
@@ -244,15 +245,15 @@ export function NodeActionModal(props: NodeActionModalProps) {
       <div className="modal-panel" onMouseDown={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <span>
-            {modal.kind === 'create_subdir' && `Create Managed Subdir under ${modal.parent.display_name}`}
-            {modal.kind === 'designate_mode' && `Designate Mode · ${modal.relDir}`}
-            {modal.kind === 'promote_leaf' && `Split ${modal.node.display_name} into child units`}
-            {modal.kind === 'switch_agent' && `Switch Agent / Failover · ${modal.node.display_name}`}
-            {modal.kind === 'handoff' && `Graceful Handoff · ${modal.node.display_name}`}
-            {modal.kind === 'request_delete' && `Request Delete · ${modal.targetRelPath}`}
-            {modal.kind === 'ptt_dictation' && 'Push-to-Talk Voice Command (Win+H / ASR)'}
+            {modal.kind === 'create_subdir' && t('Create Managed Subdir under {name}', { name: modal.parent.display_name })}
+            {modal.kind === 'designate_mode' && t('Designate Mode · {path}', { path: modal.relDir })}
+            {modal.kind === 'promote_leaf' && t('Split {name} into child units', { name: modal.node.display_name })}
+            {modal.kind === 'switch_agent' && t('Switch Agent / Failover · {name}', { name: modal.node.display_name })}
+            {modal.kind === 'handoff' && t('Graceful Handoff · {name}', { name: modal.node.display_name })}
+            {modal.kind === 'request_delete' && t('Request Delete · {path}', { path: modal.targetRelPath })}
+            {modal.kind === 'ptt_dictation' && t('Push-to-Talk Voice Command (Win+H / ASR)')}
           </span>
-          <button type="button" className="btn icon-only sm" onClick={onClose} aria-label="Close modal">
+          <button type="button" className="btn icon-only sm" onClick={onClose} aria-label={t('Close modal')}>
             <X size={13} />
           </button>
         </div>
@@ -261,7 +262,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
           {(modal.kind === 'create_subdir' || modal.kind === 'designate_mode') && (
             <>
               <label className="field-label">
-                {modal.kind === 'create_subdir' ? 'Subdirectory Name' : 'Display Name'}
+                {modal.kind === 'create_subdir' ? t('Subdirectory Name') : t('Display Name')}
                 <input
                   type="text"
                   className="studio-input"
@@ -272,22 +273,22 @@ export function NodeActionModal(props: NodeActionModalProps) {
               </label>
 
               <label className="field-label">
-                Explicit Directory Mode
+                {t('Explicit Directory Mode')}
                 <select
                   className="control-select"
                   value={mode}
                   onChange={(event) => setMode(event.target.value as DirectoryModeName)}
                 >
-                  <option value="unit">Unit — Owns its own files; a manager once it has child units</option>
-                  <option value="contract">Contract — Shared APIs, changes require approval</option>
-                  <option value="frozen">Frozen — Read-only / ignored (no AI)</option>
-                  <option value="sandbox">Sandbox — Isolated prototype (forbidden in formal deps)</option>
+                  <option value="unit">{t('Unit — Owns its own files; a manager once it has child units')}</option>
+                  <option value="contract">{t('Contract — Shared APIs, changes require approval')}</option>
+                  <option value="frozen">{t('Frozen — Read-only / ignored (no AI)')}</option>
+                  <option value="sandbox">{t('Sandbox — Isolated prototype (forbidden in formal deps)')}</option>
                 </select>
               </label>
 
               {mode !== 'frozen' && (
                 <label className="field-label">
-                  Bound Agent
+                  {t('Bound Agent')}
                   <select
                     className="control-select"
                     value={agent}
@@ -303,7 +304,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
 
               {mode === 'sandbox' && (
                 <label className="field-label">
-                  Sandbox Expiry (RFC 3339 UTC)
+                  {t('Sandbox Expiry (RFC 3339 UTC)')}
                   <input
                     type="text"
                     className="studio-input mono"
@@ -315,10 +316,10 @@ export function NodeActionModal(props: NodeActionModalProps) {
 
               {mode !== 'frozen' && (
                 <label className="field-label">
-                  Core Mission
+                  {t('Core Mission')}
                   <textarea
                     className="studio-textarea"
-                    placeholder="What responsibility does this directory own?"
+                    placeholder={t('What responsibility does this directory own?')}
                     value={mission}
                     onChange={(event) => setMission(event.target.value)}
                   />
@@ -327,11 +328,11 @@ export function NodeActionModal(props: NodeActionModalProps) {
 
               {modal.kind === 'create_subdir' && mode !== 'frozen' && (
                 <label className="field-label">
-                  Non-Goals
+                  {t('Non-Goals')}
                   <input
                     type="text"
                     className="studio-input"
-                    placeholder="What must this directory never touch?"
+                    placeholder={t('What must this directory never touch?')}
                     value={nonGoals}
                     onChange={(event) => setNonGoals(event.target.value)}
                   />
@@ -343,7 +344,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
           {modal.kind === 'promote_leaf' && (
             <>
               <label className="field-label">
-                Child Unit Subdirectory
+                {t('Child Unit Subdirectory')}
                 <input
                   type="text"
                   className="studio-input"
@@ -352,7 +353,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
                 />
               </label>
               <label className="field-label">
-                Child Unit Agent
+                {t('Child Unit Agent')}
                 <select
                   className="control-select"
                   value={agent}
@@ -370,10 +371,10 @@ export function NodeActionModal(props: NodeActionModalProps) {
           {modal.kind === 'switch_agent' && (
             <>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Automatically writes a ≤10-line <code>HANDOFF.md</code>, terminates the current PTY, and launches the target agent carrying forward active work orders.
+                {t('Automatically writes a ≤10-line ')}<code>HANDOFF.md</code>{t(', terminates the current PTY, and launches the target agent carrying forward active work orders.')}
               </div>
               <label className="field-label">
-                Target Agent (Failover Hot-Swap)
+                {t('Target Agent (Failover Hot-Swap)')}
                 <select
                   className="control-select"
                   value={agent}
@@ -386,7 +387,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
                 </select>
               </label>
               <label className="field-label">
-                Reason
+                {t('Reason')}
                 <input
                   type="text"
                   className="studio-input"
@@ -401,7 +402,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
                   checked={persistToml}
                   onChange={(event) => setPersistToml(event.target.checked)}
                 />
-                Persist new default agent to <code>.mellos/node.toml</code>
+                {t('Persist new default agent to ')}<code>.mellos/node.toml</code>
               </label>
             </>
           )}
@@ -409,11 +410,11 @@ export function NodeActionModal(props: NodeActionModalProps) {
           {modal.kind === 'handoff' && (
             <>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Leave blank for daemon auto-extraction, or enter up to 10 concise lines for <code>HANDOFF.md</code>.
+                {t('Leave blank for daemon auto-extraction, or enter up to 10 concise lines for ')}<code>HANDOFF.md</code>{t('.')}
               </div>
               <textarea
                 className="studio-textarea mono"
-                placeholder="Objective: ...\nCompleted: ...\nNext: ..."
+                placeholder={t('Objective: ...\\nCompleted: ...\\nNext: ...')}
                 value={handoffText}
                 onChange={(event) => setHandoffText(event.target.value)}
               />
@@ -423,7 +424,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
                   checked={autoRestart}
                   onChange={(event) => setAutoRestart(event.target.checked)}
                 />
-                Start fresh session immediately with <code>HANDOFF.md</code> injected
+                {t('Start fresh session immediately with ')}<code>HANDOFF.md</code>{t(' injected')}
               </label>
             </>
           )}
@@ -431,13 +432,13 @@ export function NodeActionModal(props: NodeActionModalProps) {
           {modal.kind === 'request_delete' && (
             <>
               <div style={{ fontSize: 12, color: '#fca5a5' }}>
-                Non-empty or managed directories ALWAYS require explicit BOSS confirmation in War Room before deletion executes.
+                {t('Non-empty or managed directories ALWAYS require explicit BOSS confirmation in War Room before deletion executes.')}
               </div>
               <label className="field-label">
-                Deletion Reason (required)
+                {t('Deletion Reason (required)')}
                 <textarea
                   className="studio-textarea"
-                  placeholder="Why should this directory be removed?"
+                  placeholder={t('Why should this directory be removed?')}
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
                 />
@@ -450,13 +451,13 @@ export function NodeActionModal(props: NodeActionModalProps) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
                 <Mic size={14} color="#38bdf8" />
                 <span>
-                  Press <strong>Win+H</strong> for native Windows voice typing or dictate a command routed with <code>[WHO: BOSS | TRIGGER: VoiceCommand]</code>.
+                  {t('Press ')}<strong>Win+H</strong>{t(' for native Windows voice typing or dictate a command routed with ')}<code>[WHO: BOSS | TRIGGER: VoiceCommand]</code>{t('.')}
                 </span>
               </div>
               <textarea
                 className="studio-textarea"
                 autoFocus
-                placeholder="e.g., Tell GameCore to pause the slot patch and extract a generic modifier table."
+                placeholder={t('e.g., Tell GameCore to pause the slot patch and extract a generic modifier table.')}
                 value={transcript}
                 onChange={(event) => setTranscript(event.target.value)}
               />
@@ -469,7 +470,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
 
         <div className="modal-footer">
           <button type="button" className="btn" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </button>
           <button
             type="button"
@@ -477,7 +478,7 @@ export function NodeActionModal(props: NodeActionModalProps) {
             disabled={busy}
             onClick={() => void handleSubmit()}
           >
-            {modal.kind === 'request_delete' ? 'Submit Delete Request' : 'Confirm'}
+            {modal.kind === 'request_delete' ? t('Submit Delete Request') : t('Confirm')}
           </button>
         </div>
       </div>

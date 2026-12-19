@@ -5,6 +5,7 @@ use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_core::data::daemon_location::{
     LOCAL_APP_DATA_ENV, RUNTIME_DIR_ENV, RuntimeDirUnknown, runtime_dir_from,
 };
+use mellos_core::data::language::{BossLanguage, UnsupportedLanguage};
 use mellos_core::data::secret::DaemonKey;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_store::workspaces::WorkspaceId;
@@ -25,6 +26,12 @@ pub const DAEMON_PRIVATE_ENV: [&str; 2] = ["MELLOS_DAEMON_KEY", RUNTIME_DIR_ENV]
 pub enum RuntimeFileError {
     #[error(transparent)]
     RuntimeDirUnknown(#[from] RuntimeDirUnknown),
+    #[error("'{path}' does not hold a language Mellos supports: {source}")]
+    StoredLanguage {
+        path: String,
+        #[source]
+        source: UnsupportedLanguage,
+    },
     #[error("I/O failure at '{path}': {source}")]
     Io {
         path: String,
@@ -81,6 +88,7 @@ pub struct RuntimePaths {
     pub db_path: PathBuf,
     pub tmp_dir: PathBuf,
     pub worktrees_dir: PathBuf,
+    pub boss_language_path: PathBuf,
 }
 
 impl RuntimePaths {
@@ -103,8 +111,33 @@ impl RuntimePaths {
             db_path: data_dir.join("mellos.db"),
             tmp_dir: data_dir.join("tmp"),
             worktrees_dir: data_dir.join("worktrees"),
+            boss_language_path: data_dir.join("language"),
             data_dir,
         }
+    }
+
+    /// The language the BOSS chose, or `None` when none has been chosen on this machine yet.
+    pub fn load_boss_language(&self) -> Result<Option<BossLanguage>, RuntimeFileError> {
+        let raw = match fs::read_to_string(&self.boss_language_path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(RuntimeFileError::Io {
+                    path: self.boss_language_path.display().to_string(),
+                    source,
+                });
+            }
+        };
+        BossLanguage::parse(&raw)
+            .map(Some)
+            .map_err(|source| RuntimeFileError::StoredLanguage {
+                path: self.boss_language_path.display().to_string(),
+                source,
+            })
+    }
+
+    pub fn save_boss_language(&self, language: BossLanguage) -> Result<(), RuntimeFileError> {
+        atomic_write_bytes(&self.boss_language_path, language.tag().as_bytes())
     }
 
     pub fn ensure_dirs(&self) -> Result<(), RuntimeFileError> {

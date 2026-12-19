@@ -14,6 +14,8 @@ import {
 } from './components/TreeContextMenu';
 import type { NodeId } from './domain/identifiers';
 import type { TreeNode } from './domain/topology';
+import { saveLanguage } from './i18n/languageSetting';
+import { t } from './i18n/translate';
 import type { AppLaunchRoute, MainViewKind } from './rules/launchMode';
 import { deriveTriageQueue } from './rules/triageDerivation';
 import { MAX_WEBGL_CONTEXTS, WebglContextPool } from './terminal/webglPool';
@@ -266,13 +268,19 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           setModal({ kind: 'ptt_dictation', focusedNodeId: state.selectedNodeId })
         }
         onToggleEmergencyBrake={() => void session.toggleEmergencyBrake()}
+        onChangeLanguage={(language) => {
+          void saveLanguage(language).then((saved) => {
+            if (saved.ok) window.location.reload();
+            else session.reportError(saved.error);
+          });
+        }}
       />
 
       {state.tree?.workspace.emergency_brake_active && (
         <div className="connection-banner brake">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
             <OctagonAlert size={14} />
-            EMERGENCY BRAKE ENGAGED — Agents were told to stop; agent-to-agent messages and work order completion are held. Agent processes keep running.
+            {t('EMERGENCY BRAKE ENGAGED — Agents were told to stop; agent-to-agent messages and work order completion are held. Agent processes keep running.')}
             {state.tree.workspace.emergency_brake_reason
               ? ` (${state.tree.workspace.emergency_brake_reason})`
               : ''}
@@ -282,7 +290,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             className="btn sm danger"
             onClick={() => void session.toggleEmergencyBrake()}
           >
-            Release Brake
+            {t('Release Brake')}
           </button>
         </div>
       )}
@@ -291,18 +299,18 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         <div className="connection-banner offline">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
             <WifiOff size={14} />
-            {state.connectionDetail ?? 'Disconnected from mellosd.'}
+            {state.connectionDetail ?? t('Disconnected from mellosd.')}
           </span>
           <button type="button" className="btn sm" onClick={session.retryConnection}>
             <RefreshCw size={12} />
-            Retry
+            {t('Retry')}
           </button>
         </div>
       )}
 
       {state.connectionPhase === 'connecting' && (
         <div className="connection-banner connecting">
-          <span>{state.connectionDetail ?? 'Connecting to mellosd control plane…'}</span>
+          <span>{state.connectionDetail ?? t('Connecting to mellosd control plane…')}</span>
         </div>
       )}
 
@@ -314,10 +322,12 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           <div className="studio-layout">
             <aside className="studio-left-pane">
               <div className="pane-header">
-                <span className="pane-title">Living Pulse Tree</span>
+                <span className="pane-title">{t('Living Pulse Tree')}</span>
                 <span className="pill slate tabular" style={{ height: 20, fontSize: 10 }}>
-                  {state.tree?.workspace.active_agent_count ?? 0}/
-                  {state.tree?.workspace.max_active_agents ?? 4} live
+                  {t('{active}/{max} live', {
+                    active: state.tree?.workspace.active_agent_count ?? 0,
+                    max: state.tree?.workspace.max_active_agents ?? 4,
+                  })}
                 </span>
               </div>
               <div className="pane-scroll">
@@ -464,7 +474,7 @@ function GovernanceBanner({ session }: { readonly session: WorkstationSession })
         <div className="connection-banner preview">
           <span>{tree.disk_config_pending}</span>
           <button type="button" className="btn sm" onClick={() => void session.applyDiskGovernance()}>
-            Apply
+            {t('Apply')}
           </button>
         </div>
       )}
@@ -482,7 +492,7 @@ function NoticeBanner({ session }: { readonly session: WorkstationSession }) {
         type="button"
         className="btn icon-only sm"
         onClick={session.clearNotice}
-        aria-label="Dismiss notification"
+        aria-label={t('Dismiss notification')}
       >
         <X size={12} />
       </button>

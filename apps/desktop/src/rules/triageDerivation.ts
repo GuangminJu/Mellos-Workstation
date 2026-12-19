@@ -2,6 +2,7 @@ import type { DirectoryDeleteApproval, Thought, Waiver } from '../domain/governa
 import type { IsoTimestamp, NodeId } from '../domain/identifiers';
 import type { MetricsBundle } from '../domain/telemetry';
 import type { DependencyEdge, NodeDiffGateSnapshot, TreeNode } from '../domain/topology';
+import { t } from '../i18n/translate';
 
 export type TriageCategory =
   | 'red_alert'
@@ -146,8 +147,8 @@ export function deriveTriageQueue(input: {
         nodeId: thought.node_id,
         nodeDisplayName: thought.node_display_name,
         title: thought.conflict_context
-          ? `Conflict: ${thought.conflict_context.work_order_title}`
-          : `Red Alert · ${thought.category.replace(/_/g, ' ')}`,
+          ? t('Conflict: {title}', { title: thought.conflict_context.work_order_title })
+          : t('Red Alert · {category}', { category: thought.category.replace(/_/g, ' ') }),
         summary: thought.summary,
         createdAt: thought.updated_at,
         thought,
@@ -159,7 +160,7 @@ export function deriveTriageQueue(input: {
         severity: 'high',
         nodeId: thought.node_id,
         nodeDisplayName: thought.node_display_name,
-        title: `Yellow Review · ${thought.category.replace(/_/g, ' ')}`,
+        title: t('Yellow Review · {category}', { category: thought.category.replace(/_/g, ' ') }),
         summary: thought.summary,
         createdAt: thought.updated_at,
         thought,
@@ -177,8 +178,16 @@ export function deriveTriageQueue(input: {
       nodeDisplayName:
         nodeNameMap.get(approval.target_node_id ?? approval.requested_by_node) ??
         approval.target_rel_path,
-      title: `Delete Directory: ${approval.target_rel_path}`,
-      summary: `${approval.file_count} files (${approval.is_managed ? 'managed node' : 'non-empty dir'}) — ${approval.reason}`,
+      title: t('Delete Directory: {path}', { path: approval.target_rel_path }),
+      summary: approval.is_managed
+        ? t('{count} files (managed node) — {reason}', {
+            count: approval.file_count,
+            reason: approval.reason,
+          })
+        : t('{count} files (non-empty dir) — {reason}', {
+            count: approval.file_count,
+            reason: approval.reason,
+          }),
       createdAt: approval.created_at,
       approval,
     });
@@ -194,8 +203,8 @@ export function deriveTriageQueue(input: {
       nodeDisplayName: nodeNameMap.get(waiver.node_id) ?? waiver.node_id,
       title:
         waiver.status === 'expired'
-          ? `Expired Waiver: ${waiver.rule}`
-          : `Waiver Request: ${waiver.rule}`,
+          ? t('Expired Waiver: {rule}', { rule: waiver.rule })
+          : t('Waiver Request: {rule}', { rule: waiver.rule }),
       summary: waiver.reason,
       createdAt: waiver.created_at,
       waiver,
@@ -214,12 +223,12 @@ export function deriveTriageQueue(input: {
         nodeDisplayName: nodeNameMap.get(nodeId) ?? nodeId,
         title:
           diffGate.sandbox_violations.length > 0
-            ? 'Sandbox Isolation Violation'
-            : 'Scope Gate Violation',
+            ? t('Sandbox Isolation Violation')
+            : t('Scope Gate Violation'),
         summary:
           diffGate.sandbox_violations[0] ??
           diffGate.violations[0] ??
-          'Modified files outside owned directory boundary',
+          t('Modified files outside owned directory boundary'),
         createdAt: fallbackTimestamp,
         violations: diffGate.violations,
         sandboxViolations: diffGate.sandbox_violations,
@@ -236,8 +245,15 @@ export function deriveTriageQueue(input: {
       severity: 'critical',
       nodeId: edge.from_node,
       nodeDisplayName: nodeNameMap.get(edge.from_node) ?? edge.from_node,
-      title: `Illegal Dependency -> ${nodeNameMap.get(edge.to_node) ?? edge.to_node}`,
-      summary: edge.reason ?? `Unauthorized reference from ${edge.from_node} to ${edge.to_node}`,
+      title: t('Illegal Dependency -> {node}', {
+        node: nodeNameMap.get(edge.to_node) ?? edge.to_node,
+      }),
+      summary:
+        edge.reason ??
+        t('Unauthorized reference from {from} to {to}', {
+          from: edge.from_node,
+          to: edge.to_node,
+        }),
       createdAt: fallbackTimestamp,
       violations: [edge.reason ?? `${edge.from_node} -> ${edge.to_node}`],
       sandboxViolations: [],
@@ -259,7 +275,7 @@ export function deriveTriageQueue(input: {
         summary:
           node.gate_state.kind === 'soft_paused'
             ? node.gate_state.reason
-            : 'Agent session is waiting for BOSS review or confirmation.',
+            : t('Agent session is waiting for BOSS review or confirmation.'),
         createdAt: fallbackTimestamp,
         node,
       });

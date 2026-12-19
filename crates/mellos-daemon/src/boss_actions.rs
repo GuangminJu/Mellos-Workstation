@@ -33,6 +33,7 @@ use crate::session_lifecycle::WakeNodeRequest;
 use crate::workspace_loader::{
     node_abs_dir, write_charter_md, write_node_toml, write_project_toml,
 };
+use mellos_core::data::language::BossLanguage;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SetNodeModeRequest {
@@ -1333,4 +1334,27 @@ pub(crate) fn resolve_attachment_paths(
         }
     }
     image_paths
+}
+
+impl Orchestrator {
+    #[must_use]
+    pub fn boss_language(&self) -> Option<BossLanguage> {
+        *self
+            .boss_language
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records the BOSS's language. Agents read it when they start: in the brief of a new
+    /// session and in the resume notice of a continued one.
+    pub fn set_boss_language(&self, language: BossLanguage) -> Result<(), ApiError> {
+        self.paths
+            .save_boss_language(language)
+            .map_err(|err| ApiError::internal(format!("cannot save the language: {err}")))?;
+        *self
+            .boss_language
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(language);
+        Ok(())
+    }
 }

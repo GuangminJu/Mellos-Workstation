@@ -66,6 +66,10 @@ fn health_and_ticket_routes() -> Router<Arc<Orchestrator>> {
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/auth/ws-ticket", post(ws_ticket_handler))
         .route("/api/v1/daemon/stop", post(stop_daemon_handler))
+        .route(
+            "/api/v1/settings/language",
+            get(get_language_handler).put(put_language_handler),
+        )
 }
 
 /// §3.2 Workspaces & Tree Topology
@@ -323,6 +327,31 @@ async fn stop_daemon_handler(
     orch.auth().authenticate_boss(&headers)?;
     orch.request_stop();
     Ok(Json(json!({ "stopping": true })))
+}
+
+async fn get_language_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    Ok(Json(json!({ "language": orch.boss_language() })))
+}
+
+#[derive(serde::Deserialize)]
+struct PutLanguageRequest {
+    language: String,
+}
+
+async fn put_language_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Json(req): Json<PutLanguageRequest>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let language = mellos_core::data::language::BossLanguage::parse(&req.language)
+        .map_err(|err| ApiError::invalid_request(err.to_string()))?;
+    orch.set_boss_language(language)?;
+    Ok(Json(json!({ "language": language })))
 }
 
 async fn list_workspaces_handler(

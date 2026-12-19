@@ -1,5 +1,6 @@
 import type { DaemonKey } from '../domain/identifiers';
 import { err, ok, type Result } from '../domain/result';
+import { t } from '../i18n/translate';
 import { asRecord, type DecodeError } from './decodePrimitives';
 
 export type ApiError =
@@ -27,11 +28,14 @@ export interface HttpTransport {
 export function formatApiError(error: ApiError): string {
   switch (error.kind) {
     case 'network':
-      return `Daemon offline (${error.message})`;
+      return t('Daemon offline ({message})', { message: error.message });
     case 'http':
       return `${error.code}: ${error.message}`;
     case 'decode':
-      return `Wire decode mismatch at ${error.detail.path} (expected ${error.detail.expected})`;
+      return t('Wire decode mismatch at {path} (expected {expected})', {
+        path: error.detail.path,
+        expected: error.detail.expected,
+      });
   }
 }
 
@@ -74,7 +78,7 @@ export function createHttpTransport(options: {
       } catch (networkErr) {
         return err({
           kind: 'network',
-          message: networkErr instanceof Error ? networkErr.message : 'Unable to reach mellosd',
+          message: networkErr instanceof Error ? networkErr.message : t('Unable to reach mellosd'),
         });
       }
 

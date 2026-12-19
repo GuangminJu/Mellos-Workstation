@@ -147,6 +147,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
     let paths = RuntimePaths::resolve(options.data_dir)?;
     let instance_lock = paths.acquire_instance_lock()?;
     let daemon_key = paths.load_or_create_daemon_key()?;
+    let boss_language = paths.load_boss_language()?;
     let store = StoreConnection::open(&paths.db_path)?;
 
     let listener = bind_loopback_listener(options.port, options.fallback_ephemeral_port).await?;
@@ -189,6 +190,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
         mellos_bin,
         watch_tx,
         tts_worker,
+        boss_language,
     }));
 
     orchestrator.restore_persisted_workspaces()?;

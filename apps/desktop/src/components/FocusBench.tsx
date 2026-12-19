@@ -18,6 +18,7 @@ import type { Thought } from '../domain/governance';
 import type { NodeId } from '../domain/identifiers';
 import { nodeStanding } from '../domain/topology';
 import type { BoundaryLevel, TreeNode } from '../domain/topology';
+import { t } from '../i18n/translate';
 import {
   extractClipboardImageFile,
   formatByteSize,
@@ -76,11 +77,11 @@ function boundaryPillClass(level: BoundaryLevel): string {
 function boundaryLabel(level: BoundaryLevel): string {
   switch (level) {
     case 'strict':
-      return 'Strict';
+      return t('Strict');
     case 'guarded':
-      return 'Guarded';
+      return t('Guarded');
     case 'audited':
-      return 'Audited';
+      return t('Audited');
   }
 }
 
@@ -126,7 +127,11 @@ export function FocusBench(props: FocusBenchProps) {
       const draft = await readFileAsScreenshotDraft(file);
       setBossScreenshots((prev) => [...prev, draft]);
     } catch (error) {
-      onError(`Pasted screenshot is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+      onError(
+        t('Pasted screenshot is unreadable: {error}', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
     }
   }
 
@@ -138,7 +143,7 @@ export function FocusBench(props: FocusBenchProps) {
     try {
       const delivered = await onSendBossMessage(
         selectedNode,
-        trimmed || '[Screenshot attached by BOSS]',
+        trimmed || t('[Screenshot attached by BOSS]'),
         bossScreenshots,
       );
       if (delivered) {
@@ -155,7 +160,7 @@ export function FocusBench(props: FocusBenchProps) {
       <main className="studio-center-pane">
         <div className="empty-state" style={{ marginTop: 80 }}>
           <TerminalIcon size={24} />
-          <span>Select a directory node from the Living Pulse Tree to attach to its workspace.</span>
+          <span>{t('Select a directory node from the Living Pulse Tree to attach to its workspace.')}</span>
         </div>
       </main>
     );
@@ -196,7 +201,7 @@ export function FocusBench(props: FocusBenchProps) {
           <span
             className={`pill ${primaryStatus.renderer === 'webgl' ? 'cyan' : 'slate'}`}
             style={{ height: 20, fontSize: 10.5 }}
-            title="WebGL Context Pool (cap 4) with automatic DOM fallback on context loss"
+            title={t('WebGL Context Pool (cap 4) with automatic DOM fallback on context loss')}
           >
             {primaryStatus.renderer === 'webgl' ? 'WebGL' : 'DOM'}
           </span>
@@ -210,26 +215,26 @@ export function FocusBench(props: FocusBenchProps) {
               onClick={() => void onWakeNode(selectedNode.id)}
             >
               <Play size={11} />
-              Wake Session
+              {t('Wake Session')}
             </button>
           )}
           <button
             type="button"
             className={`btn sm ${splitActive ? 'primary' : ''}`}
-            title="Toggle side-by-side parent/child split terminal"
+            title={t('Toggle side-by-side parent/child split terminal')}
             onClick={onToggleSplit}
           >
             <Columns2 size={12} />
-            Split
+            {t('Split')}
           </button>
           <button
             type="button"
             className="btn sm"
-            title="Open compact always-on-top Quick Popup"
+            title={t('Open compact always-on-top Quick Popup')}
             onClick={() => onOpenPopup(selectedNode)}
           >
             <ArrowUpRight size={12} />
-            Popup
+            {t('Popup')}
           </button>
         </div>
       </div>
@@ -249,11 +254,17 @@ export function FocusBench(props: FocusBenchProps) {
           }}
         >
           <span>
-            Fresh session holding{' '}
-            {selectedNode.queued_terminal_messages > 0
-              ? `${selectedNode.queued_terminal_messages} queued message(s)`
-              : 'opening brief'}{' '}
-            until you confirm any CLI trust/startup screen in the terminal (press a key) or click Ready.
+            {t(
+              'Fresh session holding {held} until you confirm any CLI trust/startup screen in the terminal (press a key) or click Ready.',
+              {
+                held:
+                  selectedNode.queued_terminal_messages > 0
+                    ? t('{count} queued message(s)', {
+                        count: selectedNode.queued_terminal_messages,
+                      })
+                    : t('opening brief'),
+              },
+            )}
           </span>
           <button
             type="button"
@@ -261,7 +272,7 @@ export function FocusBench(props: FocusBenchProps) {
             onClick={() => void onConfirmTerminalReady(selectedNode.id)}
           >
             <Play size={11} />
-            Ready · Deliver
+            {t('Ready · Deliver')}
           </button>
         </div>
       )}
@@ -288,7 +299,10 @@ export function FocusBench(props: FocusBenchProps) {
               style={{ height: 26, background: '#0b0e14', borderBottomColor: 'var(--border-subtle)' }}
             >
               <span className="mono" style={{ fontSize: 11, color: '#7dd3fc' }}>
-                Split · {secondaryNode.display_name} ({secondaryNode.agent ?? 'no-agent'})
+                {t('Split · {name} ({agent})', {
+                  name: secondaryNode.display_name,
+                  agent: secondaryNode.agent ?? t('no-agent'),
+                })}
               </span>
               <span className="pill slate" style={{ height: 18, fontSize: 10 }}>
                 {secondaryNode.runtime_state}
@@ -311,11 +325,11 @@ export function FocusBench(props: FocusBenchProps) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span className="pill slate mono">
             <Cpu size={11} />
-            {selectedNode.agent ?? 'frozen / no AI'}
+            {selectedNode.agent ?? t('frozen / no AI')}
           </span>
           <span
             className={`pill ${boundaryPillClass(selectedNode.boundary_level)}`}
-            title="Honest boundary enforcement tier (Strict / Guarded / Audited)"
+            title={t('Honest boundary enforcement tier (Strict / Guarded / Audited)')}
           >
             <Shield size={11} />
             {boundaryLabel(selectedNode.boundary_level)}
@@ -325,10 +339,10 @@ export function FocusBench(props: FocusBenchProps) {
             {selectedNode.effective_git_mode}
           </span>
           {selectedNode.gate_state.kind === 'soft_paused' && (
-            <span className="pill red">Soft-Paused · Write Locked</span>
+            <span className="pill red">{t('Soft-Paused · Write Locked')}</span>
           )}
           {selectedNode.gate_state.kind === 'emergency_brake' && (
-            <span className="pill red">Emergency Brake Active</span>
+            <span className="pill red">{t('Emergency Brake Active')}</span>
           )}
           {selectedNode.has_handoff && <span className="pill violet">HANDOFF.md</span>}
         </div>
@@ -341,7 +355,7 @@ export function FocusBench(props: FocusBenchProps) {
             onClick={() => onOpenHandoff(selectedNode)}
           >
             <RefreshCw size={11} />
-            Handoff
+            {t('Handoff')}
           </button>
           <button
             type="button"
@@ -350,7 +364,7 @@ export function FocusBench(props: FocusBenchProps) {
             onClick={() => onOpenSwitchAgent(selectedNode)}
           >
             <Repeat2 size={11} />
-            Switch Agent
+            {t('Switch Agent')}
           </button>
         </div>
       </div>
@@ -369,7 +383,7 @@ export function FocusBench(props: FocusBenchProps) {
                   <span>{formatByteSize(shot.sizeBytes)}</span>
                   <button
                     type="button"
-                    aria-label="Remove screenshot"
+                    aria-label={t('Remove screenshot')}
                     style={{
                       border: 'none',
                       background: 'transparent',
@@ -396,8 +410,10 @@ export function FocusBench(props: FocusBenchProps) {
               disabled={isFrozen}
               placeholder={
                 isFrozen
-                  ? 'Frozen directory is strictly read-only'
-                  : `Send [WHO: BOSS] directive to ${selectedNode.display_name}… (Ctrl+V screenshot)`
+                  ? t('Frozen directory is strictly read-only')
+                  : t('Send [WHO: BOSS] directive to {name}… (Ctrl+V screenshot)', {
+                      name: selectedNode.display_name,
+                    })
               }
               value={bossMessage}
               onChange={(event) => setBossMessage(event.target.value)}
@@ -409,7 +425,7 @@ export function FocusBench(props: FocusBenchProps) {
                 }
               }}
             />
-            <span className="pill slate" title="Supports Ctrl+V screenshot paste">
+            <span className="pill slate" title={t('Supports Ctrl+V screenshot paste')}>
               <ImagePlus size={11} />
               Ctrl+V
             </span>
@@ -420,7 +436,7 @@ export function FocusBench(props: FocusBenchProps) {
               onClick={() => void submitBossBar()}
             >
               <Send size={12} />
-              Send
+              {t('Send')}
             </button>
           </div>
         </div>

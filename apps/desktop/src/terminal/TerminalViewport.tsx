@@ -5,6 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { DaemonClient } from '../api/daemonClient';
 import type { PtyId } from '../domain/identifiers';
+import { t } from '../i18n/translate';
 import { DirectPtySocket, type PtyStreamStatus } from './ptySocket';
 import { readSmartClipboardPayload } from './clipboardPaste';
 import { decideTerminalKeyAction } from './terminalInputPolicy';
@@ -249,10 +250,18 @@ export function TerminalViewport(props: TerminalViewportProps) {
           socket.sendResize(term.cols, term.rows);
         } else if (frame.type === 'PtyExited') {
           term.writeln(
-            `\r\n\x1b[38;5;214m[mellos] PTY exited (code=${frame.exit_code ?? 'n/a'}, reason=${frame.reason})\x1b[0m`,
+            `\r\n\x1b[38;5;214m[mellos] ${t('PTY exited (code={code}, reason={reason})', {
+              code: frame.exit_code ?? 'n/a',
+              reason: frame.reason,
+            })}\x1b[0m`,
           );
         } else if (frame.type === 'PtyError') {
-          term.writeln(`\r\n\x1b[38;5;203m[mellos] PTY error (${frame.code}): ${frame.message}\x1b[0m`);
+          term.writeln(
+            `\r\n\x1b[38;5;203m[mellos] ${t('PTY error ({code}): {message}', {
+              code: frame.code,
+              message: frame.message,
+            })}\x1b[0m`,
+          );
         }
       },
       onStatusChanged(status, detail) {

@@ -20,6 +20,7 @@ import {
 import { err, ok, type Result } from '../domain/result';
 import type { TreeNode } from '../domain/topology';
 import type { ParticipationMode, VoiceAnnouncePolicy } from '../domain/workspace';
+import { t } from '../i18n/translate';
 import type { AppLaunchRoute } from '../rules/launchMode';
 import type { PastedScreenshotDraft } from '../rules/screenshotClipboard';
 import {
@@ -92,7 +93,10 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
             : {
                 ...enterWorkspace(prev, workspaceId),
                 connectionPhase: 'offline',
-                connectionDetail: `Workspace ${workspaceId} tree failed to load: ${formatApiError(treeRes.error)}`,
+                connectionDetail: t('Workspace {workspace} tree failed to load: {error}', {
+                  workspace: workspaceId,
+                  error: formatApiError(treeRes.error),
+                }),
               },
         );
         return false;
@@ -104,12 +108,12 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         failures.push(`${label} (${formatApiError(res.error)})`);
         return empty;
       }
-      const thoughts = settle('thoughts', thoughtsRes, []);
-      const orders = settle('orders', ordersRes, { orders: [], groups: [] });
-      const waivers = settle('waivers', waiversRes, []);
-      const deleteApprovals = settle('delete approvals', deletesRes, []);
-      const timeline = settle('timeline', timelineRes, []);
-      const metrics = settle('metrics', metricsRes, null);
+      const thoughts = settle(t('thoughts'), thoughtsRes, []);
+      const orders = settle(t('orders'), ordersRes, { orders: [], groups: [] });
+      const waivers = settle(t('waivers'), waiversRes, []);
+      const deleteApprovals = settle(t('delete approvals'), deletesRes, []);
+      const timeline = settle(t('timeline'), timelineRes, []);
+      const metrics = settle(t('metrics'), metricsRes, null);
 
       const tree = treeRes.value;
       const chosenNode =
@@ -139,7 +143,10 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
                 failures.length > 0
                   ? {
                       kind: 'error',
-                      text: `Workspace ${workspaceId} failed to load: ${failures.join('; ')}`,
+                      text: t('Workspace {workspace} failed to load: {failures}', {
+                        workspace: workspaceId,
+                        failures: failures.join('; '),
+                      }),
                     }
                   : prev.lastNotice,
             },
@@ -189,7 +196,10 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
             ...prev,
             lastNotice: {
               kind: 'error',
-              text: `Ignored malformed event at ${path} (expected ${expected})`,
+              text: t('Ignored malformed event at {path} (expected {expected})', {
+                path,
+                expected,
+              }),
             },
           }));
         },
@@ -209,7 +219,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       setState((prev) => ({
         ...prev,
         connectionPhase: 'connecting',
-        connectionDetail: 'Connecting to local mellosd control plane (127.0.0.1)…',
+        connectionDetail: t('Connecting to local mellosd control plane (127.0.0.1)…'),
       }));
       const resolved = await resolveDaemonConnection();
       if (cancelled) return;
@@ -236,7 +246,10 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         setState((prev) => ({
           ...prev,
           connectionPhase: 'offline',
-          connectionDetail: `mellosd unreachable at ${config.baseUrl} — start mellosd or open ?preview=1 for UI inspection.`,
+          connectionDetail: t(
+            'mellosd unreachable at {url} — start mellosd or open ?preview=1 for UI inspection.',
+            { url: config.baseUrl },
+          ),
         }));
         return;
       }
@@ -438,7 +451,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     const client = clientRef.current;
     if (!wsId || !client) return;
     const nextActive = !(state.tree?.workspace.emergency_brake_active ?? false);
-    const reason = nextActive ? 'Engaged by BOSS from Top Command Bar' : null;
+    const reason = nextActive ? t('Engaged by BOSS from Top Command Bar') : null;
     const res = await client.setEmergencyBrake(wsId, {
       active: nextActive,
       reason,
@@ -515,7 +528,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       if (!uploaded.ok) {
         setState((prev) => ({
           ...prev,
-          lastNotice: { kind: 'error', text: `${uploaded.error}; ruling not sent.` },
+          lastNotice: { kind: 'error', text: t('{error}; ruling not sent.', { error: uploaded.error }) },
         }));
         return false;
       }
@@ -534,7 +547,9 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
             thoughts: prev.thoughts.map((t) => (t.id === thought.id ? res.value.thought : t)),
             lastNotice: {
               kind: 'info',
-              text: `Conflict ruled & synced to ${res.value.notified_nodes.join(', ')}.`,
+              text: t('Conflict ruled & synced to {nodes}.', {
+                nodes: res.value.notified_nodes.join(', '),
+              }),
             },
           }));
         } else {
@@ -552,7 +567,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         setState((prev) => ({
           ...prev,
           thoughts: prev.thoughts.map((t) => (t.id === thought.id ? res.value.thought : t)),
-          lastNotice: { kind: 'info', text: 'BOSS reply delivered and Soft-Pause lifted.' },
+          lastNotice: { kind: 'info', text: t('BOSS reply delivered and Soft-Pause lifted.') },
         }));
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
@@ -576,7 +591,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       if (!uploaded.ok) {
         setState((prev) => ({
           ...prev,
-          lastNotice: { kind: 'error', text: `${uploaded.error}; waiver not sent.` },
+          lastNotice: { kind: 'error', text: t('{error}; waiver not sent.', { error: uploaded.error }) },
         }));
         return false;
       }
@@ -600,7 +615,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
           waivers: res.value.created_waiver
             ? [res.value.created_waiver, ...prev.waivers]
             : prev.waivers,
-          lastNotice: { kind: 'info', text: 'BOSS waiver approved and persisted.' },
+          lastNotice: { kind: 'info', text: t('BOSS waiver approved and persisted.') },
         }));
       } else {
         setState((prev) => ({ ...prev, lastNotice: { kind: 'error', text: formatApiError(res.error) } }));
@@ -642,7 +657,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       if (!uploaded.ok) {
         setState((prev) => ({
           ...prev,
-          lastNotice: { kind: 'error', text: `${uploaded.error}; message not sent.` },
+          lastNotice: { kind: 'error', text: t('{error}; message not sent.', { error: uploaded.error }) },
         }));
         return false;
       }
@@ -659,7 +674,10 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
           ...prev,
           lastNotice: {
             kind: 'info',
-            text: `Delivered [WHO: BOSS] to ${node.display_name} (CC: ${res.value.cc_notified_nodes.join(', ') || 'none'}).`,
+            text: t('Delivered [WHO: BOSS] to {node} (CC: {cc}).', {
+              node: node.display_name,
+              cc: res.value.cc_notified_nodes.join(', ') || t('none'),
+            }),
           },
         }));
       } else {
@@ -786,7 +804,10 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         ...prev,
         lastNotice: {
           kind: 'info',
-          text: `Wrote ${res.value.handoff_path} (${res.value.handoff_lines.length} lines).`,
+          text: t('Wrote {path} ({count} lines).', {
+            path: res.value.handoff_path,
+            count: res.value.handoff_lines.length,
+          }),
         },
       }));
     } else {
@@ -829,7 +850,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         setState((prev) => ({
           ...prev,
           deleteApprovals: [createdApproval, ...prev.deleteApprovals],
-          lastNotice: { kind: 'info', text: 'Directory deletion requires BOSS approval in War Room.' },
+          lastNotice: { kind: 'info', text: t('Directory deletion requires BOSS approval in War Room.') },
         }));
       }
     } else {
@@ -907,8 +928,11 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         lastNotice: {
           kind: 'info',
           text: res.value.coalesced
-            ? `Coalesced onto active build run ${res.value.run_id}.`
-            : `Submitted build run ${res.value.run_id} (queue #${res.value.queue_position}).`,
+            ? t('Coalesced onto active build run {run}.', { run: res.value.run_id })
+            : t('Submitted build run {run} (queue #{position}).', {
+                run: res.value.run_id,
+                position: res.value.queue_position,
+              }),
         },
       }));
     }
@@ -944,7 +968,9 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         : null,
       lastNotice: {
         kind: 'info',
-        text: `Terminal confirmed ready for ${nodeId}; queued brief/messages will deliver now.`,
+        text: t('Terminal confirmed ready for {node}; queued brief/messages will deliver now.', {
+          node: nodeId,
+        }),
       },
     }));
   }, []);
@@ -1058,7 +1084,12 @@ async function uploadDraftScreenshots(
       filename_hint: draft.filename,
     });
     if (!res.ok) {
-      return err(`Screenshot ${draft.filename} failed to upload (${formatApiError(res.error)})`);
+      return err(
+        t('Screenshot {filename} failed to upload ({error})', {
+          filename: draft.filename,
+          error: formatApiError(res.error),
+        }),
+      );
     }
     ids.push(res.value.attachment_id);
   }

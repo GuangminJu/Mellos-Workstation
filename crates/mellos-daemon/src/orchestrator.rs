@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_core::data::identity::BossTrigger;
+use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, BoundaryLevel, ManagedNode, NodeId};
 use mellos_core::data::paths::RepoRoot;
 use mellos_core::data::thought::{
@@ -176,6 +177,7 @@ pub struct Orchestrator {
     pub(crate) watch_tx: mpsc::UnboundedSender<WorkspaceWatchSignal>,
     pub(crate) tts_worker: Option<Arc<WinRtTtsWorker>>,
     pub(crate) workspaces: Mutex<BTreeMap<WorkspaceId, WorkspaceContext>>,
+    pub(crate) boss_language: Mutex<Option<BossLanguage>>,
     stop_requested: tokio::sync::Notify,
 }
 
@@ -191,6 +193,7 @@ pub struct OrchestratorInit {
     pub mellos_bin: PathBuf,
     pub watch_tx: mpsc::UnboundedSender<WorkspaceWatchSignal>,
     pub tts_worker: Option<Arc<WinRtTtsWorker>>,
+    pub boss_language: Option<BossLanguage>,
 }
 
 impl Orchestrator {
@@ -213,6 +216,7 @@ impl Orchestrator {
             watch_tx: init.watch_tx,
             tts_worker: init.tts_worker,
             workspaces: Mutex::new(BTreeMap::new()),
+            boss_language: Mutex::new(init.boss_language),
             stop_requested: tokio::sync::Notify::new(),
         }
     }

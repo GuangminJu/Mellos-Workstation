@@ -14,6 +14,7 @@ import { focusMainStudioWindow, setPopupAlwaysOnTop } from '../api/tauriBridge';
 import type { Thought } from '../domain/governance';
 import type { NodeId, WorkspaceId } from '../domain/identifiers';
 import type { TreeNode } from '../domain/topology';
+import { t } from '../i18n/translate';
 import {
   extractClipboardImageFile,
   formatByteSize,
@@ -77,7 +78,11 @@ export function QuickPopupView(props: QuickPopupViewProps) {
       const draft = await readFileAsScreenshotDraft(file);
       setScreenshots((prev) => [...prev, draft]);
     } catch (error) {
-      onError(`Pasted screenshot is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+      onError(
+        t('Pasted screenshot is unreadable: {detail}', {
+          detail: error instanceof Error ? error.message : String(error),
+        }),
+      );
     }
   }
 
@@ -87,7 +92,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
     if (!text && screenshots.length === 0) return;
     setSending(true);
     try {
-      if (await onSendBossMessage(node, text || '[Screenshot attached from Quick Popup]', screenshots)) {
+      if (await onSendBossMessage(node, text || t('[Screenshot attached from Quick Popup]'), screenshots)) {
         setMessage('');
         setScreenshots([]);
       }
@@ -116,7 +121,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
             <span className={`pulse-dot ${node?.effective_pulse ?? 'green'}`} />
             <strong style={{ fontSize: 13 }}>{node?.display_name ?? nodeId}</strong>
             <span className="pill slate mono" style={{ height: 20, fontSize: 10.5 }}>
-              {node?.agent ?? 'no-AI'}
+              {node?.agent ?? t('no-AI')}
             </span>
             {node && (
               <span className="pill cyan" style={{ height: 20, fontSize: 10.5 }}>
@@ -126,7 +131,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
             )}
             {clickedPath && (
               <span className="pill slate mono" style={{ height: 20, fontSize: 10.5 }}>
-                from {clickedPath}
+                {t('from {path}', { path: clickedPath })}
               </span>
             )}
           </div>
@@ -139,26 +144,26 @@ export function QuickPopupView(props: QuickPopupViewProps) {
                 onClick={() => void onWakeNode(node.id)}
               >
                 <Play size={11} />
-                Wake
+                {t('Wake')}
               </button>
             )}
             <button
               type="button"
               className={`btn sm ${pinned ? 'primary' : ''}`}
-              title="Toggle Always On Top"
+              title={t('Toggle Always On Top')}
               onClick={() => void togglePin()}
             >
               <Pin size={11} />
-              {pinned ? 'Pinned' : 'Pin'}
+              {pinned ? t('Pinned') : t('Pin')}
             </button>
             <button
               type="button"
               className="btn sm"
-              title="Open in Main Mellos Studio"
+              title={t('Open in Main Mellos Studio')}
               onClick={() => void focusMainStudioWindow(workspaceId, nodeId, clickedPath)}
             >
               <ExternalLink size={11} />
-              Main Studio
+              {t('Main Studio')}
             </button>
           </div>
         </div>
@@ -194,7 +199,14 @@ export function QuickPopupView(props: QuickPopupViewProps) {
           }}
         >
           <span>
-            Holding {node.queued_terminal_messages > 0 ? `${node.queued_terminal_messages} queued message(s)` : 'opening brief'} until you confirm any CLI prompt in the terminal or click Ready.
+            {node.queued_terminal_messages > 0
+              ? t(
+                  'Holding {count} queued message(s) until you confirm any CLI prompt in the terminal or click Ready.',
+                  { count: node.queued_terminal_messages },
+                )
+              : t(
+                  'Holding opening brief until you confirm any CLI prompt in the terminal or click Ready.',
+                )}
           </span>
           <button
             type="button"
@@ -202,7 +214,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
             onClick={() => void onConfirmTerminalReady(node.id)}
           >
             <Play size={11} />
-            Ready · Deliver
+            {t('Ready · Deliver')}
           </button>
         </div>
       )}
@@ -235,7 +247,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
                   <span>{formatByteSize(shot.sizeBytes)}</span>
                   <button
                     type="button"
-                    aria-label="Remove screenshot"
+                    aria-label={t('Remove screenshot')}
                     style={{ border: 'none', background: 'transparent', padding: 0, color: 'inherit' }}
                     onClick={() =>
                       setScreenshots((prev) => prev.filter((item) => item.localId !== shot.localId))
@@ -251,7 +263,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
             <input
               type="text"
               className="studio-input"
-              placeholder="Direct [WHO: BOSS] directive… (Ctrl+V screenshot)"
+              placeholder={t('Direct [WHO: BOSS] directive… (Ctrl+V screenshot)')}
               value={message}
               onChange={(event) => setMessage(event.target.value)}
               onPaste={handlePaste}
@@ -273,7 +285,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
               onClick={() => void submit()}
             >
               <Send size={12} />
-              Send
+              {t('Send')}
             </button>
           </div>
         </div>

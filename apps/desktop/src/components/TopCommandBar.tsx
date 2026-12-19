@@ -15,6 +15,7 @@ import type {
   VoiceAnnouncePolicy,
   WorkspaceSummary,
 } from '../domain/workspace';
+import { t, UI_LANGUAGES, uiLanguage, type UiLanguage } from '../i18n/translate';
 import type { MainViewKind } from '../rules/launchMode';
 import type { ActiveVoiceUtterance } from '../state/workstationState';
 
@@ -32,6 +33,7 @@ export interface TopCommandBarProps {
   readonly onChangeVoicePolicy: (policy: VoiceAnnouncePolicy) => void;
   readonly onTogglePttModal: () => void;
   readonly onToggleEmergencyBrake: () => void;
+  readonly onChangeLanguage: (language: UiLanguage) => void;
 }
 
 type UiVoiceToggle = 'muted' | 'red_and_watched' | 'studio_all';
@@ -57,6 +59,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
     onChangeVoicePolicy,
     onTogglePttModal,
     onToggleEmergencyBrake,
+    onChangeLanguage,
   } = props;
 
   const participation: ParticipationMode = activeWorkspace?.participation_mode ?? 'lead';
@@ -74,7 +77,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
 
         <select
           className="control-select"
-          aria-label="Active workspace"
+          aria-label={t('Active workspace')}
           value={activeWorkspace?.id ?? ''}
           onChange={(event) => {
             const matched = workspaces.find((ws) => ws.id === event.target.value);
@@ -89,7 +92,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
           }}
         >
           {workspaces.length === 0 ? (
-            <option value="">No workspace</option>
+            <option value="">{t('No workspace')}</option>
           ) : (
             workspaces.map((ws) => (
               <option key={ws.id} value={ws.id}>
@@ -100,20 +103,20 @@ export function TopCommandBar(props: TopCommandBarProps) {
         </select>
 
         {activeWorkspace && (
-          <span className="pill cyan mono" title={`Git branch · ${activeWorkspace.repo_root}`}>
+          <span className="pill cyan mono" title={t('Git branch · {path}', { path: activeWorkspace.repo_root })}>
             <GitBranch size={12} />
             {activeWorkspace.branch}
           </span>
         )}
 
-        <nav className="segmented" aria-label="Primary views">
+        <nav className="segmented" aria-label={t('Primary views')}>
           <button
             type="button"
             className={`segmented-btn ${activeView === 'studio' ? 'active' : ''}`}
             onClick={() => onSelectView('studio')}
           >
             <LayoutPanelLeft size={13} />
-            Studio
+            {t('Studio')}
           </button>
           <button
             type="button"
@@ -121,7 +124,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
             onClick={() => onSelectView('topology')}
           >
             <Network size={13} />
-            Topology
+            {t('Topology')}
           </button>
           <button
             type="button"
@@ -129,14 +132,14 @@ export function TopCommandBar(props: TopCommandBarProps) {
             onClick={() => onSelectView('war-room')}
           >
             <ShieldAlert size={13} />
-            War Room
+            {t('War Room')}
           </button>
         </nav>
       </div>
 
       <div className="topbar-center">
-        <div className="depth-slider" role="radiogroup" aria-label="Participation Depth">
-          <span className="depth-slider-label">Depth</span>
+        <div className="depth-slider" role="radiogroup" aria-label={t('Participation Depth')}>
+          <span className="depth-slider-label">{t('Depth')}</span>
           <div className="depth-track">
             {(
               [
@@ -154,7 +157,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
                 className={`depth-stop ${participation === option.value ? 'active' : ''}`}
                 onClick={() => onChangeParticipation(option.value)}
               >
-                {option.label}
+                {t(option.label)}
               </button>
             ))}
           </div>
@@ -162,48 +165,50 @@ export function TopCommandBar(props: TopCommandBarProps) {
       </div>
 
       <div className="topbar-right">
-        <div className="segmented" aria-label="Voice mode">
+        <div className="segmented" aria-label={t('Voice mode')}>
           <button
             type="button"
             className={`segmented-btn ${voiceToggle === 'muted' ? 'active' : ''}`}
-            title="Mute TTS announcements"
+            title={t('Mute TTS announcements')}
             onClick={() => onChangeVoicePolicy('muted')}
           >
             <VolumeX size={12} />
-            Muted
+            {t('Muted')}
           </button>
           <button
             type="button"
             className={`segmented-btn ${voiceToggle === 'red_and_watched' ? 'active' : ''}`}
-            title="Announce Red alerts and watched Yellow nodes"
+            title={t('Announce Red alerts and watched Yellow nodes')}
             onClick={() => onChangeVoicePolicy('red_and_watched')}
           >
             <Volume2 size={12} />
-            Red+Watched
+            {t('Red+Watched')}
           </button>
           <button
             type="button"
             className={`segmented-btn ${voiceToggle === 'studio_all' ? 'active' : ''}`}
-            title="Studio voice announcements for active alerts"
+            title={t('Studio voice announcements for active alerts')}
             onClick={() => onChangeVoicePolicy('studio_all')}
           >
-            Studio
+            {t('Studio')}
           </button>
         </div>
 
         <button
           type="button"
           className={`ptt-pill ${pttActive ? 'live' : isSpeaking ? 'speaking' : ''}`}
-          title={`Push-to-Talk (${pttShortcut ?? 'no hotkey bound'} or Windows Win+H). Click to dictate or test routing.`}
+          title={t('Push-to-Talk ({shortcut} or Windows Win+H). Click to dictate or test routing.', {
+            shortcut: pttShortcut ?? t('no hotkey bound'),
+          })}
           onClick={onTogglePttModal}
         >
           <Mic size={12} />
           <span>
             {pttActive
-              ? 'PTT Live'
+              ? t('PTT Live')
               : isSpeaking
                 ? `${activeUtterance.nodeDisplayName}`
-                : `PTT · ${pttShortcut ?? 'unbound'}`}
+                : t('PTT · {shortcut}', { shortcut: pttShortcut ?? t('unbound') })}
           </span>
           <span className="waveform" aria-hidden="true">
             <span className="waveform-bar" />
@@ -217,22 +222,39 @@ export function TopCommandBar(props: TopCommandBarProps) {
         <button
           type="button"
           className={`btn danger ${emergencyActive ? 'engaged' : ''}`}
-          title="Emergency Brake — Tell every agent to stop, and hold agent-to-agent messages and work order completion"
+          title={t('Emergency Brake — Tell every agent to stop, and hold agent-to-agent messages and work order completion')}
           onClick={onToggleEmergencyBrake}
         >
           <OctagonAlert size={13} />
-          {emergencyActive ? 'PAUSED ALL' : 'Pause All'}
+          {emergencyActive ? t('PAUSED ALL') : t('Pause All')}
         </button>
 
         <button
           type="button"
           className={`pill tabular ${pendingBossDecisions > 0 ? 'red' : 'green'}`}
-          title="Pending BOSS Decisions — click to open War Room"
+          title={t('Pending BOSS Decisions — click to open War Room')}
           onClick={() => onSelectView('war-room')}
         >
           <AlertTriangle size={11} />
-          <span>{pendingBossDecisions} BOSS</span>
+          <span>{t('{count} BOSS', { count: pendingBossDecisions })}</span>
         </button>
+
+        <select
+          className="control-select"
+          aria-label={t('Language')}
+          title={t('Interface language, also told to every agent when it starts')}
+          value={uiLanguage()}
+          onChange={(event) => {
+            const chosen = UI_LANGUAGES.find((entry) => entry.tag === event.target.value);
+            if (chosen) onChangeLanguage(chosen.tag);
+          }}
+        >
+          {UI_LANGUAGES.map((entry) => (
+            <option key={entry.tag} value={entry.tag}>
+              {entry.name}
+            </option>
+          ))}
+        </select>
       </div>
     </header>
   );

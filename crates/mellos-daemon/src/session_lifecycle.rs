@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+
+use mellos_core::data::language::BossLanguage;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -977,6 +979,7 @@ impl Orchestrator {
             snap.diff_summary.as_deref(),
             snap.handoff_summary.as_deref(),
             governance_changed,
+            self.boss_language(),
             req.initial_prompt.as_deref(),
             snap.focus_path,
             snap.image_paths,
@@ -1043,8 +1046,13 @@ impl Orchestrator {
                 .or_else(|| {
                     live.and_then(|l| l.handoff_summary.as_ref().map(|s| s.as_str().to_owned()))
                 });
-            let compiled_brief =
-                compile_node_session_brief(ws, node_id, diff_summary.clone(), &self.mellos_bin)?;
+            let compiled_brief = compile_node_session_brief(
+                ws,
+                node_id,
+                diff_summary.clone(),
+                &self.mellos_bin,
+                self.boss_language(),
+            )?;
             let image_paths = req
                 .attachment_ids
                 .iter()
@@ -1336,6 +1344,7 @@ fn session_opening_messages(
     diff_summary: Option<&str>,
     handoff_summary: Option<&str>,
     governance_changed: bool,
+    boss_language: Option<BossLanguage>,
     initial_prompt: Option<&str>,
     focus_path: Option<RelDirPath>,
     image_paths: Vec<NonEmptyText>,
@@ -1358,9 +1367,12 @@ fn session_opening_messages(
             });
         }
         SessionStartMode::ContinueLastInDir => {
-            if let Some(delta_body) =
-                build_resumed_delta_notice(diff_summary, handoff_summary, governance_changed)
-            {
+            if let Some(delta_body) = build_resumed_delta_notice(
+                diff_summary,
+                handoff_summary,
+                governance_changed,
+                boss_language,
+            ) {
                 messages.push(QueuedTerminalMessage {
                     rendered: Envelope {
                         sender: SenderIdentity::system(SystemEventKind::SessionResumed),
@@ -1411,9 +1423,13 @@ fn build_resumed_delta_notice(
     diff_summary: Option<&str>,
     handoff_summary: Option<&str>,
     governance_changed: bool,
+    boss_language: Option<BossLanguage>,
 ) -> Option<NonEmptyText> {
     let mut sections = Vec::new();
     if governance_changed {
+        if let Some(language) = boss_language {
+            sections.push(language.agent_instruction());
+        }
         sections.push(
             "Governance or charter files changed since your last turn; review `.mellos/CHARTER.md` before editing."
                 .to_owned(),
@@ -1499,6 +1515,7 @@ fn compile_node_session_brief(
     node_id: &NodeId,
     external_git_diff_summary: Option<String>,
     mellos_bin: &Path,
+    boss_language: Option<BossLanguage>,
 ) -> Result<NonEmptyText, ApiError> {
     let mut ancestor_ids = ws.config.topology.ancestors_of(node_id);
     ancestor_ids.reverse();
@@ -1536,6 +1553,7 @@ fn compile_node_session_brief(
         handoff_summary,
         external_git_diff_summary,
         mellos_command: format!("\"{}\"", mellos_bin.display()),
+        boss_language,
     };
 
     let brief = compile_charter_brief(&ws.config.topology, &input)
@@ -1687,6 +1705,7 @@ mod tests {
             false,
             None,
             None,
+            None,
             Vec::new(),
             now,
         );
@@ -1705,6 +1724,7 @@ mod tests {
             false,
             None,
             None,
+            None,
             Vec::new(),
             now,
         );
@@ -1718,6 +1738,7 @@ mod tests {
             Some(" Source/GameCore/Combat/Hit.cpp | 2 +-"),
             None,
             true,
+            Some(BossLanguage::SimplifiedChinese),
             Some("Continue combat refactor"),
             None,
             Vec::new(),
@@ -1725,6 +1746,7 @@ mod tests {
         );
         assert_eq!(resume_delta.len(), 2);
         assert!(resume_delta[0].rendered.contains("SYSTEM:session_resumed"));
+        assert!(resume_delta[0].rendered.contains("Simplified Chinese"));
         assert!(
             !resume_delta[0]
                 .rendered

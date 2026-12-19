@@ -437,6 +437,7 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
                 "2 files changed in Source/GameCore/Inventory".to_owned(),
             ),
             mellos_command: "\"C:/Mellos/mellos.exe\"".to_owned(),
+            boss_language: Some(mellos_core::data::language::BossLanguage::SimplifiedChinese),
         },
     )
     .expect("compiled brief");
@@ -457,6 +458,11 @@ fn charter_compiler_produces_structured_brief_and_clamps_handoff() {
             .contains(&format!("<= {MAX_HANDOFF_LINES} lines"))
     );
     assert!(brief.markdown.contains("`\"C:/Mellos/mellos.exe\" tools`"));
+    assert!(
+        brief
+            .markdown
+            .contains("The BOSS's language is Simplified Chinese")
+    );
     assert!(
         brief
             .markdown

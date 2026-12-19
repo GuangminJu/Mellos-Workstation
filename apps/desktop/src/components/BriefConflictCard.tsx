@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Thought } from '../domain/governance';
+import { t } from '../i18n/translate';
 import {
   extractClipboardImageFile,
   formatByteSize,
@@ -65,7 +66,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
       const draft = await readFileAsScreenshotDraft(imageFile);
       setScreenshots((prev) => [...prev, draft]);
     } catch (error) {
-      onError(`Pasted screenshot is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+      onError(t('Pasted screenshot is unreadable: {error}', { error: error instanceof Error ? error.message : String(error) }));
     }
   }
 
@@ -86,7 +87,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
   }
 
   async function submitWaiver() {
-    const text = rulingText.trim() || `Temporary BOSS waiver granted for ${thought.category}`;
+    const text = rulingText.trim() || t('Temporary BOSS waiver granted for {category}', { category: thought.category });
     setSubmitting(true);
     try {
       if (await onApproveWaiver(thought, text, screenshots)) {
@@ -103,7 +104,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
     try {
       await onTrackInWatchlist(
         thought,
-        rulingText.trim() || 'Tracked in non-blocking watchlist by BOSS',
+        rulingText.trim() || t('Tracked in non-blocking watchlist by BOSS'),
       );
       setRulingText('');
     } finally {
@@ -114,29 +115,29 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
   return (
     <section
       className={`brief-card ${isRed ? 'red' : 'yellow'}`}
-      aria-label="3-Second Brief and Conflict Comparison Card"
+      aria-label={t('3-Second Brief and Conflict Comparison Card')}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span className={`pill ${isRed ? 'red' : 'yellow'}`}>
             {isRed ? <AlertOctagon size={12} /> : <AlertTriangle size={12} />}
-            {isRed ? 'RED · SOFT-PAUSED' : 'YELLOW · REVIEW'}
+            {isRed ? t('RED · SOFT-PAUSED') : t('YELLOW · REVIEW')}
           </span>
           <span className="pill slate mono">{thought.category}</span>
           <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>
             {thought.node_display_name}
           </span>
-          {thought.status === 'watchlist' && <span className="pill yellow">Watchlist</span>}
+          {thought.status === 'watchlist' && <span className="pill yellow">{t('Watchlist')}</span>}
         </div>
 
         <button
           type="button"
           className="btn sm"
           onClick={() => setCollapsed((prev) => !prev)}
-          aria-label={collapsed ? 'Expand brief card' : 'Collapse brief card'}
+          aria-label={collapsed ? t('Expand brief card') : t('Collapse brief card')}
         >
           {collapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
-          {collapsed ? 'Expand Brief' : 'Collapse'}
+          {collapsed ? t('Expand Brief') : t('Collapse')}
         </button>
       </div>
 
@@ -162,7 +163,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
                 <div className="conflict-column-title" style={{ color: '#7dd3fc' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <Compass size={12} />
-                    Parent Order · {conflict.parent_display_name}
+                    {t('Parent Order · {name}', { name: conflict.parent_display_name })}
                   </span>
                   <span className="mono" style={{ fontSize: 10.5, opacity: 0.85 }}>
                     {conflict.work_order_id}
@@ -187,7 +188,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
                 <div className="conflict-column-title" style={{ color: '#fca5a5' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <AlertOctagon size={12} />
-                    Child Red Reason · {thought.node_display_name}
+                    {t('Child Red Reason · {name}', { name: thought.node_display_name })}
                   </span>
                   <span className="mono" style={{ fontSize: 10.5, opacity: 0.85 }}>
                     {thought.id}
@@ -207,7 +208,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
                   key={opt.id}
                   type="button"
                   className="btn sm"
-                  title={`Tradeoff: ${opt.tradeoff}`}
+                  title={t('Tradeoff: {tradeoff}', { tradeoff: opt.tradeoff })}
                   onClick={() => setRulingText(`${opt.label}: ${opt.tradeoff}`)}
                 >
                   <span style={{ fontWeight: 600 }}>{opt.label}</span>
@@ -230,7 +231,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
                   <span style={{ opacity: 0.75 }}>{formatByteSize(shot.sizeBytes)}</span>
                   <button
                     type="button"
-                    aria-label="Remove screenshot"
+                    aria-label={t('Remove screenshot')}
                     style={{
                       border: 'none',
                       background: 'transparent',
@@ -253,7 +254,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
             <input
               type="text"
               className="studio-input"
-              placeholder="One-line BOSS ruling… (Ctrl+V to attach screenshot)"
+              placeholder={t('One-line BOSS ruling… (Ctrl+V to attach screenshot)')}
               value={rulingText}
               onChange={(event) => setRulingText(event.target.value)}
               onPaste={handlePaste}
@@ -266,7 +267,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
             />
             <span
               className="pill slate"
-              title="Paste image from clipboard directly into the BOSS ruling input"
+              title={t('Paste image from clipboard directly into the BOSS ruling input')}
             >
               <ImagePlus size={11} />
               Ctrl+V
@@ -281,7 +282,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
               onClick={() => void submitRuling()}
             >
               <Send size={12} />
-              Rule &amp; Notify Both
+              {t('Rule & Notify Both')}
             </button>
             <button
               type="button"
@@ -290,7 +291,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
               onClick={() => void submitWaiver()}
             >
               <ShieldCheck size={12} />
-              Approve Waiver
+              {t('Approve Waiver')}
             </button>
             <button
               type="button"
@@ -299,7 +300,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
               onClick={() => void submitWatchlist()}
             >
               <Bookmark size={12} />
-              Track in Watchlist
+              {t('Track in Watchlist')}
             </button>
             <button
               type="button"
@@ -307,7 +308,7 @@ export function BriefConflictCard(props: BriefConflictCardProps) {
               onClick={onToggleSplitTerminal}
             >
               <Columns2 size={12} />
-              {splitActive ? 'Single Terminal' : 'Split Terminal'}
+              {splitActive ? t('Single Terminal') : t('Split Terminal')}
             </button>
           </div>
         </>

@@ -11,6 +11,7 @@ import {
 import { BriefConflictCard } from '../components/BriefConflictCard';
 import type { DirectoryDeleteApproval, Thought, Waiver } from '../domain/governance';
 import type { NodeId } from '../domain/identifiers';
+import { t } from '../i18n/translate';
 import type { PastedScreenshotDraft } from '../rules/screenshotClipboard';
 import type { TriageCategory, TriageSummary } from '../rules/triageDerivation';
 
@@ -48,17 +49,17 @@ const FILTER_LABELS: readonly { readonly id: 'all' | TriageCategory; readonly la
 function categoryBadgeLabel(category: TriageCategory): string {
   switch (category) {
     case 'red_alert':
-      return 'red alert';
+      return t('red alert');
     case 'yellow_review':
-      return 'yellow review';
+      return t('yellow review');
     case 'delete_approval':
-      return 'delete approval';
+      return t('delete approval');
     case 'waiver':
-      return 'waiver';
+      return t('waiver');
     case 'gate_alarm':
-      return 'gate alarm';
+      return t('gate alarm');
     case 'needs_approval':
-      return 'needs approval';
+      return t('needs approval');
   }
 }
 
@@ -89,14 +90,16 @@ export function WarRoomView(props: WarRoomViewProps) {
 
   return (
     <div className="war-room-layout">
-      <section className="war-room-queue" aria-label="BOSS Decision Triage Queue">
+      <section className="war-room-queue" aria-label={t('BOSS Decision Triage Queue')}>
         <div className="pane-header">
-          <span className="pane-title">War Room · BOSS Queue</span>
+          <span className="pane-title">{t('War Room · BOSS Queue')}</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             <span className={`pill tabular ${triage.totalPendingCount > 0 ? 'red' : 'green'}`}>
-              {triage.totalPendingCount} blocking
+              {t('{count} blocking', { count: triage.totalPendingCount })}
             </span>
-            <span className="pill slate tabular">{triage.totalOpenCount} open</span>
+            <span className="pill slate tabular">
+              {t('{count} open', { count: triage.totalOpenCount })}
+            </span>
           </div>
         </div>
 
@@ -111,7 +114,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                 className={`btn sm ${filter === entry.id ? 'primary' : ''}`}
                 onClick={() => setFilter(entry.id)}
               >
-                <span>{entry.label}</span>
+                <span>{t(entry.label)}</span>
                 <span className="tabular" style={{ opacity: 0.78 }}>
                   ({count})
                 </span>
@@ -124,7 +127,7 @@ export function WarRoomView(props: WarRoomViewProps) {
           {visibleItems.length === 0 ? (
             <div className="empty-state">
               <CheckCircle2 size={22} color="#22c55e" />
-              <span>All BOSS decisions in this queue are clear.</span>
+              <span>{t('All BOSS decisions in this queue are clear.')}</span>
             </div>
           ) : (
             visibleItems.map((item) => {
@@ -156,12 +159,12 @@ export function WarRoomView(props: WarRoomViewProps) {
         </div>
       </section>
 
-      <section className="war-room-detail" aria-label="Decision Detail Bench">
+      <section className="war-room-detail" aria-label={t('Decision Detail Bench')}>
         {!selectedItem ? (
           <div className="empty-state" style={{ marginTop: 90 }}>
             <CheckCircle2 size={28} color="#22c55e" />
             <span style={{ fontSize: 14, color: 'var(--text-primary)' }}>
-              Studio is healthy — no pending BOSS rulings.
+              {t('Studio is healthy — no pending BOSS rulings.')}
             </span>
           </div>
         ) : (
@@ -185,7 +188,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                 onClick={() => onJumpToStudio(selectedItem.nodeId)}
               >
                 <Terminal size={13} />
-                Jump to Studio Node
+                {t('Jump to Studio Node')}
               </button>
             </div>
 
@@ -214,28 +217,34 @@ export function WarRoomView(props: WarRoomViewProps) {
               <div className="studio-card" style={{ gap: 12, padding: 16 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#fca5a5', fontWeight: 600 }}>
                   <FolderX size={16} />
-                  Non-Empty / Managed Directory Deletion Requires BOSS Sign-Off
+                  {t('Non-Empty / Managed Directory Deletion Requires BOSS Sign-Off')}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="evidence-tag">Target: {selectedItem.approval.target_rel_path}</div>
                   <div className="evidence-tag">
-                    Requested by: {selectedItem.approval.requested_by_node}
+                    {t('Target: {path}', { path: selectedItem.approval.target_rel_path })}
                   </div>
                   <div className="evidence-tag">
-                    Files inside: {selectedItem.approval.file_count} (non-empty:{' '}
-                    {selectedItem.approval.is_non_empty ? 'yes' : 'no'})
+                    {t('Requested by: {node}', { node: selectedItem.approval.requested_by_node })}
                   </div>
                   <div className="evidence-tag">
-                    Managed node: {selectedItem.approval.is_managed ? 'yes' : 'no'}
+                    {t('Files inside: {count} (non-empty: {answer})', {
+                      count: selectedItem.approval.file_count,
+                      answer: selectedItem.approval.is_non_empty ? t('yes') : t('no'),
+                    })}
+                  </div>
+                  <div className="evidence-tag">
+                    {t('Managed node: {answer}', {
+                      answer: selectedItem.approval.is_managed ? t('yes') : t('no'),
+                    })}
                   </div>
                 </div>
                 <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                  <strong>Reason:</strong> {selectedItem.approval.reason}
+                  <strong>{t('Reason:')}</strong> {selectedItem.approval.reason}
                 </div>
                 <input
                   type="text"
                   className="studio-input"
-                  placeholder="Optional BOSS audit note or rejection reason…"
+                  placeholder={t('Optional BOSS audit note or rejection reason…')}
                   value={decisionNote}
                   onChange={(event) => setDecisionNote(event.target.value)}
                 />
@@ -249,7 +258,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                       try {
                         await onApproveDelete(
                           selectedItem.approval,
-                          decisionNote.trim() || 'Confirmed unused by BOSS',
+                          decisionNote.trim() || t('Confirmed unused by BOSS'),
                         );
                         setDecisionNote('');
                       } finally {
@@ -258,7 +267,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                     }}
                   >
                     <CheckCircle2 size={13} />
-                    Approve Deletion &amp; Reload Tree
+                    {t('Approve Deletion & Reload Tree')}
                   </button>
                   <button
                     type="button"
@@ -269,7 +278,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                       try {
                         await onRejectDelete(
                           selectedItem.approval,
-                          decisionNote.trim() || 'Keep directory until verified safe',
+                          decisionNote.trim() || t('Keep directory until verified safe'),
                         );
                         setDecisionNote('');
                       } finally {
@@ -278,7 +287,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                     }}
                   >
                     <XCircle size={13} />
-                    Reject Delete
+                    {t('Reject Delete')}
                   </button>
                 </div>
               </div>
@@ -289,17 +298,19 @@ export function WarRoomView(props: WarRoomViewProps) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#fde68a', fontWeight: 600 }}>
                   <ShieldCheck size={16} />
                   {selectedItem.waiver.status === 'expired'
-                    ? 'Expired Waiver — Renew or Reject'
-                    : 'BOSS-Only Waiver Approval'}
+                    ? t('Expired Waiver — Renew or Reject')
+                    : t('BOSS-Only Waiver Approval')}
                 </div>
                 <div style={{ fontSize: 13 }}>
-                  <strong>Rule:</strong> {selectedItem.waiver.rule}
+                  <strong>{t('Rule:')}</strong> {selectedItem.waiver.rule}
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  <strong>Reason:</strong> {selectedItem.waiver.reason}
+                  <strong>{t('Reason:')}</strong> {selectedItem.waiver.reason}
                 </div>
                 <div className="evidence-list">
-                  <span className="evidence-tag">Expires: {selectedItem.waiver.expires_at}</span>
+                  <span className="evidence-tag">
+                    {t('Expires: {time}', { time: selectedItem.waiver.expires_at })}
+                  </span>
                   {selectedItem.waiver.scope_files.map((file) => (
                     <span key={file} className="evidence-tag">
                       {file}
@@ -309,7 +320,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                 <input
                   type="text"
                   className="studio-input"
-                  placeholder="BOSS approval note or rejection directive…"
+                  placeholder={t('BOSS approval note or rejection directive…')}
                   value={decisionNote}
                   onChange={(event) => setDecisionNote(event.target.value)}
                 />
@@ -323,7 +334,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                       try {
                         await onApproveWaiver(
                           selectedItem.waiver,
-                          decisionNote.trim() || 'Approved temporary BOSS waiver',
+                          decisionNote.trim() || t('Approved temporary BOSS waiver'),
                         );
                         setDecisionNote('');
                       } finally {
@@ -332,7 +343,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                     }}
                   >
                     <ShieldCheck size={13} />
-                    Approve Waiver (Write waivers.toml)
+                    {t('Approve Waiver (Write waivers.toml)')}
                   </button>
                   <button
                     type="button"
@@ -343,7 +354,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                       try {
                         await onRejectWaiver(
                           selectedItem.waiver,
-                          decisionNote.trim() || 'Fix boundary cleanly instead of waiving',
+                          decisionNote.trim() || t('Fix boundary cleanly instead of waiving'),
                         );
                         setDecisionNote('');
                       } finally {
@@ -352,7 +363,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                     }}
                   >
                     <XCircle size={13} />
-                    Reject Waiver
+                    {t('Reject Waiver')}
                   </button>
                 </div>
               </div>
@@ -362,7 +373,7 @@ export function WarRoomView(props: WarRoomViewProps) {
               <div className="studio-card" style={{ gap: 12, padding: 16, borderColor: 'var(--pulse-red-border)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#fca5a5', fontWeight: 600 }}>
                   <ShieldAlert size={16} />
-                  Unbypassable Boundary / Sandbox Isolation Alarm
+                  {t('Unbypassable Boundary / Sandbox Isolation Alarm')}
                 </div>
                 <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
                   {selectedItem.summary}
@@ -375,7 +386,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                   ))}
                   {selectedItem.sandboxViolations.map((v) => (
                     <span key={v} className="pill red mono" style={{ justifyContent: 'flex-start' }}>
-                      <AlertOctagon size={12} /> SANDBOX ISOLATION: {v}
+                      <AlertOctagon size={12} /> {t('SANDBOX ISOLATION: {violation}', { violation: v })}
                     </span>
                   ))}
                 </div>
@@ -386,7 +397,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                     onClick={() => onJumpToStudio(selectedItem.nodeId)}
                   >
                     <Terminal size={13} />
-                    Inspect Node &amp; Diff Gate
+                    {t('Inspect Node & Diff Gate')}
                   </button>
                 </div>
               </div>
@@ -395,7 +406,9 @@ export function WarRoomView(props: WarRoomViewProps) {
             {selectedItem.category === 'needs_approval' && (
               <div className="studio-card" style={{ gap: 12, padding: 16 }}>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>
-                  Session Awaiting BOSS Input · {selectedItem.node.display_name}
+                  {t('Session Awaiting BOSS Input · {node}', {
+                    node: selectedItem.node.display_name,
+                  })}
                 </div>
                 <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
                   {selectedItem.summary}
@@ -407,7 +420,7 @@ export function WarRoomView(props: WarRoomViewProps) {
                     onClick={() => onJumpToStudio(selectedItem.nodeId)}
                   >
                     <Terminal size={13} />
-                    Attach to Live Terminal
+                    {t('Attach to Live Terminal')}
                   </button>
                 </div>
               </div>

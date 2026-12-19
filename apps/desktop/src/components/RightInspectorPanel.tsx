@@ -24,6 +24,7 @@ import type {
 import type { NodeId } from '../domain/identifiers';
 import type { BuildRunResult, NodeMetricsSnapshot } from '../domain/telemetry';
 import type { NodeCharterBundle, NodeDiffGateSnapshot, TreeNode } from '../domain/topology';
+import { t } from '../i18n/translate';
 
 export type RightTabKind = 'thoughts' | 'charter' | 'orders' | 'diff';
 
@@ -90,7 +91,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
 
   if (collapsed) {
     return (
-      <aside className="studio-right-pane collapsed" aria-label="Collapsed inspector rail">
+      <aside className="studio-right-pane collapsed" aria-label={t('Collapsed inspector rail')}>
         <div
           style={{
             display: 'flex',
@@ -103,7 +104,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
           <button
             type="button"
             className="btn icon-only"
-            title="Expand Inspector Panel"
+            title={t('Expand Inspector Panel')}
             onClick={onToggleCollapsed}
           >
             <PanelRightOpen size={14} />
@@ -120,7 +121,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
               key={item.tab}
               type="button"
               className={`btn icon-only ${activeTab === item.tab ? 'primary' : ''}`}
-              title={item.title}
+              title={t(item.title)}
               onClick={() => {
                 onSelectTab(item.tab);
                 onToggleCollapsed();
@@ -168,13 +169,13 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
   }
 
   return (
-    <aside className="studio-right-pane" aria-label="Studio Inspector Panel">
+    <aside className="studio-right-pane" aria-label={t('Studio Inspector Panel')}>
       <div className="pane-header">
-        <span className="pane-title">Studio Telemetry</span>
+        <span className="pane-title">{t('Studio Telemetry')}</span>
         <button
           type="button"
           className="btn icon-only sm"
-          title="Collapse Inspector"
+          title={t('Collapse Inspector')}
           onClick={onToggleCollapsed}
         >
           <PanelRightClose size={13} />
@@ -189,7 +190,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
           className={`tab-btn ${activeTab === 'thoughts' ? 'active' : ''}`}
           onClick={() => onSelectTab('thoughts')}
         >
-          Thoughts
+          {t('Thoughts')}
         </button>
         <button
           type="button"
@@ -198,7 +199,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
           className={`tab-btn ${activeTab === 'charter' ? 'active' : ''}`}
           onClick={() => onSelectTab('charter')}
         >
-          Charter
+          {t('Charter')}
         </button>
         <button
           type="button"
@@ -207,7 +208,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
           className={`tab-btn ${activeTab === 'orders' ? 'active' : ''}`}
           onClick={() => onSelectTab('orders')}
         >
-          Orders
+          {t('Orders')}
         </button>
         <button
           type="button"
@@ -216,7 +217,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
           className={`tab-btn ${activeTab === 'diff' ? 'active' : ''}`}
           onClick={() => onSelectTab('diff')}
         >
-          Diff &amp; Gate
+          {t('Diff & Gate')}
         </button>
       </div>
 
@@ -231,13 +232,13 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                   className={`btn sm ${thoughtFilter === level ? 'primary' : ''}`}
                   onClick={() => setThoughtFilter(level)}
                 >
-                  {level === 'all' ? 'All' : `${levelMarker(level)} ${level}`}
+                  {level === 'all' ? t('All') : `${levelMarker(level)} ${t(level)}`}
                 </button>
               ))}
             </div>
 
             {filteredThoughts.length === 0 ? (
-              <div className="empty-state">No thoughts in this filter.</div>
+              <div className="empty-state">{t('No thoughts in this filter.')}</div>
             ) : (
               filteredThoughts.map((thought) => (
                 <article
@@ -285,7 +286,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
         {activeTab === 'charter' && (
           <div className="card-stack">
             <div className="studio-card">
-              <div className="pane-title">Effective Standards</div>
+              <div className="pane-title">{t('Effective Standards')}</div>
               <pre
                 className="mono"
                 style={{
@@ -296,13 +297,13 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                   lineHeight: 1.45,
                 }}
               >
-                {charter?.standards_md ?? 'Select a node to inspect compiled STANDARDS.md.'}
+                {charter?.standards_md ?? t('Select a node to inspect compiled STANDARDS.md.')}
               </pre>
             </div>
 
             {charter && charter.charter_chain.length > 0 && (
               <div className="studio-card">
-                <div className="pane-title">Inherited Node Charter Chain</div>
+                <div className="pane-title">{t('Inherited Node Charter Chain')}</div>
                 {charter.charter_chain.map((entry) => (
                   <div
                     key={entry.node_id}
@@ -336,7 +337,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
             {charter?.handoff_md && (
               <div className="studio-card" style={{ borderColor: 'var(--accent-violet-border)' }}>
                 <div className="pane-title" style={{ color: '#d8b4fe' }}>
-                  Active HANDOFF.md (≤10 lines)
+                  {t('Active HANDOFF.md (≤10 lines)')}
                 </div>
                 <pre
                   className="mono"
@@ -353,10 +354,10 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
             )}
 
             <div className="studio-card">
-              <div className="pane-title">Decision Causal Timeline</div>
+              <div className="pane-title">{t('Decision Causal Timeline')}</div>
               {timeline.length === 0 ? (
                 <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-                  No causal decisions recorded yet.
+                  {t('No causal decisions recorded yet.')}
                 </div>
               ) : (
                 <div className="timeline-rail" style={{ marginTop: 6 }}>
@@ -416,7 +417,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
         {activeTab === 'orders' && (
           <div className="card-stack">
             {displayedOrders.length === 0 ? (
-              <div className="empty-state">No active work orders for this workspace.</div>
+              <div className="empty-state">{t('No active work orders for this workspace.')}</div>
             ) : (
               displayedOrders.map((order) => {
                 const group = order.group_id ? groupMap.get(order.group_id) : undefined;
@@ -460,8 +461,8 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                         </span>
                         {group && (
                           <span className="tabular" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                            {group.completed}/{group.total} done
-                            {group.blocked > 0 ? ` · ${group.blocked} blocked` : ''}
+                            {t('{completed}/{total} done', { completed: group.completed, total: group.total })}
+                            {group.blocked > 0 ? t(' · {blocked} blocked', { blocked: group.blocked }) : ''}
                           </span>
                         )}
                       </div>
@@ -481,17 +482,17 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                           fontSize: 11.5,
                         }}
                       >
-                        <div style={{ fontWeight: 600, color: '#fca5a5' }}>Structured Rejection</div>
+                        <div style={{ fontWeight: 600, color: '#fca5a5' }}>{t('Structured Rejection')}</div>
                         <div>
-                          <strong style={{ color: 'var(--text-secondary)' }}>Rule: </strong>
+                          <strong style={{ color: 'var(--text-secondary)' }}>{t('Rule: ')}</strong>
                           {order.rejection.violated_rule}
                         </div>
                         <div>
-                          <strong style={{ color: 'var(--text-secondary)' }}>Alternative: </strong>
+                          <strong style={{ color: 'var(--text-secondary)' }}>{t('Alternative: ')}</strong>
                           {order.rejection.alternative}
                         </div>
                         <div>
-                          <strong style={{ color: 'var(--text-secondary)' }}>Tradeoff: </strong>
+                          <strong style={{ color: 'var(--text-secondary)' }}>{t('Tradeoff: ')}</strong>
                           {order.rejection.tradeoff}
                         </div>
                       </div>
@@ -514,16 +515,16 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="pane-title">Scope Gate &amp; Sandbox Guard</span>
+                <span className="pane-title">{t('Scope Gate & Sandbox Guard')}</span>
                 {diffGate?.scope_gate_passed === false ? (
                   <span className="pill red">
                     <ShieldAlert size={11} />
-                    BLOCKED
+                    {t('BLOCKED')}
                   </span>
                 ) : (
                   <span className="pill green">
                     <CheckCircle2 size={11} />
-                    PASSED
+                    {t('PASSED')}
                   </span>
                 )}
               </div>
@@ -538,7 +539,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                 </div>
               ) : (
                 <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  No modified files attributed to this node.
+                  {t('No modified files attributed to this node.')}
                 </span>
               )}
 
@@ -552,7 +553,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                     ))}
                     {diffGate.sandbox_violations.map((v) => (
                       <span key={v} className="pill red mono" style={{ justifyContent: 'flex-start' }}>
-                        <AlertOctagon size={11} /> SANDBOX: {v}
+                        <AlertOctagon size={11} /> {t('SANDBOX: {violation}', { violation: v })}
                       </span>
                     ))}
                   </div>
@@ -579,8 +580,8 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                     </span>
                     <span style={{ color: 'var(--text-secondary)' }}>
                       {diffGate.worktree_ahead_commits > 0
-                        ? `${diffGate.worktree_ahead_commits} commit(s) ahead of ${mainBranch}`
-                        : `Up to date with ${mainBranch}`}
+                        ? t('{count} commit(s) ahead of {branch}', { count: diffGate.worktree_ahead_commits, branch: mainBranch })
+                        : t('Up to date with {branch}', { branch: mainBranch })}
                     </span>
                   </div>
                   <button
@@ -594,7 +595,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                     onClick={() => void triggerMergeWorktree()}
                   >
                     <GitCommitHorizontal size={11} />
-                    {mergingWorktree ? 'Merging…' : `Merge to ${mainBranch}`}
+                    {mergingWorktree ? t('Merging…') : t('Merge to {branch}', { branch: mainBranch })}
                   </button>
                 </div>
               )}
@@ -602,7 +603,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
 
             <div className="studio-card">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="pane-title">Singleflight Build &amp; Attribution</span>
+                <span className="pane-title">{t('Singleflight Build & Attribution')}</span>
                 <button
                   type="button"
                   className="btn sm primary"
@@ -610,7 +611,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                   onClick={() => void triggerBuild()}
                 >
                   <Play size={11} />
-                  Run Build/Test
+                  {t('Run Build/Test')}
                 </button>
               </div>
 
@@ -629,12 +630,12 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                       {latestBuildRun.status}
                     </span>
                     <span className="pill slate tabular">
-                      Self errors: {latestBuildRun.self_error_count}
+                      {t('Self errors: {count}', { count: latestBuildRun.self_error_count })}
                     </span>
                     <span
                       className={`pill tabular ${latestBuildRun.cross_node_error_count > 0 ? 'red' : 'slate'}`}
                     >
-                      Cross-node: {latestBuildRun.cross_node_error_count}
+                      {t('Cross-node: {count}', { count: latestBuildRun.cross_node_error_count })}
                     </span>
                   </div>
 
@@ -664,14 +665,14 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                 </>
               ) : (
                 <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  No recent build run recorded.
+                  {t('No recent build run recorded.')}
                 </span>
               )}
             </div>
 
             {nodeMetrics && (
               <div className="studio-card">
-                <div className="pane-title">Metrics Delta &amp; Hotspots (No Composite Score)</div>
+                <div className="pane-title">{t('Metrics Delta & Hotspots (No Composite Score)')}</div>
                 <div
                   className="tabular"
                   style={{
@@ -682,22 +683,22 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                   }}
                 >
                   <span className="evidence-tag">
-                    Max fn Δ: +{nodeMetrics.code_delta.max_function_lines_delta} lines
+                    {t('Max fn Δ: +{lines} lines', { lines: nodeMetrics.code_delta.max_function_lines_delta })}
                   </span>
                   <span className="evidence-tag">
-                    Nesting Δ: {nodeMetrics.code_delta.max_nesting_delta}
+                    {t('Nesting Δ: {delta}', { delta: nodeMetrics.code_delta.max_nesting_delta })}
                   </span>
                   <span className="evidence-tag">
-                    Short fn ratio: {Math.round(nodeMetrics.code_delta.short_function_ratio * 100)}%
+                    {t('Short fn ratio: {percent}%', { percent: Math.round(nodeMetrics.code_delta.short_function_ratio * 100) })}
                   </span>
                   <span className="evidence-tag">
-                    TODO/DEMO Δ: {nodeMetrics.code_delta.todo_hack_demo_delta}
+                    {t('TODO/DEMO Δ: {delta}', { delta: nodeMetrics.code_delta.todo_hack_demo_delta })}
                   </span>
                 </div>
 
                 {nodeMetrics.code_delta.hotspots.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Git Hotspots (30d)</span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('Git Hotspots (30d)')}</span>
                     {nodeMetrics.code_delta.hotspots.map((hot) => (
                       <div
                         key={hot.rel_path}
@@ -713,7 +714,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                       >
                         <span className="mono">{hot.rel_path}</span>
                         <span className="tabular" style={{ color: '#fde68a' }}>
-                          {hot.commits_30d} commits · CC {hot.cyclomatic_approx}
+                          {t('{commits} commits · CC {complexity}', { commits: hot.commits_30d, complexity: hot.cyclomatic_approx })}
                         </span>
                       </div>
                     ))}
@@ -723,13 +724,13 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
             )}
 
             <div className="studio-card">
-              <div className="pane-title">Anti-Demo Soft Review Findings</div>
+              <div className="pane-title">{t('Anti-Demo Soft Review Findings')}</div>
               {((diffGate?.anti_demo_findings.length ?? 0) > 0
                 ? diffGate!.anti_demo_findings
                 : nodeMetrics?.anti_demo_findings ?? []
               ).length === 0 ? (
                 <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  No anti-demo / hardcode findings flagged.
+                  {t('No anti-demo / hardcode findings flagged.')}
                 </span>
               ) : (
                 (
@@ -755,7 +756,7 @@ export function RightInspectorPanel(props: RightInspectorPanelProps) {
                         <AlertTriangle size={11} />
                         {finding.category}
                       </span>
-                      <span className="agent-chip">reviewer: {finding.reviewer_agent}</span>
+                      <span className="agent-chip">{t('reviewer: {agent}', { agent: finding.reviewer_agent })}</span>
                     </div>
                     <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                       {finding.rel_path}

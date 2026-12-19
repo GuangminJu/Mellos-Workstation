@@ -16,6 +16,7 @@ import type { Thought, WorkOrder } from '../domain/governance';
 import type { NodeId } from '../domain/identifiers';
 import { nodeStanding } from '../domain/topology';
 import type { NodeStanding, PulseColor, TreeNode, TreeSnapshot } from '../domain/topology';
+import { t } from '../i18n/translate';
 import { computeTopologyLayout } from '../rules/topologyGraph';
 
 export interface TopologyViewProps {
@@ -57,15 +58,15 @@ function modeBadgeColor(mode: NodeStanding): string {
 function shortRuntimeLabel(state: TreeNode['runtime_state']): string {
   switch (state) {
     case 'Working':
-      return 'Working';
+      return t('Working');
     case 'Dormant':
-      return 'Dormant';
+      return t('Dormant');
     case 'NeedsApproval':
-      return 'Approval';
+      return t('Approval');
     case 'PausedForBoss':
-      return 'Paused';
+      return t('Paused');
     case 'Crashed':
-      return 'Crashed';
+      return t('Crashed');
   }
 }
 
@@ -99,7 +100,7 @@ export function TopologyView(props: TopologyViewProps) {
     return (
       <div className="topology-layout">
         <div className="empty-state" style={{ margin: 'auto' }}>
-          No topology snapshot loaded.
+          {t('No topology snapshot loaded.')}
         </div>
       </div>
     );
@@ -136,10 +137,12 @@ export function TopologyView(props: TopologyViewProps) {
             flexWrap: 'wrap',
           }}
         >
-          <span className="pill green">Healthy Org Path</span>
-          <span className="pill yellow">Yellow / Active Orders</span>
-          <span className="pill red">Red Pulse / Illegal Dependency ({illegalCount})</span>
-          <span className="pill cyan">Declared Dependency</span>
+          <span className="pill green">{t('Healthy Org Path')}</span>
+          <span className="pill yellow">{t('Yellow / Active Orders')}</span>
+          <span className="pill red">
+            {t('Red Pulse / Illegal Dependency ({count})', { count: illegalCount })}
+          </span>
+          <span className="pill cyan">{t('Declared Dependency')}</span>
         </div>
 
         <div
@@ -156,7 +159,7 @@ export function TopologyView(props: TopologyViewProps) {
           <button
             type="button"
             className="btn icon-only sm"
-            title="Zoom Out"
+            title={t('Zoom Out')}
             onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.1).toFixed(2))))}
           >
             <ZoomOut size={13} />
@@ -165,7 +168,7 @@ export function TopologyView(props: TopologyViewProps) {
           <button
             type="button"
             className="btn icon-only sm"
-            title="Zoom In"
+            title={t('Zoom In')}
             onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}
           >
             <ZoomIn size={13} />
@@ -173,7 +176,7 @@ export function TopologyView(props: TopologyViewProps) {
           <button
             type="button"
             className="btn icon-only sm"
-            title="Reset Zoom"
+            title={t('Reset Zoom')}
             onClick={() => setZoom(1)}
           >
             <Maximize2 size={13} />
@@ -188,7 +191,7 @@ export function TopologyView(props: TopologyViewProps) {
             preserveAspectRatio="xMidYMin meet"
             style={{ display: 'block', margin: '0 auto', maxWidth: zoom === 1 ? '100%' : undefined }}
             role="img"
-            aria-label="Global Topology and Dependency Heat Map"
+            aria-label={t('Global Topology and Dependency Heat Map')}
           >
             <defs>
               <pattern id="topo-grid" width="28" height="28" patternUnits="userSpaceOnUse">
@@ -280,10 +283,10 @@ export function TopologyView(props: TopologyViewProps) {
                     : 'url(#arrow-warm)';
               const dash = arc.heat === 'illegal' ? '6 4' : arc.heat === 'declared' ? '4 4' : undefined;
               const labelText = arc.edge.illegal
-                ? 'ILLEGAL DEP'
+                ? t('ILLEGAL DEP')
                 : arc.edge.active_order_count > 0
-                  ? `${arc.edge.active_order_count} active order${arc.edge.active_order_count > 1 ? 's' : ''}`
-                  : 'allowed dep';
+                  ? t('{count} active order(s)', { count: arc.edge.active_order_count })
+                  : t('allowed dep');
               const pillWidth = Math.max(76, labelText.length * 6.8 + 16);
 
               return (
@@ -413,7 +416,7 @@ export function TopologyView(props: TopologyViewProps) {
                     fontWeight={600}
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {nodeStanding(box.node).toUpperCase()}
+                    {t(nodeStanding(box.node)).toUpperCase()}
                   </text>
 
                   <text
@@ -423,7 +426,7 @@ export function TopologyView(props: TopologyViewProps) {
                     fontSize={9.2}
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {box.node.agent ?? 'no-AI'} · {shortRuntimeLabel(box.node.runtime_state)}
+                    {box.node.agent ?? t('no-AI')} · {shortRuntimeLabel(box.node.runtime_state)}
                   </text>
 
                   {box.bubbledRed > 0 && (
@@ -450,7 +453,7 @@ export function TopologyView(props: TopologyViewProps) {
 
       <aside className="topology-inspector">
         <div className="pane-header">
-          <span className="pane-title">Topology Inspector</span>
+          <span className="pane-title">{t('Topology Inspector')}</span>
           {activeNode && (
             <span className={`pill ${activeNode.effective_pulse}`}>
               {activeNode.effective_pulse.toUpperCase()}
@@ -470,8 +473,8 @@ export function TopologyView(props: TopologyViewProps) {
                   {activeNode.rel_dir || snapshot.workspace.repo_root}
                 </span>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
-                  <span className="pill slate mono">{nodeStanding(activeNode)}</span>
-                  <span className="pill slate mono">{activeNode.agent ?? 'no-AI'}</span>
+                  <span className="pill slate mono">{t(nodeStanding(activeNode))}</span>
+                  <span className="pill slate mono">{activeNode.agent ?? t('no-AI')}</span>
                   <span className="pill cyan">{activeNode.boundary_level}</span>
                   <span className="pill slate">{activeNode.runtime_state}</span>
                 </div>
@@ -483,7 +486,7 @@ export function TopologyView(props: TopologyViewProps) {
                     onClick={() => onJumpToStudio(activeNode.id)}
                   >
                     <Terminal size={12} />
-                    Open in Studio
+                    {t('Open in Studio')}
                   </button>
                   <button
                     type="button"
@@ -491,16 +494,18 @@ export function TopologyView(props: TopologyViewProps) {
                     onClick={() => onOpenPopup(activeNode)}
                   >
                     <ArrowUpRight size={12} />
-                    Popup
+                    {t('Popup')}
                   </button>
                 </div>
               </div>
 
               <div className="studio-card">
-                <div className="pane-title">Dependency &amp; Heat Edges ({activeEdges.length})</div>
+                <div className="pane-title">
+                  {t('Dependency & Heat Edges ({count})', { count: activeEdges.length })}
+                </div>
                 {activeEdges.length === 0 ? (
                   <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    No cross-node edges connected to this node.
+                    {t('No cross-node edges connected to this node.')}
                   </span>
                 ) : (
                   activeEdges.map((edge, idx) => (
@@ -520,11 +525,11 @@ export function TopologyView(props: TopologyViewProps) {
                         </span>
                         {edge.illegal ? (
                           <span className="pill red" style={{ height: 18, fontSize: 10 }}>
-                            <AlertOctagon size={10} /> ILLEGAL
+                            <AlertOctagon size={10} /> {t('ILLEGAL')}
                           </span>
                         ) : (
                           <span className="pill cyan" style={{ height: 18, fontSize: 10 }}>
-                            {edge.active_order_count} orders
+                            {t('{count} orders', { count: edge.active_order_count })}
                           </span>
                         )}
                       </div>
@@ -537,10 +542,12 @@ export function TopologyView(props: TopologyViewProps) {
               </div>
 
               <div className="studio-card">
-                <div className="pane-title">Active Alerts ({activeThoughts.length})</div>
+                <div className="pane-title">
+                  {t('Active Alerts ({count})', { count: activeThoughts.length })}
+                </div>
                 {activeThoughts.length === 0 ? (
                   <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    No active Yellow/Red alerts on this node.
+                    {t('No active Yellow/Red alerts on this node.')}
                   </span>
                 ) : (
                   activeThoughts.map((thought) => (
@@ -555,10 +562,12 @@ export function TopologyView(props: TopologyViewProps) {
               </div>
 
               <div className="studio-card">
-                <div className="pane-title">Linked Work Orders ({activeOrders.length})</div>
+                <div className="pane-title">
+                  {t('Linked Work Orders ({count})', { count: activeOrders.length })}
+                </div>
                 {activeOrders.length === 0 ? (
                   <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    No linked orders.
+                    {t('No linked orders.')}
                   </span>
                 ) : (
                   activeOrders.map((order) => (
