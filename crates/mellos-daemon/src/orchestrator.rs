@@ -400,7 +400,6 @@ impl Orchestrator {
     pub fn reload_workspace(&self, workspace_id: &WorkspaceId) -> Result<(), ApiError> {
         let repo_root = self.with_workspace(workspace_id, |ws| Ok(ws.repo_root.clone()))?;
         let on_disk = load_workspace_from_disk(&repo_root);
-        let now = now_timestamp_ms();
 
         let (orphaned_terminals, snapshot) = self.with_workspace_mut(workspace_id, |ws| {
             let orphaned = match on_disk {
