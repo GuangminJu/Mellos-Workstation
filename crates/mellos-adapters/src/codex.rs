@@ -14,6 +14,8 @@ use crate::capabilities::AdapterCapabilities;
 /// `--dangerously-bypass-approvals-and-sandbox` never prompts; with the sandbox on,
 /// `-a never -s workspace-write` never prompts either. `resume --last` picks the most recent
 /// session of the current directory (`--all` would disable that filter).
+/// `--no-daemon` keeps each hosted node isolated under its ConPTY Job Object and prevents
+/// Windows elevated (`High` integrity) launch failures against a non-elevated background server.
 /// `-c check_for_update_on_startup=false` is a per-launch override; Codex runs with the user's
 /// own `CODEX_HOME`, so its login and config stay the user's.
 #[derive(Debug, Clone)]
@@ -88,6 +90,9 @@ impl AgentAdapter for CodexAdapter {
             args.push("resume".to_owned());
             args.push("--last".to_owned());
         }
+        // Always run standalone under the node's ConPTY Job Object; on Windows elevated
+        // processes fail to connect to a non-elevated shared Codex background server.
+        args.push("--no-daemon".to_owned());
         args.push("-C".to_owned());
         args.push(request.working_dir.display().to_string());
         // Otherwise Codex can open on an update menu whose default runs `npm install -g`.

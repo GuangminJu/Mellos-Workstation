@@ -56,8 +56,14 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
     assert!(has(&agy, "--continue"));
     assert!(!has(&agy, "--sandbox"));
 
+    let codex_fresh = launch_args(&CodexAdapter::default(), &request(SessionStartMode::Fresh, false)).unwrap();
+    assert!(has(&codex_fresh, "--no-daemon"));
+    assert!(has(&codex_fresh, "--dangerously-bypass-approvals-and-sandbox"));
+    assert!(has(&codex_fresh, "check_for_update_on_startup=false"));
+
     let codex = launch_args(&CodexAdapter::default(), &request(SessionStartMode::ContinueLastInDir, false)).unwrap();
     assert_eq!(codex[..2], ["resume", "--last"]);
+    assert!(has(&codex, "--no-daemon"));
     assert!(has(&codex, "--dangerously-bypass-approvals-and-sandbox"));
     assert!(has(&codex, "check_for_update_on_startup=false"));
 }
