@@ -2,9 +2,13 @@
 //!
 //! The terminal program announces bracketed-paste support by printing `ESC[?2004h` and
 //! withdraws it with `ESC[?2004l`. Inside a bracketed paste, line breaks stay part of the
-//! text instead of submitting it, so a multi-line message arrives whole and the final `\r`
-//! submits it. Without that mode a message would be cut into one submission per line, so
-//! injection waits until the program has enabled it.
+//! text instead of submitting it, so a multi-line message arrives whole. Without that mode a
+//! message would be cut into one submission per line, so injection waits until the program
+//! has enabled it.
+//!
+//! Enter is written separately, a moment after the paste. Codex takes an Enter that arrives
+//! together with pasted text as part of the paste and leaves the message unsent in its input
+//! box; a person also presses Enter after the paste has landed.
 
 use std::time::{Duration, Instant};
 
@@ -12,6 +16,9 @@ const PASTE_ON: &[u8] = b"\x1b[?2004h";
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 const PASTE_BEGIN: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// Enter, which submits what is in the program's input box.
+pub const SUBMIT: &[u8] = b"\r";
 
 /// What the injector has learned about a terminal from its output and its keyboard input.
 #[derive(Debug, Clone)]
@@ -86,7 +93,7 @@ pub fn is_typed_input(bytes: &[u8]) -> bool {
     bytes.starts_with(PASTE_BEGIN) || bytes.first().is_some_and(|b| *b != 0x1b)
 }
 
-/// Encodes `text` as one bracketed paste followed by Enter. Line breaks become `\r`, as a
+/// Encodes `text` as one bracketed paste. Line breaks become `\r`, as a
 /// terminal sends them. Every other control character except tab is dropped: a paste
 /// delimiter starts with `ESC`, so text without one cannot end the paste early.
 #[must_use]
@@ -101,11 +108,10 @@ pub fn encode_pasted_message(text: &str) -> Vec<u8> {
             other => Some(other),
         })
         .collect();
-    let mut out = Vec::with_capacity(cleaned.len() + PASTE_BEGIN.len() + PASTE_END.len() + 1);
+    let mut out = Vec::with_capacity(cleaned.len() + PASTE_BEGIN.len() + PASTE_END.len());
     out.extend_from_slice(PASTE_BEGIN);
     out.extend_from_slice(cleaned.as_bytes());
     out.extend_from_slice(PASTE_END);
-    out.push(b'\r');
     out
 }
 
@@ -116,7 +122,7 @@ mod tests {
     #[test]
     fn pasted_text_cannot_end_its_own_paste() {
         let encoded = encode_pasted_message("a\x1b[20\x1b[201~1~\rb\nc");
-        let body = &encoded[PASTE_BEGIN.len()..encoded.len() - PASTE_END.len() - 1];
+        let body = &encoded[PASTE_BEGIN.len()..encoded.len() - PASTE_END.len()];
         assert_eq!(body, b"a[20[201~1~\rb\rc");
     }
 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use mellos_core::data::identity::Sender;
 use mellos_core::data::node::NodeId;
-use mellos_pty::input_injection::{TerminalInputState, encode_pasted_message};
+use mellos_pty::input_injection::{SUBMIT, TerminalInputState, encode_pasted_message};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 /// is not the BOSS's is typed. Agent CLIs redraw a spinner while they work, so a quiet terminal
 /// is waiting for input.
 const QUIET: Duration = Duration::from_millis(1500);
+/// Also the pause between a pasted message and the Enter that submits it.
 const POLL: Duration = Duration::from_millis(200);
 
 /// One message queued for delivery into a hosted terminal.
@@ -280,6 +281,8 @@ async fn deliver(
     state.observe_output(subscription.replay_bytes(), Instant::now());
     let mut pending: VecDeque<QueuedTerminalMessage> = VecDeque::new();
     let mut unit_messages_held = false;
+    // A message has been pasted and its Enter is still to be written.
+    let mut awaits_submit = false;
     let mut tick = tokio::time::interval(POLL);
 
     loop {
@@ -322,6 +325,17 @@ async fn deliver(
                 if awaits_boss_key {
                     continue;
                 }
+                if awaits_submit {
+                    match session.write_input(SUBMIT.to_vec()) {
+                        Ok(()) => {
+                            awaits_submit = false;
+                            state.observe_input(now);
+                        }
+                        Err(PtySessionError::WriteQueueFull) => {}
+                        Err(_) => break,
+                    }
+                    continue;
+                }
                 let ready = Readiness {
                     takes_paste: state.bracketed_paste(),
                     quiet: state.accepts_message(now, QUIET),
@@ -332,6 +346,7 @@ async fn deliver(
                 };
                 match session.write_input(encode_pasted_message(&message.rendered)) {
                     Ok(()) => {
+                        awaits_submit = true;
                         state.observe_input(now);
                         sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
                     }
