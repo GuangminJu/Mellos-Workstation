@@ -8,7 +8,6 @@ export type WorkspaceId = Brand<string, 'WorkspaceId'>;
 export type NodeId = Brand<string, 'NodeId'>;
 export type MessageId = Brand<string, 'MessageId'>;
 export type PtyId = Brand<string, 'PtyId'>;
-export type AttachmentId = Brand<string, 'AttachmentId'>;
 export type IsoTimestamp = Brand<string, 'IsoTimestamp'>;
 
 export interface IdentifierError {
@@ -37,8 +36,6 @@ export const parseWorkspaceId = (raw: string, field = 'workspace_id') =>
 export const parseNodeId = (raw: string, field = 'node_id') => parseBrand<NodeId>(raw, field);
 export const parseMessageId = (raw: string, field = 'id') => parseBrand<MessageId>(raw, field);
 export const parsePtyId = (raw: string, field = 'pty_id') => parseBrand<PtyId>(raw, field);
-export const parseAttachmentId = (raw: string, field = 'attachment_id') =>
-  parseBrand<AttachmentId>(raw, field);
 
 export function parseIsoTimestamp(
   raw: string,

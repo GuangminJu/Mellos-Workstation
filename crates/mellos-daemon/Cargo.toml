@@ -24,10 +24,10 @@ serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
 tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.26"
 
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["charset", "http2", "json", "native-tls"] }
-tokio-tungstenite = "0.26"
 
 [lints]
 workspace = true

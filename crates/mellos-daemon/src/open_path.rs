@@ -42,7 +42,7 @@ pub enum OpenPathResponse {
 
 impl Orchestrator {
     /// Opens the terminal of the unit that owns `abs_path`, starting its agent when needed.
-    pub fn open_path(
+    pub async fn open_path(
         self: &Arc<Self>,
         req: &OpenPathRequest,
     ) -> Result<OpenPathResponse, ApiError> {
@@ -66,14 +66,16 @@ impl Orchestrator {
             Ok((owner_id, was_live, had_session))
         })?;
 
-        let wake = self.wake_node(
-            &workspace_id,
-            &node_id,
-            &WakeNodeRequest {
-                clicked_rel_path: clicked_rel_path.clone(),
-                ..WakeNodeRequest::default()
-            },
-        )?;
+        let wake = self
+            .wake_node(
+                &workspace_id,
+                &node_id,
+                &WakeNodeRequest {
+                    clicked_rel_path: clicked_rel_path.clone(),
+                    ..WakeNodeRequest::default()
+                },
+            )
+            .await?;
         let opened = OpenedUnit {
             popup_url: build_popup_url(&workspace_id, &node_id, clicked_rel_path.as_deref()),
             workspace_id,

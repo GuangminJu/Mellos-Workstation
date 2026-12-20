@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::agy::AgyAdapter;
 use crate::claude::ClaudeAdapter;
-use crate::codex::CodexAdapter;
+use crate::codex::{CodexAdapter, CodexAppServerLaunch};
 use crate::generic::{CustomAgentRegistry, GenericAdapter};
 
 /// Structured failure returned by adapter planning, launch preparation, or boundary parsing.
@@ -116,8 +116,8 @@ pub enum SessionStartMode {
     ContinueLastInDir,
 }
 
-/// Mellos talks to the agent only through its terminal; the launch adds no hooks or config,
-/// and every agent runs without permission prompts so Mellos can type into an idle terminal.
+/// The launch adds no hooks or config, and every agent runs without permission prompts, so a
+/// message never waits behind a question only a person can answer.
 #[derive(Debug)]
 pub struct LaunchRequest {
     pub node_id: NodeId,
@@ -163,23 +163,36 @@ impl LaunchSpec {
     }
 }
 
+/// An agent that runs in the unit's terminal and reads the messages typed into it.
+#[derive(Debug)]
+pub struct TerminalLaunch {
+    pub spec: LaunchSpec,
+    /// Whether the session opens at the input prompt, with no choice screen (folder trust,
+    /// update offer) in front of it.
+    pub starts_at_prompt: bool,
+    /// Whether the launch makes the agent read `LaunchRequest::brief_file` as standing
+    /// instructions by itself. When it does not, the brief has to be typed to it as a message.
+    pub reads_brief_file: bool,
+}
+
+/// How a unit's agent is run, which decides how messages reach it.
+#[derive(Debug)]
+pub enum LaunchPlan {
+    Terminal(TerminalLaunch),
+    CodexAppServer(CodexAppServerLaunch),
+}
+
 /// Capability-driven contract implemented by every Agent CLI adapter.
 pub trait AgentAdapter: fmt::Debug + Send + Sync {
     fn kind(&self) -> AgentKind;
     /// Whether the agent has a conversation in `working_dir` that a launch can continue.
     /// `launched_here_before` is what Mellos knows: it started this agent there earlier.
     fn has_conversation_to_continue(&self, working_dir: &Path, launched_here_before: bool) -> bool;
-    /// Whether a session started this way opens in `working_dir` at the input prompt, with no
-    /// choice screen (folder trust, hook review, update offer) in front of it.
-    fn starts_at_prompt(&self, working_dir: &Path, start_mode: SessionStartMode) -> bool;
-    /// Whether the launch makes the agent read `LaunchRequest::brief_file` as standing
-    /// instructions by itself. When it does not, the brief has to be typed to it as a message.
-    fn reads_brief_file(&self) -> bool;
-    fn build_interactive_launch(
+    fn plan_launch(
         &self,
         request: &LaunchRequest,
         session_token: SecretEnvVar,
-    ) -> Result<LaunchSpec, AdapterError>;
+    ) -> Result<LaunchPlan, AdapterError>;
 }
 
 /// Resolves an `AgentKind` to its concrete adapter using explicit injected binary overrides and custom registry.

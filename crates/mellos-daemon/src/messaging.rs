@@ -14,7 +14,7 @@ use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::Orchestrator;
 
 impl Orchestrator {
-    pub fn tell_superior(
+    pub async fn tell_superior(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         from: &NodeId,
@@ -24,10 +24,10 @@ impl Orchestrator {
         let message = self.with_workspace(workspace_id, |ws| {
             Message::to_superior(&ws.config.topology, from, content).map_err(|err| refused(&err))
         })?;
-        self.send_message(workspace_id, message)
+        self.send_message(workspace_id, message).await
     }
 
-    pub fn tell_subordinate(
+    pub async fn tell_subordinate(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         from: &NodeId,
@@ -39,10 +39,10 @@ impl Orchestrator {
             Message::to_subordinate(&ws.config.topology, from, to, content)
                 .map_err(|err| refused(&err))
         })?;
-        self.send_message(workspace_id, message)
+        self.send_message(workspace_id, message).await
     }
 
-    pub fn tell_peer(
+    pub async fn tell_peer(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         from: &NodeId,
@@ -53,20 +53,21 @@ impl Orchestrator {
         let message = self.with_workspace(workspace_id, |ws| {
             Message::to_peer(&ws.config.topology, from, to, content).map_err(|err| refused(&err))
         })?;
-        self.send_message(workspace_id, message)
+        self.send_message(workspace_id, message).await
     }
 
     /// Records the message and types it into the recipient's terminal, starting the recipient's
     /// agent first when it is not running. While the emergency stop is on the message is only
     /// recorded, and [`Self::deliver_held_messages`] types it when the stop is released.
-    fn send_message(
+    async fn send_message(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         message: Message,
     ) -> Result<Message, ApiError> {
         let held = self.with_workspace(workspace_id, |ws| Ok(ws.emergency_brake_active))?;
         if !held {
-            self.ensure_node_awake(workspace_id, message.to_node())?;
+            self.ensure_node_awake(workspace_id, message.to_node())
+                .await?;
         }
         {
             let conn = self
@@ -97,7 +98,7 @@ impl Orchestrator {
     }
 
     /// Types every message that was recorded while the emergency stop was on, oldest first.
-    pub(crate) fn deliver_held_messages(
+    pub(crate) async fn deliver_held_messages(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
     ) -> Result<(), ApiError> {
@@ -109,7 +110,10 @@ impl Orchestrator {
             MessageRepository::new(conn.conn()).release_held(workspace_id)?
         };
         for message in released {
-            match self.ensure_node_awake(workspace_id, message.to_node()) {
+            match self
+                .ensure_node_awake(workspace_id, message.to_node())
+                .await
+            {
                 Ok(()) => {
                     self.deliver_envelope_to_live_pty(
                         workspace_id,

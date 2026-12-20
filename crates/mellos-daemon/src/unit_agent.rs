@@ -11,7 +11,7 @@ use crate::workspace_loader::write_node_toml;
 impl Orchestrator {
     /// Changes which agent runs the unit. A unit whose agent is running is restarted with the
     /// new agent in a fresh conversation, which ends the old agent's session.
-    pub fn set_unit_agent(
+    pub async fn set_unit_agent(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
@@ -52,7 +52,8 @@ impl Orchestrator {
                     force_fresh_session: true,
                     ..WakeNodeRequest::default()
                 },
-            )?;
+            )
+            .await?;
         }
         Ok(())
     }

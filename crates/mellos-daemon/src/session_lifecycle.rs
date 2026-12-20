@@ -1,10 +1,9 @@
-use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mellos_adapters::adapter::{
-    LaunchRequest, LaunchSpec, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
+    LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::node::{AgentKind, NodeId};
@@ -14,17 +13,17 @@ use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
 use mellos_pty::protocol::{PtyExitInfo, PtyId};
-use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
 use mellos_store::workspaces::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::agent_start::{OpeningMessages, StartedAgent};
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
-use crate::runtime_files::{DAEMON_PRIVATE_ENV, atomic_write_bytes};
+use crate::runtime_files::atomic_write_bytes;
 use crate::security::AgentPrincipal;
-use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage};
+use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage, TerminalDeliveryStatus};
 use crate::workspace_loader::node_abs_dir;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -57,21 +56,22 @@ pub struct ConfirmTerminalReadyResponse {
 struct PreparedNodeLaunch {
     agent: AgentKind,
     launch_id: NonEmptyText,
-    launch_spec: LaunchSpec,
-    /// Hold every message until the BOSS has pressed a key in the new terminal.
-    awaits_boss_key: bool,
+    plan: LaunchPlan,
+    working_dir: PathBuf,
+    start_mode: SessionStartMode,
     emergency_brake_active: bool,
-    first_messages: Vec<QueuedTerminalMessage>,
+    opening: OpeningMessages,
 }
 
 impl Orchestrator {
     /// Starts the unit's agent, or answers with its terminal when the agent already runs.
-    pub fn wake_node(
+    pub async fn wake_node(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
         req: &WakeNodeRequest,
     ) -> Result<WakeNodeResponse, ApiError> {
+        let _starting = self.starting.lock().await;
         let now = now_timestamp_ms();
         let running = self.with_workspace_mut(workspace_id, |ws| {
             let node = ws
@@ -102,22 +102,23 @@ impl Orchestrator {
         }
 
         self.stop_node_session(workspace_id, node_id, now)?;
-        self.spawn_node_pty(workspace_id, node_id, req, now)
+        self.spawn_node_pty(workspace_id, node_id, req, now).await
     }
 
     /// Starts the unit's agent when it is not running, so that a message about to be addressed
     /// to it has someone to read it.
-    pub(crate) fn ensure_node_awake(
+    pub(crate) async fn ensure_node_awake(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
     ) -> Result<(), ApiError> {
         self.wake_node(workspace_id, node_id, &WakeNodeRequest::default())
+            .await
             .map(|_| ())
     }
 
-    /// Queues `envelope` for typing into the unit's live terminal; returns that terminal's id,
-    /// or `None` when the unit has no live terminal.
+    /// Queues `envelope` for the unit's live agent; returns the id of its terminal, or `None`
+    /// when the unit has no live agent.
     pub(crate) fn deliver_envelope_to_live_pty(
         &self,
         workspace_id: &WorkspaceId,
@@ -208,42 +209,54 @@ impl Orchestrator {
         Ok(())
     }
 
-    fn spawn_node_pty(
+    async fn spawn_node_pty(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
         req: &WakeNodeRequest,
         now: TimestampMs,
     ) -> Result<WakeNodeResponse, ApiError> {
-        let mut prep = self.prepare_launch(workspace_id, node_id, req, now)?;
-        let spawn_spec = build_spawn_spec(&prep.launch_spec, &self.mellos_bin)?;
-
-        let session = self
-            .pty_registry
-            .spawn_session(&spawn_spec)
-            .map_err(|err| {
-                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
-                ApiError::unprocessable(
-                    ApiErrorCode::AgentUnavailable,
-                    format!("failed starting agent '{}': {err}", prep.agent),
-                    json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
+        let prep = self.prepare_launch(workspace_id, node_id, req, now)?;
+        let on_status_change = {
+            let orchestrator = Arc::clone(self);
+            let workspace_id = workspace_id.clone();
+            let node_id = node_id.clone();
+            move |_: TerminalDeliveryStatus| {
+                orchestrator.publish_node_runtime_changed(&workspace_id, &node_id);
+            }
+        };
+        let started = match prep.plan {
+            LaunchPlan::Terminal(launch) => self.start_in_terminal(
+                &launch,
+                prep.emergency_brake_active,
+                prep.opening,
+                on_status_change,
+            ),
+            LaunchPlan::CodexAppServer(launch) => {
+                self.start_behind_codex_server(
+                    launch,
+                    &prep.working_dir,
+                    prep.start_mode,
+                    prep.emergency_brake_active,
+                    prep.opening,
+                    on_status_change,
                 )
-            })?;
-
+                .await
+            }
+        };
+        let StartedAgent {
+            terminal: session,
+            awaits_start,
+            undelivered,
+        } = started.map_err(|reason| {
+            self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+            ApiError::unprocessable(
+                ApiErrorCode::AgentUnavailable,
+                format!("failed starting agent '{}': {reason}", prep.agent),
+                json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
+            )
+        })?;
         let pty_id = session.id().clone();
-        let awaits_start = prep.awaits_boss_key;
-        let cb_orch = Arc::clone(self);
-        let cb_ws = workspace_id.clone();
-        let cb_node = node_id.clone();
-        let undelivered = self.terminal_mailboxes.open(
-            Arc::clone(&session),
-            prep.awaits_boss_key,
-            prep.emergency_brake_active,
-            std::mem::take(&mut prep.first_messages),
-            move |_| {
-                cb_orch.publish_node_runtime_changed(&cb_ws, &cb_node);
-            },
-        );
 
         let runtime_event = self.with_workspace_mut(workspace_id, |ws| {
             let live = ws
@@ -391,13 +404,6 @@ impl Orchestrator {
         let adapter =
             resolve_adapter(&agent, &self.custom_agents).map_err(|err| agent_unavailable(&err))?;
         let brief_file = self.write_brief_file(workspace_id, node_id, &brief)?;
-        let first_messages = session_opening_messages(
-            (!adapter.reads_brief_file()).then_some(brief),
-            req.initial_prompt.as_deref(),
-            focus_path,
-            image_paths,
-            now,
-        );
         let start_mode = if !req.force_fresh_session
             && adapter.has_conversation_to_continue(&working_dir, launched_here_before)
         {
@@ -405,8 +411,6 @@ impl Orchestrator {
         } else {
             SessionStartMode::Fresh
         };
-        // A message typed into a choice screen in front of the prompt answers that screen.
-        let awaits_boss_key = !adapter.starts_at_prompt(&working_dir, start_mode);
 
         let launch_id = generate_non_empty_id("launch");
         let daemon_url =
@@ -423,12 +427,12 @@ impl Orchestrator {
             .map_err(|err| ApiError::internal(format!("failed issuing MELLOS_TOKEN: {err}")))?;
         let secret_token = SecretEnvVar::new("MELLOS_TOKEN", &raw_token)
             .map_err(|err| ApiError::internal(format!("invalid secret env var: {err}")))?;
-        let launch_spec = adapter
-            .build_interactive_launch(
+        let plan = adapter
+            .plan_launch(
                 &LaunchRequest {
                     node_id: node_id.clone(),
                     launch_id: launch_id.clone(),
-                    working_dir,
+                    working_dir: working_dir.clone(),
                     brief_file,
                     daemon_url,
                     start_mode,
@@ -440,10 +444,11 @@ impl Orchestrator {
         Ok(PreparedNodeLaunch {
             agent,
             launch_id,
-            launch_spec,
-            awaits_boss_key,
+            plan,
+            working_dir,
+            start_mode,
             emergency_brake_active,
-            first_messages,
+            opening: OpeningMessages::of(brief, req, focus_path, image_paths, now),
         })
     }
 
@@ -486,88 +491,6 @@ pub(crate) fn attachment_path(ws: &WorkspaceContext, id: &str) -> Result<NonEmpt
             NonEmptyText::parse(&attachment.file_path.display().to_string()).ok()
         })
         .ok_or_else(|| ApiError::invalid_request(format!("unknown attachment '{id}'")))
-}
-
-/// The search path for an agent's shell: the daemon's own, led by the directory holding
-/// `mellos`, so the bare command `mellos` runs wherever the agent learned of it. `None` when
-/// `mellos_bin` names no directory.
-fn search_path_with_mellos(mellos_bin: &Path, inherited: Option<OsString>) -> Option<String> {
-    let dir = mellos_bin.parent().filter(|dir| dir.is_absolute())?;
-    let rest = inherited.unwrap_or_default();
-    let joined = std::env::join_paths(
-        std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest)),
-    )
-    .ok()?;
-    joined.into_string().ok()
-}
-
-fn build_spawn_spec(launch: &LaunchSpec, mellos_bin: &Path) -> Result<SpawnSpec, ApiError> {
-    let mut spawn_spec = SpawnSpec::new(&launch.program.display().to_string())
-        .map_err(|err| ApiError::internal(format!("invalid spawn program: {err}")))?
-        .with_args(launch.args.clone())
-        .with_cwd(PathBuf::from(&launch.working_dir));
-    for key in DAEMON_PRIVATE_ENV {
-        spawn_spec = spawn_spec.without_inherited_env(key);
-    }
-    if let Some(path) = search_path_with_mellos(mellos_bin, std::env::var_os("PATH")) {
-        spawn_spec = spawn_spec.with_env("PATH", path);
-    }
-    for (k, v) in &launch.env {
-        spawn_spec = spawn_spec.with_env(k.clone(), v.clone());
-    }
-    for secret in &launch.secret_env {
-        let entry = SecretEnvEntry::parse(secret.key(), secret.expose_for_process_spawn())
-            .map_err(|err| ApiError::internal(format!("secret env error: {err}")))?;
-        spawn_spec = spawn_spec.with_secret_env(entry);
-    }
-    Ok(spawn_spec)
-}
-
-/// What is typed to a starting agent first: the session brief, when its launch did not make it
-/// read the brief by itself, then what the BOSS asked for when the BOSS started it with a
-/// prompt or from a directory.
-fn session_opening_messages(
-    typed_brief: Option<NonEmptyText>,
-    initial_prompt: Option<&str>,
-    focus_path: Option<RelDirPath>,
-    image_paths: Vec<NonEmptyText>,
-    now: TimestampMs,
-) -> Vec<QueuedTerminalMessage> {
-    let queued = |envelope: Envelope| QueuedTerminalMessage {
-        origin: (&envelope.sender).into(),
-        rendered: envelope.format_rendered(),
-    };
-    let mut messages: Vec<QueuedTerminalMessage> = typed_brief
-        .map(|brief| {
-            queued(Envelope {
-                sender: Sender::Mellos,
-                body: brief,
-                image_attachments: Vec::new(),
-                created_at: now,
-            })
-        })
-        .into_iter()
-        .collect();
-
-    let boss_body = initial_prompt
-        .and_then(|prompt| NonEmptyText::parse(prompt).ok())
-        .or_else(|| {
-            focus_path.as_ref().map(|path| {
-                NonEmptyText::parse(&format!("I opened this terminal from `{path}`."))
-                    .expect("non-empty literal")
-            })
-        });
-    if let Some(body) = boss_body {
-        messages.push(queued(Envelope {
-            sender: Sender::Boss {
-                clicked_path: focus_path,
-            },
-            body,
-            image_attachments: image_paths,
-            created_at: now,
-        }));
-    }
-    messages
 }
 
 fn spawn_pty_exit_monitor(
@@ -635,37 +558,4 @@ fn spawn_pty_exit_monitor(
             orchestrator.return_undelivered(&workspace_id, &node_id, &message, now);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_starting_agent_gets_the_brief_and_then_what_the_boss_asked() {
-        let brief = NonEmptyText::parse("# Mellos session brief").expect("brief");
-        let now = TimestampMs::from_epoch_ms(1_700_000_000_000);
-
-        let brief_only = session_opening_messages(Some(brief.clone()), None, None, Vec::new(), now);
-        assert_eq!(brief_only.len(), 1);
-        assert!(brief_only[0].rendered.contains("FROM: MELLOS"));
-        assert_eq!(
-            session_opening_messages(None, None, None, Vec::new(), now),
-            Vec::new()
-        );
-
-        let from_a_directory = session_opening_messages(
-            Some(brief),
-            None,
-            Some(RelDirPath::parse("Source/Combat").expect("dir")),
-            Vec::new(),
-            now,
-        );
-        assert_eq!(from_a_directory.len(), 2);
-        assert!(
-            from_a_directory[1]
-                .rendered
-                .contains("FROM: BOSS | PATH: Source/Combat")
-        );
-    }
 }

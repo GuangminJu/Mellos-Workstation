@@ -107,6 +107,9 @@ pub struct Orchestrator {
     pub(crate) workspaces: Mutex<BTreeMap<WorkspaceId, WorkspaceContext>>,
     pub(crate) boss_language: Mutex<Option<BossLanguage>>,
     stop_requested: tokio::sync::Notify,
+    /// Held while a unit's agent is started, so that two requests for the same dormant unit
+    /// start one agent.
+    pub(crate) starting: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -140,6 +143,7 @@ impl Orchestrator {
             workspaces: Mutex::new(BTreeMap::new()),
             boss_language: Mutex::new(init.boss_language),
             stop_requested: tokio::sync::Notify::new(),
+            starting: tokio::sync::Mutex::new(()),
         }
     }
 

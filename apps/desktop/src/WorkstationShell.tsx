@@ -75,9 +75,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           previewLines={session.previewTranscripts?.get(route.nodeId) ?? null}
           onWakeNode={session.wakeNode}
           onConfirmTerminalReady={session.confirmTerminalReady}
-          onSendBossMessage={(node, message, screenshots) =>
-            session.sendBossMessage(node, message, screenshots, route.clickedPath)
-          }
+          onSaveScreenshot={session.saveScreenshot}
           onError={session.reportError}
         />
       </div>
@@ -234,9 +232,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           onWakeNode={session.wakeNode}
           onOpenPopup={openPopup}
           onConfirmTerminalReady={session.confirmTerminalReady}
-          onSendBossMessage={(node, message, screenshots) =>
-            session.sendBossMessage(node, message, screenshots, null)
-          }
+          onSaveScreenshot={session.saveScreenshot}
           onError={session.reportError}
         />
 

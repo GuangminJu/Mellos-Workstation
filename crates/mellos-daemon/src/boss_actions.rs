@@ -58,7 +58,7 @@ pub struct EmergencyBrakeResponse {
 
 impl Orchestrator {
     /// Types what the BOSS said into the unit's terminal, starting its agent when needed.
-    pub fn send_boss_message(
+    pub async fn send_boss_message(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
@@ -85,7 +85,7 @@ impl Orchestrator {
                 .collect::<Result<Vec<_>, _>>()
         })?;
 
-        self.ensure_node_awake(workspace_id, node_id)?;
+        self.ensure_node_awake(workspace_id, node_id).await?;
         let pty_id = self.deliver_envelope_to_live_pty(
             workspace_id,
             node_id,
@@ -154,7 +154,7 @@ impl Orchestrator {
 
     /// Turning the emergency stop on tells every running agent to stop and holds the messages
     /// between units; turning it off delivers them.
-    pub fn set_emergency_brake(
+    pub async fn set_emergency_brake(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         req: &EmergencyBrakeRequest,
@@ -211,7 +211,7 @@ impl Orchestrator {
             },
         );
         if !active {
-            self.deliver_held_messages(workspace_id)?;
+            self.deliver_held_messages(workspace_id).await?;
         }
         Ok(EmergencyBrakeResponse { active, reason })
     }

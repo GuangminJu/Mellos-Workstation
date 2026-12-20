@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
+    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
+    SessionStartMode, TerminalLaunch,
 };
 
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
@@ -70,6 +71,24 @@ impl Default for ClaudeAdapter {
     }
 }
 
+impl ClaudeAdapter {
+    /// Claude asks to trust a new folder and to accept its bypass mode once; a continued
+    /// conversation has been past both.
+    fn starts_at_prompt(&self, working_dir: &Path, start_mode: SessionStartMode) -> bool {
+        if start_mode == SessionStartMode::ContinueLastInDir {
+            return true;
+        }
+        let Some(home) = &self.home else {
+            return false;
+        };
+        let bypass_accepted = read_json(&home.join(".claude").join("settings.json"))
+            .is_some_and(|settings| settings["skipDangerousModePermissionPrompt"] == true);
+        bypass_accepted
+            && read_json(&home.join(".claude.json"))
+                .is_some_and(|claude_json| claude_trusts_folder(&claude_json, working_dir))
+    }
+}
+
 impl AgentAdapter for ClaudeAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::Claude
@@ -93,29 +112,11 @@ impl AgentAdapter for ClaudeAdapter {
         })
     }
 
-    fn starts_at_prompt(&self, working_dir: &Path, start_mode: SessionStartMode) -> bool {
-        if start_mode == SessionStartMode::ContinueLastInDir {
-            return true;
-        }
-        let Some(home) = &self.home else {
-            return false;
-        };
-        let bypass_accepted = read_json(&home.join(".claude").join("settings.json"))
-            .is_some_and(|settings| settings["skipDangerousModePermissionPrompt"] == true);
-        bypass_accepted
-            && read_json(&home.join(".claude.json"))
-                .is_some_and(|claude_json| claude_trusts_folder(&claude_json, working_dir))
-    }
-
-    fn reads_brief_file(&self) -> bool {
-        true
-    }
-
-    fn build_interactive_launch(
+    fn plan_launch(
         &self,
         request: &LaunchRequest,
         session_token: SecretEnvVar,
-    ) -> Result<LaunchSpec, AdapterError> {
+    ) -> Result<LaunchPlan, AdapterError> {
         let mut args = vec![
             "--permission-mode".to_owned(),
             "bypassPermissions".to_owned(),
@@ -134,11 +135,15 @@ impl AgentAdapter for ClaudeAdapter {
             env: BTreeMap::new(),
             secret_env: Vec::new(),
         };
-        Ok(spec.with_mellos_env(
-            &request.node_id,
-            &request.launch_id,
-            &request.daemon_url,
-            session_token,
-        ))
+        Ok(LaunchPlan::Terminal(TerminalLaunch {
+            spec: spec.with_mellos_env(
+                &request.node_id,
+                &request.launch_id,
+                &request.daemon_url,
+                session_token,
+            ),
+            starts_at_prompt: self.starts_at_prompt(&request.working_dir, request.start_mode),
+            reads_brief_file: true,
+        }))
     }
 }

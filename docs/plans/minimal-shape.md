@@ -62,7 +62,7 @@ Before each launch Mellos writes the brief to its own data folder
 (`briefs/<workspace>/<unit>.md`), outside the project. An agent whose
 program can take standing instructions from a file at launch (Claude) reads it that way, on a
 fresh and on a continued session alike, and nothing is typed into its terminal. Any other
-agent gets the same text typed as its first message. The brief says, in this order:
+agent gets the same text as its first message. The brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;
@@ -140,11 +140,27 @@ Every other path that existed before is gone.
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
 
-Sending a message stores it, publishes `MessageSent`, and types it into the recipient's
-terminal in the existing envelope format, saying who it is from and which tool answers it. A
-recipient that is not running is woken first and gets the message when its terminal is ready.
-A message is typed as soon as it arrives, also while the recipient is working: the agent takes
-it into the turn it is in. Messages are typed in the order they came.
+Sending a message stores it, publishes `MessageSent`, and gives it to the recipient's agent in
+the existing envelope format, saying who it is from and which tool answers it. A recipient
+that is not running is woken first. A message is given as soon as it arrives, also while the
+recipient is working: the agent takes it into the turn it is in. Messages are given in the
+order they came.
+
+How a message is given depends on how the agent runs (`LaunchPlan`):
+
+- In its terminal (Claude, agy, custom agents): the message is typed into the terminal as a
+  paste followed by Enter. An agent that may open on a choice screen gets nothing typed until
+  its start is confirmed (a key typed by the BOSS, the Ready button, or `confirm_started`).
+- Codex: each unit has a Codex app server of its own, started by Mellos, which holds the
+  conversation; the unit's terminal runs Codex attached to that server. Mellos says a message
+  to the server, into the running turn or as a new turn, so nothing is typed into the terminal
+  and nothing waits for a screen in it. Only the unit's own terminal and Mellos can connect to
+  the server: it listens on the loopback address and asks for a token made for that launch.
+  The commands the agent runs are children of the server, which therefore carries the
+  `MELLOS_*` environment. The server and the terminal end together.
+
+The BOSS writes to a unit by typing in its terminal, with everything the agent's own input
+line offers. Text that arrives without a Mellos header is the BOSS typing.
 Mellos never stops an agent to make room for another; how many run is left to the units. While the emergency stop is on,
 messages between units are held and are delivered when it is released.
 
@@ -166,5 +182,7 @@ database and keeps the workspaces.
 One view: the unit tree on the left, the selected unit's terminal in the middle, and on the
 right the selected unit's status, its recent messages, and its charter. The tree shows for
 each unit its agent, whether it is running, and its status summary. The top bar holds the
-workspace selector, the emergency stop, and the language selector.
+workspace selector, the emergency stop, and the language selector. The window has no input
+line of its own: the BOSS types in the terminal, and an image pasted there is saved and its
+path is typed in.
 The quick popup window stays. Every text goes through `t()` with a Chinese entry.

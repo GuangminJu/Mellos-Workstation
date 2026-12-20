@@ -255,7 +255,7 @@ async fn open_path_handler(
     Json(body): Json<OpenPathRequest>,
 ) -> Result<Json<Value>, ApiError> {
     orch.auth().authenticate_boss(&headers)?;
-    let resp = orch.open_path(&body)?;
+    let resp = orch.open_path(&body).await?;
     Ok(Json(json!(resp)))
 }
 
@@ -269,7 +269,7 @@ async fn wake_node_handler(
     let ws_id = parse_ws_id(&id)?;
     let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
     let req = body.map_or_else(WakeNodeRequest::default, |Json(v)| v);
-    let resp = orch.wake_node(&ws_id, &node_id, &req)?;
+    let resp = orch.wake_node(&ws_id, &node_id, &req).await?;
     Ok(Json(json!(resp)))
 }
 
@@ -282,7 +282,7 @@ async fn boss_message_handler(
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
     let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
-    let resp = orch.send_boss_message(&ws_id, &node_id, &body)?;
+    let resp = orch.send_boss_message(&ws_id, &node_id, &body).await?;
     Ok(Json(json!(resp)))
 }
 
@@ -337,7 +337,7 @@ async fn unit_agent_handler(
     let agent = AgentKind::parse(&body.agent).map_err(|err| {
         ApiError::invalid_request(format!("invalid agent '{}': {err}", body.agent))
     })?;
-    orch.set_unit_agent(&ws_id, &node_id, agent)?;
+    orch.set_unit_agent(&ws_id, &node_id, agent).await?;
     Ok(Json(json!({ "node_id": node_id })))
 }
 
@@ -388,7 +388,7 @@ async fn emergency_brake_handler(
 ) -> Result<Json<Value>, ApiError> {
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
-    let resp = orch.set_emergency_brake(&ws_id, &body)?;
+    let resp = orch.set_emergency_brake(&ws_id, &body).await?;
     Ok(Json(json!(resp)))
 }
 
@@ -399,6 +399,8 @@ async fn agent_tool_handler(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let principal = orch.auth().authenticate_agent(&headers)?;
-    let resp = orch.dispatch_agent_tool(&principal, &tool_name, payload)?;
+    let resp = orch
+        .dispatch_agent_tool(&principal, &tool_name, payload)
+        .await?;
     Ok(Json(json!(resp)))
 }

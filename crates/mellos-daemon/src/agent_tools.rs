@@ -58,7 +58,7 @@ enum ReportedState {
 
 impl Orchestrator {
     /// Runs the tool `tool_name` for the unit whose agent called it.
-    pub fn dispatch_agent_tool(
+    pub async fn dispatch_agent_tool(
         self: &Arc<Self>,
         principal: &AgentPrincipal,
         tool_name: &str,
@@ -69,18 +69,21 @@ impl Orchestrator {
         let result = match tool_name {
             "tell_superior" => {
                 let input: TellSuperiorInput = parse_input(payload)?;
-                let message =
-                    self.tell_superior(workspace_id, caller, message_body(&input.body)?)?;
+                let message = self
+                    .tell_superior(workspace_id, caller, message_body(&input.body)?)
+                    .await?;
                 json!({ "message": message })
             }
             "tell_subordinate" => {
                 let (to, body) = addressed_message(payload)?;
-                let message = self.tell_subordinate(workspace_id, caller, &to, body)?;
+                let message = self
+                    .tell_subordinate(workspace_id, caller, &to, body)
+                    .await?;
                 json!({ "message": message })
             }
             "tell_peer" => {
                 let (to, body) = addressed_message(payload)?;
-                let message = self.tell_peer(workspace_id, caller, &to, body)?;
+                let message = self.tell_peer(workspace_id, caller, &to, body).await?;
                 json!({ "message": message })
             }
             "read_screen" => {

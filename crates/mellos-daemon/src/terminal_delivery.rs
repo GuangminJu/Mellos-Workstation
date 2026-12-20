@@ -1,8 +1,9 @@
-//! Delivers messages to a live agent by typing them into its terminal, one at a time and in
-//! the order they came, as soon as the terminal has bracketed paste on: an agent that is
-//! working takes a message into the turn it is in. A session whose program may open on a
-//! choice screen first waits for its start to be confirmed, and messages between units wait
-//! while the emergency stop is on.
+//! The queues of messages for the live agents, and the delivery of a queue by typing: one
+//! message at a time and in the order they came, as soon as the terminal has bracketed paste
+//! on, so an agent that is working takes a message into the turn it is in. A session whose
+//! program may open on a choice screen first waits for its start to be confirmed, and messages
+//! between units wait while the emergency stop is on. An agent that is not reached by typing
+//! has its queue delivered in `codex_delivery`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -55,12 +56,12 @@ impl From<&Sender> for MessageOrigin {
     }
 }
 
-/// What the terminal can take at this moment.
+/// What the agent can be given at this moment.
 #[derive(Debug, Clone, Copy)]
-struct Readiness {
-    /// The program reads a pasted message as one input.
-    takes_paste: bool,
-    unit_messages_held: bool,
+pub(crate) struct Readiness {
+    /// A message given now is read as one message.
+    pub takes_message: bool,
+    pub unit_messages_held: bool,
 }
 
 /// Live delivery readiness snapshot for a hosted terminal mailbox.
@@ -70,7 +71,7 @@ pub(crate) struct TerminalDeliveryStatus {
     pub queued_messages: usize,
 }
 
-enum MailboxCommand {
+pub(crate) enum MailboxCommand {
     Enqueue(QueuedTerminalMessage),
     HoldUnitMessages(bool),
     ConfirmReady,
@@ -113,27 +114,7 @@ impl TerminalMailboxes {
         first: Vec<QueuedTerminalMessage>,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> JoinHandle<Vec<QueuedTerminalMessage>> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let initial_status = TerminalDeliveryStatus {
-            awaiting_boss_key: awaits_boss_key,
-            queued_messages: first.len(),
-        };
-        let status = Arc::new(Mutex::new(initial_status));
-        if emergency_stop_on {
-            tx.send(MailboxCommand::HoldUnitMessages(true))
-                .expect("receiver is held below");
-        }
-        for message in first {
-            tx.send(MailboxCommand::Enqueue(message))
-                .expect("receiver is held below");
-        }
-        self.lock().insert(
-            session.id().clone(),
-            MailboxHandle {
-                tx,
-                status: Arc::clone(&status),
-            },
-        );
+        let (rx, status) = self.register(session.id(), awaits_boss_key, emergency_stop_on, first);
         tokio::spawn(deliver(
             Arc::clone(self),
             session,
@@ -142,6 +123,41 @@ impl TerminalMailboxes {
             Arc::new(on_status_change),
             rx,
         ))
+    }
+
+    /// Makes the queue of the terminal `pty_id`, holding `first`; whoever delivers it reads
+    /// the returned commands and keeps the returned status true.
+    pub(crate) fn register(
+        &self,
+        pty_id: &PtyId,
+        awaits_boss_key: bool,
+        emergency_stop_on: bool,
+        first: Vec<QueuedTerminalMessage>,
+    ) -> (
+        mpsc::UnboundedReceiver<MailboxCommand>,
+        Arc<Mutex<TerminalDeliveryStatus>>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let status = Arc::new(Mutex::new(TerminalDeliveryStatus {
+            awaiting_boss_key: awaits_boss_key,
+            queued_messages: first.len(),
+        }));
+        if emergency_stop_on {
+            tx.send(MailboxCommand::HoldUnitMessages(true))
+                .expect("receiver is returned below");
+        }
+        for message in first {
+            tx.send(MailboxCommand::Enqueue(message))
+                .expect("receiver is returned below");
+        }
+        self.lock().insert(
+            pty_id.clone(),
+            MailboxHandle {
+                tx,
+                status: Arc::clone(&status),
+            },
+        );
+        (rx, status)
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
@@ -206,7 +222,7 @@ impl TerminalMailboxes {
             .unwrap_or_default()
     }
 
-    fn close(&self, pty_id: &PtyId) {
+    pub(crate) fn close(&self, pty_id: &PtyId) {
         self.lock().remove(pty_id);
     }
 
@@ -217,13 +233,13 @@ impl TerminalMailboxes {
     }
 }
 
-/// Removes and returns the next message that may be typed now: the oldest one, passing the
+/// Removes and returns the next message that may be given now: the oldest one, passing the
 /// messages of other units while those are held.
-fn pop_next_eligible(
+pub(crate) fn pop_next_eligible(
     pending: &mut VecDeque<QueuedTerminalMessage>,
     ready: Readiness,
 ) -> Option<(usize, QueuedTerminalMessage)> {
-    if !ready.takes_paste {
+    if !ready.takes_message {
         return None;
     }
     let idx = pending.iter().position(|message| {
@@ -232,7 +248,7 @@ fn pop_next_eligible(
     pending.remove(idx).map(|message| (idx, message))
 }
 
-fn sync_mailbox_status(
+pub(crate) fn sync_mailbox_status(
     status: &Mutex<TerminalDeliveryStatus>,
     on_change: &(dyn Fn(TerminalDeliveryStatus) + Send + Sync),
     awaiting_boss_key: bool,
@@ -335,7 +351,7 @@ async fn deliver(
                     continue;
                 }
                 let ready = Readiness {
-                    takes_paste: state.bracketed_paste(),
+                    takes_message: state.bracketed_paste(),
                     unit_messages_held,
                 };
                 let Some((idx, message)) = pop_next_eligible(&mut pending, ready) else {
@@ -381,7 +397,7 @@ mod tests {
     }
 
     const READY: Readiness = Readiness {
-        takes_paste: true,
+        takes_message: true,
         unit_messages_held: false,
     };
 
@@ -415,7 +431,7 @@ mod tests {
             message("boss", MessageOrigin::Boss),
         ]);
         let no_paste = Readiness {
-            takes_paste: false,
+            takes_message: false,
             ..READY
         };
 

@@ -1,7 +1,6 @@
 import type { DaemonClient, NewUnitRequest } from '../api/daemonClient';
 import type { NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
-import type { PastedScreenshotDraft } from '../rules/screenshotClipboard';
 import type { WorkstationState } from '../state/workstationState';
 
 export interface WorkstationSession {
@@ -15,13 +14,8 @@ export interface WorkstationSession {
   readonly toggleEmergencyBrake: () => void;
   readonly wakeNode: (nodeId: NodeId) => void;
   readonly confirmTerminalReady: (nodeId: NodeId) => void;
-  /** Resolves to whether the daemon took the message. */
-  readonly sendBossMessage: (
-    node: UnitNode,
-    message: string,
-    screenshots: readonly PastedScreenshotDraft[],
-    clickedPath: string | null,
-  ) => Promise<boolean>;
+  /** Saves an image the BOSS pasted for `node`; resolves to its path, or null when it failed. */
+  readonly saveScreenshot: (node: UnitNode, image: File) => Promise<string | null>;
   /** Resolves to whether the unit was created. */
   readonly createUnit: (request: NewUnitRequest) => Promise<boolean>;
   /** A running unit is restarted with the new agent. */

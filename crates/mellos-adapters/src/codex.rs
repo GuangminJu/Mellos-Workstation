@@ -4,15 +4,19 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
+    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
 };
+use crate::codex_app_server::{ServerAddress, ThreadId};
 
-/// Adapter for the `codex` CLI (flags checked against local `codex --help`, 0.159.2):
-/// `--dangerously-bypass-approvals-and-sandbox` never prompts. `resume --last` picks the most recent
-/// session of the current directory (`--all` would disable that filter).
-/// `--no-daemon` keeps each hosted node isolated under its ConPTY Job Object and prevents
-/// Windows elevated (`High` integrity) launch failures against a non-elevated background server.
-/// `--no-alt-screen` keeps the conversation in the hosting terminal's scrollback.
+/// The Codex terminal program reads the token of its app server from this variable.
+const SERVER_TOKEN_ENV: &str = "MELLOS_CODEX_SERVER_TOKEN";
+
+/// Adapter for the `codex` CLI (flags checked against local `codex --help`, 0.179.0). A unit's
+/// conversation is held by a Codex app server of its own, started by Mellos; the unit's
+/// terminal runs Codex attached to that server (`--remote`), so the BOSS works in the usual
+/// Codex screen while Mellos says the messages of other units to the server, which takes them
+/// into the turn the agent is in. The commands the agent runs are the server's children, so
+/// the `MELLOS_*` environment goes to the server.
 /// `-c check_for_update_on_startup=false` is a per-launch override; Codex runs with the user's
 /// own `CODEX_HOME`, so its login and config stay the user's.
 #[derive(Debug, Clone)]
@@ -64,6 +68,62 @@ pub fn resolve_windows_codex_command(program: &Path) -> (PathBuf, Vec<String>) {
     )
 }
 
+/// The two programs of a Codex unit, still without the secret that lets only the unit's own
+/// terminal and Mellos talk to its server.
+#[derive(Debug)]
+pub struct CodexAppServerLaunch {
+    server: LaunchSpec,
+    terminal: LaunchSpec,
+}
+
+impl CodexAppServerLaunch {
+    /// Makes the server accept only connections that present `token`, whose SHA-256 digest
+    /// in hex is `token_sha256_hex`, and hands the token to the terminal program.
+    pub fn secured_with(
+        mut self,
+        token: &str,
+        token_sha256_hex: &str,
+    ) -> Result<(LaunchSpec, CodexTerminalLaunch), AdapterError> {
+        self.server.args.extend([
+            "--ws-auth".to_owned(),
+            "capability-token".to_owned(),
+            "--ws-token-sha256".to_owned(),
+            token_sha256_hex.to_owned(),
+        ]);
+        self.terminal
+            .secret_env
+            .push(SecretEnvVar::new(SERVER_TOKEN_ENV, token)?);
+        Ok((self.server, CodexTerminalLaunch(self.terminal)))
+    }
+}
+
+/// The Codex terminal program of a unit, waiting to learn which thread of which server it shows.
+#[derive(Debug)]
+pub struct CodexTerminalLaunch(LaunchSpec);
+
+impl CodexTerminalLaunch {
+    #[must_use]
+    pub fn showing(self, server: &ServerAddress, thread: &ThreadId) -> LaunchSpec {
+        let mut spec = self.0;
+        spec.args.extend([
+            "resume".to_owned(),
+            thread.as_str().to_owned(),
+            "--remote".to_owned(),
+            server.as_str().to_owned(),
+            "--remote-auth-token-env".to_owned(),
+            SERVER_TOKEN_ENV.to_owned(),
+            // Codex otherwise takes the whole screen and the mouse wheel; inline, its history
+            // goes to the terminal's own scrollback, which the wheel and the scrollbar move
+            // through.
+            "--no-alt-screen".to_owned(),
+            // Otherwise Codex can open on an update menu whose default runs `npm install -g`.
+            "-c".to_owned(),
+            "check_for_update_on_startup=false".to_owned(),
+        ]);
+        spec
+    }
+}
+
 impl AgentAdapter for CodexAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::Codex
@@ -77,52 +137,37 @@ impl AgentAdapter for CodexAdapter {
         launched_here_before
     }
 
-    /// Codex reviews changed hooks and offers updates when it starts, also when it continues
-    /// a conversation.
-    fn starts_at_prompt(&self, _working_dir: &Path, _start_mode: SessionStartMode) -> bool {
-        false
-    }
-
-    fn reads_brief_file(&self) -> bool {
-        false
-    }
-
-    fn build_interactive_launch(
+    fn plan_launch(
         &self,
         request: &LaunchRequest,
         session_token: SecretEnvVar,
-    ) -> Result<LaunchSpec, AdapterError> {
-        let (program, mut args) = resolve_windows_codex_command(&self.program);
-        if request.start_mode == SessionStartMode::ContinueLastInDir {
-            args.push("resume".to_owned());
-            args.push("--last".to_owned());
-        }
-        // Always run standalone under the node's ConPTY Job Object; on Windows elevated
-        // processes fail to connect to a non-elevated shared Codex background server.
-        args.push("--no-daemon".to_owned());
-        // Codex otherwise takes the whole screen and the mouse wheel; inline, its history goes
-        // to the terminal's own scrollback, which the wheel and the scrollbar move through.
-        args.push("--no-alt-screen".to_owned());
-        args.push("-C".to_owned());
-        args.push(request.working_dir.display().to_string());
-        // Otherwise Codex can open on an update menu whose default runs `npm install -g`.
-        args.push("-c".to_owned());
-        args.push("check_for_update_on_startup=false".to_owned());
-        args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
-
-        let spec = LaunchSpec {
+    ) -> Result<LaunchPlan, AdapterError> {
+        let (program, prefix_args) = resolve_windows_codex_command(&self.program);
+        let program_with = |args: Vec<String>| LaunchSpec {
             agent: AgentKind::Codex,
-            program,
-            args,
+            program: program.clone(),
+            args: prefix_args.iter().cloned().chain(args).collect(),
             working_dir: request.working_dir.clone(),
             env: BTreeMap::new(),
             secret_env: Vec::new(),
         };
-        Ok(spec.with_mellos_env(
+        let server = program_with(vec![
+            "app-server".to_owned(),
+            "--listen".to_owned(),
+            // Port 0: the system picks a free one, and the server prints it when it is ready.
+            "ws://127.0.0.1:0".to_owned(),
+            "-c".to_owned(),
+            "check_for_update_on_startup=false".to_owned(),
+        ])
+        .with_mellos_env(
             &request.node_id,
             &request.launch_id,
             &request.daemon_url,
             session_token,
-        ))
+        );
+        Ok(LaunchPlan::CodexAppServer(CodexAppServerLaunch {
+            server,
+            terminal: program_with(Vec::new()),
+        }))
     }
 }

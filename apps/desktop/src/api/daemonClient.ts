@@ -1,9 +1,7 @@
 import {
   WsTicket,
-  parseAttachmentId,
   parseNodeId,
   parsePtyId,
-  type AttachmentId,
   type DaemonKey,
   type NodeId,
   type PtyId,
@@ -71,21 +69,12 @@ export interface DaemonClient {
   createUnit(workspaceId: WorkspaceId, request: NewUnitRequest): Promise<Result<NodeId, ApiError>>;
   setUnitAgent(workspaceId: WorkspaceId, nodeId: NodeId, agent: string): Promise<Result<null, ApiError>>;
   wakeNode(workspaceId: WorkspaceId, nodeId: NodeId): Promise<Result<WakeOutcome, ApiError>>;
-  /** Answers whether the message is already in the unit's terminal; false means it is queued. */
-  sendBossMessage(
-    workspaceId: WorkspaceId,
-    nodeId: NodeId,
-    request: {
-      readonly message: string;
-      readonly clicked_path: string | null;
-      readonly attachment_ids: readonly AttachmentId[];
-    },
-  ): Promise<Result<boolean, ApiError>>;
-  uploadScreenshot(
+  /** Saves an image and answers with the path of the saved file. */
+  saveScreenshot(
     workspaceId: WorkspaceId,
     nodeId: NodeId,
     request: { readonly mime_type: string; readonly data_base64: string },
-  ): Promise<Result<AttachmentId, ApiError>>;
+  ): Promise<Result<string, ApiError>>;
   confirmTerminalReady(
     workspaceId: WorkspaceId,
     nodeId: NodeId,
@@ -209,28 +198,14 @@ export function createHttpDaemonClient(options: {
       });
     },
 
-    sendBossMessage(workspaceId, nodeId, request) {
-      return transport.requestJson(
-        'POST',
-        `${nodePath(workspaceId, nodeId)}/boss-message`,
-        request,
-        (raw) => {
-          const rec = asRecord(raw, 'boss_message');
-          if (!rec.ok) return rec;
-          return readBoolean(rec.value, 'delivered', 'boss_message');
-        },
-      );
-    },
-
-    uploadScreenshot(workspaceId, nodeId, request) {
+    saveScreenshot(workspaceId, nodeId, request) {
       return transport.requestJson(
         'POST',
         `${nodePath(workspaceId, nodeId)}/screenshot`,
         request,
         (raw) => {
           const rec = asRecord(raw, 'screenshot');
-          if (!rec.ok) return rec;
-          return readBrand(rec.value, 'attachment_id', 'screenshot', parseAttachmentId);
+          return rec.ok ? readString(rec.value, 'file_path', 'screenshot') : rec;
         },
       );
     },

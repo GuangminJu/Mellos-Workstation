@@ -1,15 +1,8 @@
-import { useState, type ClipboardEvent } from 'react';
-import { Play, Send, X } from 'lucide-react';
+import { Play } from 'lucide-react';
 import type { DaemonClient } from '../api/daemonClient';
 import type { NodeId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
 import { t } from '../i18n/translate';
-import {
-  extractClipboardImageFile,
-  formatByteSize,
-  readFileAsScreenshotDraft,
-  type PastedScreenshotDraft,
-} from '../rules/screenshotClipboard';
 import { TerminalViewport } from '../terminal/TerminalViewport';
 import type { WebglContextPool } from '../terminal/webglPool';
 
@@ -20,56 +13,15 @@ export interface UnitConversationProps {
   readonly webglPool: WebglContextPool;
   readonly previewLines: readonly string[] | null;
   readonly onConfirmTerminalReady: (nodeId: NodeId) => void;
-  readonly onSendBossMessage: (
-    node: UnitNode,
-    message: string,
-    screenshots: readonly PastedScreenshotDraft[],
-  ) => Promise<boolean>;
+  /** Resolves to the path the image was saved at, or null when it could not be saved. */
+  readonly onSaveScreenshot: (node: UnitNode, image: File) => Promise<string | null>;
   readonly onError: (text: string) => void;
 }
 
-/** A unit's terminal with the bar the BOSS writes to it from. */
+/** A unit's terminal: the BOSS writes to the unit by typing in it. */
 export function UnitConversation(props: UnitConversationProps) {
-  const { slotId, node, client, webglPool, previewLines, onConfirmTerminalReady, onSendBossMessage, onError } =
+  const { slotId, node, client, webglPool, previewLines, onConfirmTerminalReady, onSaveScreenshot, onError } =
     props;
-
-  const [message, setMessage] = useState('');
-  const [screenshots, setScreenshots] = useState<readonly PastedScreenshotDraft[]>([]);
-  const [sending, setSending] = useState(false);
-
-  async function addScreenshot(file: File) {
-    try {
-      const draft = await readFileAsScreenshotDraft(file);
-      setScreenshots((prev) => [...prev, draft]);
-    } catch (error) {
-      onError(
-        t('Pasted screenshot is unreadable: {error}', {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
-  }
-
-  function handlePaste(event: ClipboardEvent<HTMLInputElement>) {
-    const file = extractClipboardImageFile(event.clipboardData);
-    if (!file) return;
-    event.preventDefault();
-    void addScreenshot(file);
-  }
-
-  async function submit() {
-    const text = message.trim();
-    if (!text && screenshots.length === 0) return;
-    setSending(true);
-    try {
-      if (await onSendBossMessage(node, text || t('[Screenshot attached by BOSS]'), screenshots)) {
-        setMessage('');
-        setScreenshots([]);
-      }
-    } finally {
-      setSending(false);
-    }
-  }
 
   return (
     <>
@@ -99,57 +51,11 @@ export function UnitConversation(props: UnitConversationProps) {
           ptyId={node.active_pty_id}
           webglPool={webglPool}
           previewLines={previewLines}
-          onScreenshotPaste={(file) => void addScreenshot(file)}
+          onImagePaste={(image) => onSaveScreenshot(node, image)}
           onError={onError}
         />
       </div>
 
-      <div className="boss-bar">
-        <span className="pill cyan">BOSS</span>
-        <div className="boss-bar-draft">
-          {screenshots.length > 0 && (
-            <div className="screenshot-strip">
-              {screenshots.map((shot) => (
-                <span key={shot.localId} className="screenshot-chip">
-                  <img src={shot.previewDataUrl} alt={shot.filename} className="screenshot-thumb" />
-                  <span className="mono">{shot.filename}</span>
-                  <span>{formatByteSize(shot.sizeBytes)}</span>
-                  <button
-                    type="button"
-                    className="screenshot-remove"
-                    aria-label={t('Remove screenshot')}
-                    onClick={() =>
-                      setScreenshots((prev) => prev.filter((item) => item.localId !== shot.localId))
-                    }
-                  >
-                    <X size={12} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <input
-            type="text"
-            className="studio-input"
-            placeholder={t('Message {name} as the BOSS… (Ctrl+V pastes a screenshot)', {
-              name: node.display_name,
-            })}
-            value={message}
-            onChange={(event) => setMessage(event.target.value)}
-            onPaste={handlePaste}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                void submit();
-              }
-            }}
-          />
-        </div>
-        <button type="button" className="btn primary" disabled={sending} onClick={() => void submit()}>
-          <Send size={12} />
-          {t('Send')}
-        </button>
-      </div>
     </>
   );
 }

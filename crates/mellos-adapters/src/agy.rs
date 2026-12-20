@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
+    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
+    SessionStartMode, TerminalLaunch,
 };
 
 /// Adapter for the `agy` CLI (flags checked against local `agy --help`, 1.6.0):
@@ -43,19 +44,11 @@ impl AgentAdapter for AgyAdapter {
         launched_here_before
     }
 
-    fn starts_at_prompt(&self, _working_dir: &Path, _start_mode: SessionStartMode) -> bool {
-        true
-    }
-
-    fn reads_brief_file(&self) -> bool {
-        false
-    }
-
-    fn build_interactive_launch(
+    fn plan_launch(
         &self,
         request: &LaunchRequest,
         session_token: SecretEnvVar,
-    ) -> Result<LaunchSpec, AdapterError> {
+    ) -> Result<LaunchPlan, AdapterError> {
         let mut args = vec![
             "--no-server".to_owned(),
             "--dangerously-skip-permissions".to_owned(),
@@ -79,11 +72,15 @@ impl AgentAdapter for AgyAdapter {
             env: BTreeMap::new(),
             secret_env: Vec::new(),
         };
-        Ok(spec.with_mellos_env(
-            &request.node_id,
-            &request.launch_id,
-            &request.daemon_url,
-            session_token,
-        ))
+        Ok(LaunchPlan::Terminal(TerminalLaunch {
+            spec: spec.with_mellos_env(
+                &request.node_id,
+                &request.launch_id,
+                &request.daemon_url,
+                session_token,
+            ),
+            starts_at_prompt: true,
+            reads_brief_file: false,
+        }))
     }
 }

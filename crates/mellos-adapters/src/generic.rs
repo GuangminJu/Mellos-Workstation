@@ -6,7 +6,8 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, LaunchRequest, LaunchSpec, SecretEnvVar, SessionStartMode,
+    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
+    SessionStartMode, TerminalLaunch,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -177,19 +178,11 @@ impl AgentAdapter for GenericAdapter {
         launched_here_before && self.spec.continue_args.is_some()
     }
 
-    fn starts_at_prompt(&self, _working_dir: &Path, start_mode: SessionStartMode) -> bool {
-        start_mode == SessionStartMode::ContinueLastInDir
-    }
-
-    fn reads_brief_file(&self) -> bool {
-        false
-    }
-
-    fn build_interactive_launch(
+    fn plan_launch(
         &self,
         request: &LaunchRequest,
         session_token: SecretEnvVar,
-    ) -> Result<LaunchSpec, AdapterError> {
+    ) -> Result<LaunchPlan, AdapterError> {
         let template = match request.start_mode {
             SessionStartMode::Fresh => &self.spec.start_args,
             SessionStartMode::ContinueLastInDir => self
@@ -208,11 +201,15 @@ impl AgentAdapter for GenericAdapter {
             env: self.spec.extra_env.clone(),
             secret_env: Vec::new(),
         };
-        Ok(spec.with_mellos_env(
-            &request.node_id,
-            &request.launch_id,
-            &request.daemon_url,
-            session_token,
-        ))
+        Ok(LaunchPlan::Terminal(TerminalLaunch {
+            spec: spec.with_mellos_env(
+                &request.node_id,
+                &request.launch_id,
+                &request.daemon_url,
+                session_token,
+            ),
+            starts_at_prompt: request.start_mode == SessionStartMode::ContinueLastInDir,
+            reads_brief_file: false,
+        }))
     }
 }

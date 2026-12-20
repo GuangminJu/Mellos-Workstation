@@ -10,14 +10,12 @@ import {
 import {
   parseNodeId,
   parseWorkspaceId,
-  type AttachmentId,
   type NodeId,
   type WorkspaceId,
 } from '../domain/identifiers';
-import { err, ok, type Result } from '../domain/result';
 import { t } from '../i18n/translate';
 import type { AppLaunchRoute } from '../rules/launchMode';
-import type { PastedScreenshotDraft } from '../rules/screenshotClipboard';
+import { readPastedImage, type PastedImage } from '../rules/screenshotClipboard';
 import {
   INITIAL_WORKSTATION_STATE,
   enterWorkspace,
@@ -228,36 +226,30 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       });
   }, [activeWorkspaceId, selectedNodeId, streamEpoch, reportError]);
 
-  const sendBossMessage: WorkstationSession['sendBossMessage'] = useCallback(
-    async (node, message, screenshots, clickedPath) => {
+  const saveScreenshot: WorkstationSession['saveScreenshot'] = useCallback(
+    async (node, image) => {
       const at = target();
-      if (!at) return false;
-      const uploaded = await uploadScreenshots(at.client, at.workspaceId, node.id, screenshots);
-      if (!uploaded.ok) {
-        reportError(t('{error}; message not sent.', { error: uploaded.error }));
-        return false;
-      }
-      const sent = await at.client.sendBossMessage(at.workspaceId, node.id, {
-        message,
-        clicked_path: clickedPath ?? (node.rel_dir || null),
-        attachment_ids: uploaded.value,
-      });
-      if (!sent.ok) {
-        reportError(formatApiError(sent.error));
-        return false;
-      }
-      if (!sent.value) {
-        setState((prev) =>
-          withNotice(
-            prev,
-            'info',
-            t('{node} is not ready yet; your message is queued for its terminal.', {
-              node: node.display_name,
-            }),
-          ),
+      if (!at) return null;
+      let pasted: PastedImage;
+      try {
+        pasted = await readPastedImage(image);
+      } catch (error) {
+        reportError(
+          t('Pasted screenshot is unreadable: {error}', {
+            error: error instanceof Error ? error.message : String(error),
+          }),
         );
+        return null;
       }
-      return true;
+      const saved = await at.client.saveScreenshot(at.workspaceId, node.id, {
+        mime_type: pasted.mimeType,
+        data_base64: pasted.base64Body,
+      });
+      if (!saved.ok) {
+        reportError(t('The pasted screenshot was not saved: {error}', { error: formatApiError(saved.error) }));
+        return null;
+      }
+      return saved.value;
     },
     [reportError, target],
   );
@@ -342,7 +334,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       });
     },
 
-    sendBossMessage,
+    saveScreenshot,
     createUnit,
 
     setUnitAgent(node, agent) {
@@ -357,29 +349,4 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     reportError,
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };
-}
-
-async function uploadScreenshots(
-  client: DaemonClient,
-  workspaceId: WorkspaceId,
-  nodeId: NodeId,
-  drafts: readonly PastedScreenshotDraft[],
-): Promise<Result<readonly AttachmentId[], string>> {
-  const ids: AttachmentId[] = [];
-  for (const draft of drafts) {
-    const uploaded = await client.uploadScreenshot(workspaceId, nodeId, {
-      mime_type: draft.mimeType,
-      data_base64: draft.base64Body,
-    });
-    if (!uploaded.ok) {
-      return err(
-        t('Screenshot {filename} failed to upload ({error})', {
-          filename: draft.filename,
-          error: formatApiError(uploaded.error),
-        }),
-      );
-    }
-    ids.push(uploaded.value);
-  }
-  return ok(ids);
 }

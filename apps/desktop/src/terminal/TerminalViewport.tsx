@@ -43,20 +43,21 @@ export interface TerminalViewportProps {
   readonly ptyId: PtyId | null;
   readonly webglPool: WebglContextPool;
   readonly previewLines: readonly string[] | null;
-  readonly onScreenshotPaste?: (file: File) => void;
+  /** Saves a pasted image; the path it resolves to is typed into the terminal. */
+  readonly onImagePaste: (image: File) => Promise<string | null>;
   readonly onError: (text: string) => void;
 }
 
 export function TerminalViewport(props: TerminalViewportProps) {
-  const { slotId, client, ptyId, webglPool, previewLines, onScreenshotPaste, onError } = props;
+  const { slotId, client, ptyId, webglPool, previewLines, onImagePaste, onError } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<DirectPtySocket | null>(null);
 
-  const onScreenshotPasteRef = useRef(onScreenshotPaste);
-  onScreenshotPasteRef.current = onScreenshotPaste;
+  const onImagePasteRef = useRef(onImagePaste);
+  onImagePasteRef.current = onImagePaste;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const previewLinesRef = useRef(previewLines);
@@ -119,7 +120,10 @@ export function TerminalViewport(props: TerminalViewportProps) {
           event.preventDefault();
           void readSmartClipboardPayload(
             (text) => term.paste(text),
-            (file) => onScreenshotPasteRef.current?.(file),
+            (image) =>
+              void onImagePasteRef.current(image).then((savedAt) => {
+                if (savedAt) term.paste(savedAt);
+              }),
             (text) => onErrorRef.current(text),
           );
           return false;

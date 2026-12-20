@@ -2,12 +2,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use mellos_adapters::adapter::{
-    AdapterError, AgentAdapter, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode,
-    resolve_adapter,
+    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar,
+    SessionStartMode, TerminalLaunch, resolve_adapter,
 };
 use mellos_adapters::agy::AgyAdapter;
 use mellos_adapters::claude::{ClaudeAdapter, claude_project_folder, claude_trusts_folder};
 use mellos_adapters::codex::{CodexAdapter, resolve_windows_codex_command};
+use mellos_adapters::codex_app_server::{ServerAddress, ThreadId};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
@@ -29,7 +30,10 @@ fn launch_args(
     req: &LaunchRequest,
 ) -> Result<Vec<String>, AdapterError> {
     let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
-    adapter.build_interactive_launch(req, token).map(|spec| {
+    adapter.plan_launch(req, token).map(|plan| {
+        let LaunchPlan::Terminal(TerminalLaunch { spec, .. }) = plan else {
+            panic!("the agent runs in its terminal");
+        };
         assert_eq!(
             spec.env.get("MELLOS_LAUNCH_ID").map(String::as_str),
             Some("launch_01")
@@ -61,25 +65,44 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
     .unwrap();
     assert!(has(&agy, "--dangerously-skip-permissions"));
     assert!(has(&agy, "--continue"));
+}
 
-    let codex_fresh =
-        launch_args(&CodexAdapter::default(), &request(SessionStartMode::Fresh)).unwrap();
-    assert!(has(&codex_fresh, "--no-daemon"));
-    assert!(has(
-        &codex_fresh,
-        "--dangerously-bypass-approvals-and-sandbox"
-    ));
-    assert!(has(&codex_fresh, "check_for_update_on_startup=false"));
+#[test]
+fn codex_runs_as_a_server_with_the_mellos_environment_and_a_terminal_attached_to_it() {
+    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
+    let plan = CodexAdapter::default()
+        .plan_launch(&request(SessionStartMode::Fresh), token)
+        .unwrap();
+    let LaunchPlan::CodexAppServer(launch) = plan else {
+        panic!("Codex runs behind an app server");
+    };
+    let (server, terminal) = launch.secured_with("server-secret", "ab12").unwrap();
+    assert_eq!(
+        server.args[..3],
+        ["app-server", "--listen", "ws://127.0.0.1:0"]
+    );
+    assert!(has(&server.args, "ab12"));
+    assert!(!has(&server.args, "server-secret"));
+    assert_eq!(
+        server.env.get("MELLOS_LAUNCH_ID").map(String::as_str),
+        Some("launch_01")
+    );
+    assert_eq!(server.secret_env[0].key(), "MELLOS_TOKEN");
 
-    let codex = launch_args(
-        &CodexAdapter::default(),
-        &request(SessionStartMode::ContinueLastInDir),
+    let address = ServerAddress::find_in_output("  listening on: ws://127.0.0.1:50778\n").unwrap();
+    let thread = ThreadId::of_opened_thread(
+        "thread/start",
+        &serde_json::json!({ "thread": { "id": "th_1" } }),
     )
     .unwrap();
-    assert_eq!(codex[..2], ["resume", "--last"]);
-    assert!(has(&codex, "--no-daemon"));
-    assert!(has(&codex, "--dangerously-bypass-approvals-and-sandbox"));
-    assert!(has(&codex, "check_for_update_on_startup=false"));
+    let terminal = terminal.showing(&address, &thread);
+    assert_eq!(
+        terminal.args[..4],
+        ["resume", "th_1", "--remote", "ws://127.0.0.1:50778"]
+    );
+    assert!(has(&terminal.args, "--no-alt-screen"));
+    assert!(!has(&terminal.args, "server-secret"));
+    assert_eq!(terminal.secret_env.len(), 1);
 }
 
 #[test]

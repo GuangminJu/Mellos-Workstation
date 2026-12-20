@@ -84,9 +84,9 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       );
     },
 
-    async sendBossMessage() {
+    async saveScreenshot() {
       setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
-      return true;
+      return null;
     },
 
     async createUnit() {

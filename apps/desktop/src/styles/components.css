@@ -317,28 +317,6 @@
   height: 100%;
 }
 
-.boss-bar {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-subtle);
-  background: #0f131b;
-  flex-shrink: 0;
-}
-
-.boss-bar .pill {
-  margin-bottom: 3px;
-}
-
-.boss-bar-draft {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .studio-input {
   height: 30px;
   padding: 0 10px;
@@ -355,41 +333,6 @@
 .studio-textarea:focus {
   border-color: var(--accent-cyan-border);
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
-}
-
-.screenshot-strip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.screenshot-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 6px 3px 3px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--accent-cyan-border);
-  background: rgba(56, 189, 248, 0.08);
-  font-size: 11px;
-  color: #bae6fd;
-}
-
-.screenshot-thumb {
-  width: 28px;
-  height: 20px;
-  object-fit: cover;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-}
-
-.screenshot-remove {
-  display: inline-flex;
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: inherit;
 }
 
 /* Unit inspector */

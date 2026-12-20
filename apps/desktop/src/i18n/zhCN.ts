@@ -80,15 +80,10 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Paste failed: the clipboard is unavailable in this window': '粘贴失败：此窗口无法使用剪贴板',
   'Paste failed: {error}': '粘贴失败：{error}',
 
-  'Message {name} as the BOSS… (Ctrl+V pastes a screenshot)': '以 BOSS 身份给 {name} 发消息…（Ctrl+V 粘贴截图）',
   Send: '发送',
-  '[Screenshot attached by BOSS]': '[BOSS 附带了截图]',
-  'Remove screenshot': '移除截图',
   'Pasted screenshot is unreadable: {error}': '无法读取粘贴的截图：{error}',
   'Unable to read the pasted screenshot': '无法读取粘贴的截图',
-  'Screenshot {filename} failed to upload ({error})': '截图 {filename} 上传失败（{error}）',
-  '{error}; message not sent.': '{error}；消息未发送。',
-  '{node} is not ready yet; your message is queued for its terminal.': '{node} 尚未就绪；你的消息已排队，等它的终端就绪后送达。',
+  'The pasted screenshot was not saved: {error}': '粘贴的截图没有保存成功：{error}',
 
   Status: '状态',
   'This unit has not reported what it is doing.': '这个单元还没有报告它在做什么。',

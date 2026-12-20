@@ -1,0 +1,266 @@
+//! Starting the programs of a unit's agent from its launch plan, and telling the agent its
+//! opening messages.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mellos_adapters::adapter::{LaunchSpec, SessionStartMode, TerminalLaunch};
+use mellos_adapters::codex::CodexAppServerLaunch;
+use mellos_core::data::identity::{Envelope, Sender};
+use mellos_core::data::paths::RelDirPath;
+use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::timestamp::TimestampMs;
+use mellos_pty::protocol::PtyId;
+use mellos_pty::session::PtySession;
+use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
+use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
+
+use crate::codex_thread::{CodexThread, CodexThreadError, server_address};
+use crate::id_gen::{encode_hex_lower, generate_secret_hex_256};
+use crate::orchestrator::Orchestrator;
+use crate::runtime_files::DAEMON_PRIVATE_ENV;
+use crate::session_lifecycle::WakeNodeRequest;
+use crate::terminal_delivery::{QueuedTerminalMessage, TerminalDeliveryStatus};
+
+/// What a starting agent is told first.
+pub(crate) struct OpeningMessages {
+    brief: QueuedTerminalMessage,
+    /// What the BOSS asked for when the BOSS started the agent with a prompt or from a directory.
+    from_boss: Option<QueuedTerminalMessage>,
+}
+
+/// A unit's agent, started: the terminal the BOSS sees it in and the delivery of its queue.
+pub(crate) struct StartedAgent {
+    pub terminal: Arc<PtySession>,
+    /// Nothing is typed until someone has confirmed that the program is past its start-up screens.
+    pub awaits_start: bool,
+    pub undelivered: JoinHandle<Vec<QueuedTerminalMessage>>,
+}
+
+impl Orchestrator {
+    /// Runs the agent in a terminal and has its messages typed into it.
+    pub(crate) fn start_in_terminal(
+        &self,
+        launch: &TerminalLaunch,
+        emergency_stop_on: bool,
+        opening: OpeningMessages,
+        on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
+    ) -> Result<StartedAgent, String> {
+        let terminal = self
+            .pty_registry
+            .spawn_session(&build_spawn_spec(&launch.spec, &self.mellos_bin)?)
+            .map_err(|err| err.to_string())?;
+        // A message typed into a choice screen in front of the prompt answers that screen.
+        let awaits_start = !launch.starts_at_prompt;
+        let first = (!launch.reads_brief_file)
+            .then_some(opening.brief)
+            .into_iter()
+            .chain(opening.from_boss)
+            .collect();
+        let undelivered = self.terminal_mailboxes.open(
+            Arc::clone(&terminal),
+            awaits_start,
+            emergency_stop_on,
+            first,
+            on_status_change,
+        );
+        Ok(StartedAgent {
+            terminal,
+            awaits_start,
+            undelivered,
+        })
+    }
+
+    /// Starts a Codex app server for the unit, opens the unit's thread on it with the brief,
+    /// and runs Codex in a terminal attached to that thread. Codex shows a thread only once
+    /// something has been said in it, and nothing said to the server waits for a screen of
+    /// the terminal, so the brief is said before the terminal exists.
+    pub(crate) async fn start_behind_codex_server(
+        &self,
+        launch: CodexAppServerLaunch,
+        working_dir: &Path,
+        start_mode: SessionStartMode,
+        emergency_stop_on: bool,
+        opening: OpeningMessages,
+        on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
+    ) -> Result<StartedAgent, String> {
+        let token = generate_secret_hex_256().map_err(|err| err.to_string())?;
+        let token_sha256_hex = encode_hex_lower(&Sha256::digest(token.as_bytes()));
+        let (server_spec, terminal_launch) = launch
+            .secured_with(&token, &token_sha256_hex)
+            .map_err(|err| err.to_string())?;
+        let server = PtySession::spawn(
+            PtyId::next_generated(),
+            &build_spawn_spec(&server_spec, &self.mellos_bin)?,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let opened = async {
+            let address = server_address(&server).await?;
+            let mut thread = CodexThread::open(&address, &token, working_dir, start_mode).await?;
+            thread.say(&opening.brief.rendered).await?;
+            Ok::<_, CodexThreadError>((address, thread))
+        }
+        .await;
+        let terminal = opened
+            .map_err(|err| err.to_string())
+            .and_then(|(address, thread)| {
+                let spec = terminal_launch.showing(&address, thread.id());
+                let terminal = self
+                    .pty_registry
+                    .spawn_session(&build_spawn_spec(&spec, &self.mellos_bin)?)
+                    .map_err(|err| err.to_string())?;
+                Ok((terminal, thread))
+            });
+        let (terminal, thread) = match terminal {
+            Ok(started) => started,
+            Err(reason) => {
+                let _ = server.shutdown();
+                return Err(reason);
+            }
+        };
+        let undelivered = self.terminal_mailboxes.open_for_codex_thread(
+            Arc::clone(&terminal),
+            server,
+            thread,
+            emergency_stop_on,
+            opening.from_boss.into_iter().collect(),
+            on_status_change,
+        );
+        Ok(StartedAgent {
+            terminal,
+            awaits_start: false,
+            undelivered,
+        })
+    }
+}
+
+/// The search path for an agent's shell: the daemon's own, led by the directory holding
+/// `mellos`, so the bare command `mellos` runs wherever the agent learned of it. `None` when
+/// `mellos_bin` names no directory.
+fn search_path_with_mellos(mellos_bin: &Path, inherited: Option<OsString>) -> Option<String> {
+    let dir = mellos_bin.parent().filter(|dir| dir.is_absolute())?;
+    let rest = inherited.unwrap_or_default();
+    let joined = std::env::join_paths(
+        std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest)),
+    )
+    .ok()?;
+    joined.into_string().ok()
+}
+
+fn build_spawn_spec(launch: &LaunchSpec, mellos_bin: &Path) -> Result<SpawnSpec, String> {
+    let mut spawn_spec = SpawnSpec::new(&launch.program.display().to_string())
+        .map_err(|err| format!("invalid program: {err}"))?
+        .with_args(launch.args.clone())
+        .with_cwd(PathBuf::from(&launch.working_dir));
+    for key in DAEMON_PRIVATE_ENV {
+        spawn_spec = spawn_spec.without_inherited_env(key);
+    }
+    if let Some(path) = search_path_with_mellos(mellos_bin, std::env::var_os("PATH")) {
+        spawn_spec = spawn_spec.with_env("PATH", path);
+    }
+    for (k, v) in &launch.env {
+        spawn_spec = spawn_spec.with_env(k.clone(), v.clone());
+    }
+    for secret in &launch.secret_env {
+        let entry = SecretEnvEntry::parse(secret.key(), secret.expose_for_process_spawn())
+            .map_err(|err| format!("invalid secret environment: {err}"))?;
+        spawn_spec = spawn_spec.with_secret_env(entry);
+    }
+    Ok(spawn_spec)
+}
+
+impl OpeningMessages {
+    pub(crate) fn of(
+        brief: NonEmptyText,
+        req: &WakeNodeRequest,
+        focus_path: Option<RelDirPath>,
+        image_paths: Vec<NonEmptyText>,
+        now: TimestampMs,
+    ) -> Self {
+        let queued = |envelope: &Envelope| QueuedTerminalMessage {
+            origin: (&envelope.sender).into(),
+            rendered: envelope.format_rendered(),
+        };
+        let from_boss = req
+            .initial_prompt
+            .as_deref()
+            .and_then(|prompt| NonEmptyText::parse(prompt).ok())
+            .or_else(|| {
+                focus_path.as_ref().map(|path| {
+                    NonEmptyText::parse(&format!("I opened this terminal from `{path}`."))
+                        .expect("non-empty literal")
+                })
+            })
+            .map(|body| {
+                queued(&Envelope {
+                    sender: Sender::Boss {
+                        clicked_path: focus_path,
+                    },
+                    body,
+                    image_attachments: image_paths,
+                    created_at: now,
+                })
+            });
+        Self {
+            brief: queued(&Envelope {
+                sender: Sender::Mellos,
+                body: brief,
+                image_attachments: Vec::new(),
+                created_at: now,
+            }),
+            from_boss,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_starting_agent_gets_the_brief_and_then_what_the_boss_asked() {
+        let brief = || NonEmptyText::parse("# Mellos session brief").expect("brief");
+        let now = TimestampMs::from_epoch_ms(1_700_000_000_000);
+
+        let brief_only =
+            OpeningMessages::of(brief(), &WakeNodeRequest::default(), None, Vec::new(), now);
+        assert!(brief_only.brief.rendered.contains("FROM: MELLOS"));
+        assert_eq!(brief_only.from_boss, None);
+
+        let from_a_directory = OpeningMessages::of(
+            brief(),
+            &WakeNodeRequest::default(),
+            Some(RelDirPath::parse("Source/Combat").expect("dir")),
+            Vec::new(),
+            now,
+        );
+        assert!(
+            from_a_directory
+                .from_boss
+                .expect("a message")
+                .rendered
+                .contains("FROM: BOSS | PATH: Source/Combat")
+        );
+
+        let with_a_prompt = OpeningMessages::of(
+            brief(),
+            &WakeNodeRequest {
+                initial_prompt: Some("Fix the build".to_owned()),
+                ..WakeNodeRequest::default()
+            },
+            None,
+            Vec::new(),
+            now,
+        );
+        assert!(
+            with_a_prompt
+                .from_boss
+                .expect("a message")
+                .rendered
+                .contains("Fix the build")
+        );
+    }
+}
