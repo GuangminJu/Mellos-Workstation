@@ -1,8 +1,8 @@
-//! Delivers messages to a live agent by typing them into its terminal, one at a time, only
-//! while the terminal has bracketed paste on. What the BOSS sends is typed at once, as if the
-//! BOSS had typed it there; everything else waits for the terminal to be quiet. A fresh session
-//! first waits for the BOSS's first keystroke, and messages between units wait while the
-//! emergency stop is on.
+//! Delivers messages to a live agent by typing them into its terminal, one at a time and in
+//! the order they came, as soon as the terminal has bracketed paste on: an agent that is
+//! working takes a message into the turn it is in. A session whose program may open on a
+//! choice screen first waits for its start to be confirmed, and messages between units wait
+//! while the emergency stop is on.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -17,10 +17,6 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-/// How long the terminal must show no output and receive no keystrokes before a message that
-/// is not the BOSS's is typed. Agent CLIs redraw a spinner while they work, so a quiet terminal
-/// is waiting for input.
-const QUIET: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(200);
 /// Enter is written once the program has drawn the paste and then drawn nothing for this
 /// long. On Windows Codex receives a paste as single key presses and reads an Enter that
@@ -64,8 +60,6 @@ impl From<&Sender> for MessageOrigin {
 struct Readiness {
     /// The program reads a pasted message as one input.
     takes_paste: bool,
-    /// And neither the program nor the person has done anything for `QUIET`.
-    quiet: bool,
     unit_messages_held: bool,
 }
 
@@ -223,28 +217,18 @@ impl TerminalMailboxes {
     }
 }
 
-/// Removes and returns the next message that may be typed now. A message passes the messages
-/// of other units that still wait, and nothing passes what Mellos itself says.
+/// Removes and returns the next message that may be typed now: the oldest one, passing the
+/// messages of other units while those are held.
 fn pop_next_eligible(
     pending: &mut VecDeque<QueuedTerminalMessage>,
     ready: Readiness,
 ) -> Option<(usize, QueuedTerminalMessage)> {
-    let mut idx = None;
-    for (at, message) in pending.iter().enumerate() {
-        let typed_now = match message.origin {
-            MessageOrigin::Boss => ready.takes_paste,
-            MessageOrigin::Mellos => ready.quiet,
-            MessageOrigin::Unit(_) => ready.quiet && !ready.unit_messages_held,
-        };
-        if typed_now {
-            idx = Some(at);
-            break;
-        }
-        if !matches!(message.origin, MessageOrigin::Unit(_)) {
-            break;
-        }
+    if !ready.takes_paste {
+        return None;
     }
-    let idx = idx?;
+    let idx = pending.iter().position(|message| {
+        !(ready.unit_messages_held && matches!(message.origin, MessageOrigin::Unit(_)))
+    })?;
     pending.remove(idx).map(|message| (idx, message))
 }
 
@@ -352,7 +336,6 @@ async fn deliver(
                 }
                 let ready = Readiness {
                     takes_paste: state.bracketed_paste(),
-                    quiet: state.accepts_message(now, QUIET),
                     unit_messages_held,
                 };
                 let Some((idx, message)) = pop_next_eligible(&mut pending, ready) else {
@@ -397,62 +380,48 @@ mod tests {
         pop_next_eligible(queue, ready).map(|(_, message)| message.rendered)
     }
 
-    const BUSY: Readiness = Readiness {
+    const READY: Readiness = Readiness {
         takes_paste: true,
-        quiet: false,
         unit_messages_held: false,
     };
-    const QUIET_NOW: Readiness = Readiness {
-        takes_paste: true,
-        quiet: true,
-        unit_messages_held: false,
-    };
+
+    fn from_unit(rendered: &str) -> QueuedTerminalMessage {
+        message(rendered, MessageOrigin::Unit(NodeId::parse("sim").unwrap()))
+    }
 
     #[test]
     fn unit_messages_wait_while_held_and_keep_their_order() {
         let mut queue = VecDeque::from([
-            message(
-                "from-superior",
-                MessageOrigin::Unit(NodeId::parse("sim").unwrap()),
-            ),
+            from_unit("from-superior"),
             message("stop-notice", MessageOrigin::Mellos),
-            message(
-                "from-subordinate",
-                MessageOrigin::Unit(NodeId::parse("sim").unwrap()),
-            ),
+            from_unit("from-subordinate"),
         ]);
         let held = Readiness {
             unit_messages_held: true,
-            ..QUIET_NOW
+            ..READY
         };
 
         assert_eq!(pop(&mut queue, held).as_deref(), Some("stop-notice"));
         assert_eq!(pop(&mut queue, held), None);
-        assert_eq!(pop(&mut queue, QUIET_NOW).as_deref(), Some("from-superior"));
-        assert_eq!(
-            pop(&mut queue, QUIET_NOW).as_deref(),
-            Some("from-subordinate")
-        );
+        assert_eq!(pop(&mut queue, READY).as_deref(), Some("from-superior"));
+        assert_eq!(pop(&mut queue, READY).as_deref(), Some("from-subordinate"));
     }
 
     #[test]
-    fn the_boss_is_typed_while_the_agent_works_but_not_ahead_of_the_brief() {
+    fn every_message_is_typed_in_arrival_order_once_the_terminal_takes_a_paste() {
         let mut queue = VecDeque::from([
-            message(
-                "from-superior",
-                MessageOrigin::Unit(NodeId::parse("sim").unwrap()),
-            ),
-            message("boss", MessageOrigin::Boss),
-        ]);
-        assert_eq!(pop(&mut queue, BUSY).as_deref(), Some("boss"));
-        assert_eq!(pop(&mut queue, BUSY), None);
-
-        let mut fresh = VecDeque::from([
             message("brief", MessageOrigin::Mellos),
+            from_unit("from-subordinate"),
             message("boss", MessageOrigin::Boss),
         ]);
-        assert_eq!(pop(&mut fresh, BUSY), None);
-        assert_eq!(pop(&mut fresh, QUIET_NOW).as_deref(), Some("brief"));
-        assert_eq!(pop(&mut fresh, BUSY).as_deref(), Some("boss"));
+        let no_paste = Readiness {
+            takes_paste: false,
+            ..READY
+        };
+
+        assert_eq!(pop(&mut queue, no_paste), None);
+        assert_eq!(pop(&mut queue, READY).as_deref(), Some("brief"));
+        assert_eq!(pop(&mut queue, READY).as_deref(), Some("from-subordinate"));
+        assert_eq!(pop(&mut queue, READY).as_deref(), Some("boss"));
     }
 }

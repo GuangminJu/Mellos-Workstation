@@ -143,6 +143,8 @@ Every other path that existed before is gone.
 Sending a message stores it, publishes `MessageSent`, and types it into the recipient's
 terminal in the existing envelope format, saying who it is from and which tool answers it. A
 recipient that is not running is woken first and gets the message when its terminal is ready.
+A message is typed as soon as it arrives, also while the recipient is working: the agent takes
+it into the turn it is in. Messages are typed in the order they came.
 Mellos never stops an agent to make room for another; how many run is left to the units. While the emergency stop is on,
 messages between units are held and are delivered when it is released.
 
