@@ -1,0 +1,31 @@
+//! Records which commit the daemon is built from, so a running daemon can say what it is.
+
+use std::path::Path;
+use std::process::Command;
+
+fn main() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Every commit, checkout and reset appends to this file.
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo.join(".git/logs/HEAD").display()
+    );
+    let described = Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "log",
+            "-1",
+            "--format=%h %cd",
+            "--date=format:%Y-%m-%d %H:%M",
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok());
+    // A source archive has no history to name.
+    let commit = described
+        .as_deref()
+        .map_or("unknown commit", str::trim)
+        .to_owned();
+    println!("cargo:rustc-env=MELLOS_COMMIT={commit}");
+}

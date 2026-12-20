@@ -156,7 +156,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const workspaces = await client.listWorkspaces();
       if (cancelled) return;
       if (!workspaces.ok) return goOffline(formatApiError(workspaces.error));
-      setState((prev) => ({ ...prev, workspaces: workspaces.value }));
+      setState((prev) => ({ ...prev, daemonVersion: health.value, workspaces: workspaces.value }));
 
       const launch = route.kind === 'main' ? await takeInitialFocusTarget() : null;
       if (cancelled) return;

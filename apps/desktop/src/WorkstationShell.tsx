@@ -121,6 +121,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
       <TopCommandBar
         workspaces={state.workspaces}
         activeWorkspace={workspace}
+        daemonVersion={state.daemonVersion}
         onSelectWorkspace={session.selectWorkspace}
         onToggleEmergencyBrake={session.toggleEmergencyBrake}
         onChangeLanguage={(language) => {

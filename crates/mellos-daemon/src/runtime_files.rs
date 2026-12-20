@@ -15,7 +15,8 @@ use thiserror::Error;
 use crate::id_gen::generate_secret_hex_256;
 
 pub const PROTOCOL_VERSION: &str = "1.0";
-pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The crate version and the commit it is built from, as `0.1.0 186cc76 2026-12-20 23:10`.
+pub const DAEMON_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("MELLOS_COMMIT"));
 pub const LOOPBACK_HOST: &str = "127.0.0.1";
 pub const MAX_SCREENSHOT_BYTES: usize = 20 * 1024 * 1024;
 /// Variables that hold the BOSS key or locate its file. Agents report back with their own

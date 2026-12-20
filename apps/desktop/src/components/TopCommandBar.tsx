@@ -6,6 +6,7 @@ import { t, UI_LANGUAGES, uiLanguage, type UiLanguage } from '../i18n/translate'
 export interface TopCommandBarProps {
   readonly workspaces: readonly WorkspaceSummary[];
   readonly activeWorkspace: WorkspaceSummary | null;
+  readonly daemonVersion: string | null;
   readonly onSelectWorkspace: (workspaceId: WorkspaceId) => void;
   readonly onToggleEmergencyBrake: () => void;
   readonly onChangeLanguage: (language: UiLanguage) => void;
@@ -15,6 +16,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
   const {
     workspaces,
     activeWorkspace,
+    daemonVersion,
     onSelectWorkspace,
     onToggleEmergencyBrake,
     onChangeLanguage,
@@ -28,6 +30,11 @@ export function TopCommandBar(props: TopCommandBarProps) {
         <div className="brand-mark">
           <span className="brand-dot" />
           <span>Mellos</span>
+          {daemonVersion ? (
+            <span className="brand-version" title={t('Version of the running daemon')}>
+              {daemonVersion}
+            </span>
+          ) : null}
         </div>
 
         <select

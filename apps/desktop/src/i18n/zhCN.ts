@@ -24,6 +24,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   Workspace: '工作区',
   'No workspace': '无工作区',
   'No workspace is open.': '尚未打开工作区。',
+  'Version of the running daemon': '正在运行的后台程序的版本',
   'Emergency stop': '紧急停止',
   'Stopped — release': '已停止 — 解除',
   'Tell every agent to stop, and hold messages between units until you release it': '通知所有 Agent 停止，并暂扣单元之间的消息，直到你解除',

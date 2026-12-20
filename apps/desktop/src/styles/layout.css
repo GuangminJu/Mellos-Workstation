@@ -35,6 +35,13 @@
   white-space: nowrap;
 }
 
+.brand-version {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .brand-dot {
   width: 10px;
   height: 10px;

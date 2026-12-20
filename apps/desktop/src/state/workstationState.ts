@@ -18,6 +18,7 @@ export interface Notice {
 export interface WorkstationState {
   readonly connectionPhase: 'connecting' | 'connected' | 'offline' | 'preview';
   readonly connectionDetail: string | null;
+  readonly daemonVersion: string | null;
   readonly workspaces: readonly WorkspaceSummary[];
   readonly activeWorkspaceId: WorkspaceId | null;
   readonly tree: TreeSnapshot | null;
@@ -31,6 +32,7 @@ export interface WorkstationState {
 export const INITIAL_WORKSTATION_STATE: WorkstationState = {
   connectionPhase: 'connecting',
   connectionDetail: null,
+  daemonVersion: null,
   workspaces: [],
   activeWorkspaceId: null,
   tree: null,

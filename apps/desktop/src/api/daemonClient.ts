@@ -59,7 +59,8 @@ export interface NewUnitRequest {
 export interface DaemonClient {
   readonly baseUrl: string;
   readonly wsBaseUrl: string;
-  getHealth(): Promise<Result<null, ApiError>>;
+  /** The version of the running daemon. */
+  getHealth(): Promise<Result<string, ApiError>>;
   issueWsTicket(): Promise<Result<WsTicket, ApiError>>;
   listWorkspaces(): Promise<Result<readonly WorkspaceSummary[], ApiError>>;
   getTree(workspaceId: WorkspaceId): Promise<Result<TreeSnapshot, ApiError>>;
@@ -119,7 +120,16 @@ export function createHttpDaemonClient(options: {
     wsBaseUrl: options.wsBaseUrl,
 
     getHealth() {
-      return transport.requestJson('GET', '/api/v1/health', undefined, () => ok(null), false);
+      return transport.requestJson(
+        'GET',
+        '/api/v1/health',
+        undefined,
+        (raw) => {
+          const rec = asRecord(raw, 'health');
+          return rec.ok ? readString(rec.value, 'daemon_version', 'health') : rec;
+        },
+        false,
+      );
     },
 
     issueWsTicket() {
