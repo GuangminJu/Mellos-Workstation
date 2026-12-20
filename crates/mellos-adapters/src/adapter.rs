@@ -127,6 +127,9 @@ pub struct LaunchRequest {
     pub brief_file: PathBuf,
     pub daemon_url: LoopbackDaemonUrl,
     pub start_mode: SessionStartMode,
+    /// Set for a unit whose Codex conversation is to stay out of the user's Codex app: the
+    /// folder where Codex then keeps its list of conversations in place of the user's own.
+    pub private_codex_index: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -179,7 +182,7 @@ pub struct TerminalLaunch {
 #[derive(Debug)]
 pub enum LaunchPlan {
     Terminal(TerminalLaunch),
-    CodexAppServer(CodexAppServerLaunch),
+    CodexAppServer(Box<CodexAppServerLaunch>),
 }
 
 /// Capability-driven contract implemented by every Agent CLI adapter.

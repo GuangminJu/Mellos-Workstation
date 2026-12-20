@@ -33,6 +33,7 @@ function dormantUnit(
 ): UnitNode {
   return {
     ...unit,
+    listed_in_codex_app: unit.parent_id === null,
     runtime_state: 'Dormant',
     status_summary: null,
     status_at: null,

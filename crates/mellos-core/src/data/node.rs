@@ -162,6 +162,28 @@ impl std::fmt::Display for AgentKind {
     }
 }
 
+/// Whether a unit's Codex conversation is in the list the user's own Codex app shows, which
+/// the app also carries to the user's other devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexAppListing {
+    Listed,
+    Unlisted,
+}
+
+impl CodexAppListing {
+    /// The root is the unit the BOSS talks to, so only its conversation is listed unless the
+    /// BOSS asks for another.
+    #[must_use]
+    pub fn default_in(dir: &RelDirPath) -> Self {
+        if dir.is_root() {
+            Self::Listed
+        } else {
+            Self::Unlisted
+        }
+    }
+}
+
 /// One unit of the organisation: a directory with one agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ManagedNode {
@@ -169,21 +191,32 @@ pub struct ManagedNode {
     display_name: NonEmptyText,
     dir: RelDirPath,
     agent: AgentKind,
+    codex_app_listing: CodexAppListing,
 }
 
 impl ManagedNode {
     #[must_use]
-    pub const fn new(
-        id: NodeId,
-        display_name: NonEmptyText,
-        dir: RelDirPath,
-        agent: AgentKind,
-    ) -> Self {
+    pub fn new(id: NodeId, display_name: NonEmptyText, dir: RelDirPath, agent: AgentKind) -> Self {
+        let codex_app_listing = CodexAppListing::default_in(&dir);
         Self {
             id,
             display_name,
             dir,
             agent,
+            codex_app_listing,
+        }
+    }
+
+    #[must_use]
+    pub fn with_agent(self, agent: AgentKind) -> Self {
+        Self { agent, ..self }
+    }
+
+    #[must_use]
+    pub fn with_codex_app_listing(self, codex_app_listing: CodexAppListing) -> Self {
+        Self {
+            codex_app_listing,
+            ..self
         }
     }
 
@@ -205,5 +238,10 @@ impl ManagedNode {
     #[must_use]
     pub const fn agent(&self) -> &AgentKind {
         &self.agent
+    }
+
+    #[must_use]
+    pub const fn codex_app_listing(&self) -> CodexAppListing {
+        self.codex_app_listing
     }
 }

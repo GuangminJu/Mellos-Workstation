@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::data::node::{AgentKind, AgentKindError, ManagedNode, NodeId, NodeIdError};
+use crate::data::node::{
+    AgentKind, AgentKindError, CodexAppListing, ManagedNode, NodeId, NodeIdError,
+};
 use crate::data::paths::RelDirPath;
 use crate::data::project::SchemaVersion;
 use crate::data::text::NonEmptyText;
@@ -30,6 +32,9 @@ struct RawNodeFile {
     id: String,
     display_name: String,
     agent: String,
+    /// Left out, the unit's place decides: see `CodexAppListing::default_in`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listed_in_codex_app: Option<bool>,
 }
 
 /// `dir` is where the file was found; the file itself does not say where it is.
@@ -49,7 +54,12 @@ pub fn parse_node_toml(dir: RelDirPath, text: &str) -> Result<ManagedNode, NodeP
         source,
     })?;
 
-    Ok(ManagedNode::new(id, display_name, dir, agent))
+    let node = ManagedNode::new(id, display_name, dir, agent);
+    Ok(match raw.listed_in_codex_app {
+        Some(true) => node.with_codex_app_listing(CodexAppListing::Listed),
+        Some(false) => node.with_codex_app_listing(CodexAppListing::Unlisted),
+        None => node,
+    })
 }
 
 #[must_use]
@@ -59,6 +69,8 @@ pub fn render_node_toml(node: &ManagedNode) -> String {
         id: node.id().as_str().to_owned(),
         display_name: node.display_name().as_str().to_owned(),
         agent: node.agent().as_str().to_owned(),
+        listed_in_codex_app: (node.codex_app_listing() != CodexAppListing::default_in(node.dir()))
+            .then_some(node.codex_app_listing() == CodexAppListing::Listed),
     })
-    .expect("a table of strings and integers always serializes")
+    .expect("a table of strings, integers and booleans always serializes")
 }

@@ -346,6 +346,15 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       });
     },
 
+    setUnitCodexAppListing(node, listed) {
+      const at = target();
+      if (!at) return;
+      void at.client.setUnitCodexAppListing(at.workspaceId, node.id, listed).then((saved) => {
+        if (saved.ok) void loadTree(at.client, at.workspaceId, node.id);
+        else reportError(formatApiError(saved.error));
+      });
+    },
+
     reportError,
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };

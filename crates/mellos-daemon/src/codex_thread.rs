@@ -25,14 +25,14 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use crate::runtime_files::DAEMON_VERSION;
 
 /// Measured: the server prints its address 0.2 s after it starts.
-const SERVER_READY_LATEST: Duration = Duration::from_secs(30);
+pub(crate) const SERVER_READY_LATEST: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Error)]
 pub(crate) enum CodexThreadError {
     #[error("the Codex app server ended before it listened; it printed:\n{printed}")]
     ServerEnded { printed: String },
-    #[error("the Codex app server did not say where it listens within {SERVER_READY_LATEST:?}")]
-    ServerNotReady,
+    #[error("the Codex app server did not say where it listens within {latest:?}")]
+    ServerNotReady { latest: Duration },
     #[error("the connection to the Codex app server failed: {0}")]
     Connection(String),
     #[error(transparent)]
@@ -44,8 +44,12 @@ pub(crate) enum CodexThreadError {
     },
 }
 
-/// Waits until the app server running in `server` has printed where it listens.
-pub(crate) async fn server_address(server: &PtySession) -> Result<ServerAddress, CodexThreadError> {
+/// Waits, `latest` at most, until the app server running in `server` has printed where it
+/// listens.
+pub(crate) async fn server_address(
+    server: &PtySession,
+    latest: Duration,
+) -> Result<ServerAddress, CodexThreadError> {
     let printed = || screen_text(&server.replay_snapshot().bytes, server.dimensions());
     let mut subscription = server.subscribe();
     let listening = async {
@@ -67,9 +71,9 @@ pub(crate) async fn server_address(server: &PtySession) -> Result<ServerAddress,
             }
         }
     };
-    tokio::time::timeout(SERVER_READY_LATEST, listening)
+    tokio::time::timeout(latest, listening)
         .await
-        .unwrap_or(Err(CodexThreadError::ServerNotReady))
+        .unwrap_or(Err(CodexThreadError::ServerNotReady { latest }))
 }
 
 struct Connection {

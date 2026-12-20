@@ -139,6 +139,8 @@ export function decodeUnitNode(raw: unknown, path: string): Result<UnitNode, Dec
   const relDir = readString(rec.value, 'rel_dir', path);
   if (!relDir.ok) return relDir;
   const displayName = readString(rec.value, 'display_name', path);
+  const listedInCodexApp = readBoolean(rec.value, 'listed_in_codex_app', path);
+  if (!listedInCodexApp.ok) return listedInCodexApp;
   if (!displayName.ok) return displayName;
   const runtime = decodeUnitRuntimePatch(rec.value, path);
   if (!runtime.ok) return runtime;
@@ -152,6 +154,7 @@ export function decodeUnitNode(raw: unknown, path: string): Result<UnitNode, Dec
     children: children.value,
     rel_dir: relDir.value,
     display_name: displayName.value,
+    listed_in_codex_app: listedInCodexApp.value,
     ...runtime.value,
   });
 }

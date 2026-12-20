@@ -98,6 +98,10 @@ export const zhCN: Readonly<Record<string, string>> = {
   'To a peer': '发给同级',
   'Which agent runs this unit. Changing it while the unit runs ends that conversation and starts the new agent.':
     '这个单元由哪个 Agent 运行。单元正在运行时修改，会结束当前对话并启动新的 Agent。',
+  'Codex app': 'Codex 应用',
+  'Show there': '在其中显示',
+  "Whether this unit's conversation shows in your own Codex app, which also carries it to your other devices. Takes effect when the unit next starts; a conversation the app already shows stays there.":
+    '这个单元的对话是否出现在你自己的 Codex 应用里（应用还会把它同步到你的其他设备）。单元下次启动时生效；应用里已经显示的对话不会消失。',
   Charter: '章程',
   'This unit has no charter.': '这个单元没有章程。',
   'Loading…': '加载中…',

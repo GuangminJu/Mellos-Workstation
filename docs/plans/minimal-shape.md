@@ -46,7 +46,12 @@ schema_version = 1
 id = "simulation"
 display_name = "Simulation"
 agent = "claude"
+listed_in_codex_app = true   # optional
 ```
+
+`listed_in_codex_app` says whether the unit's Codex conversation is in the list the user's own
+Codex app shows (the app also carries that list to the user's other devices). Left out, the
+root is listed and every other unit is not.
 
 `<unit dir>/.mellos/CHARTER.md` holds the unit's mission in free text.
 
@@ -97,6 +102,7 @@ agent gets the same text as its first message. The brief says, in this order:
 | `POST /api/v1/workspaces/{id}/nodes/{node}/screenshot` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready` | unchanged | unchanged |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml`; a running unit is restarted with the new agent in a fresh conversation |
+| `PUT /api/v1/workspaces/{id}/nodes/{node}/codex-app-listing` | `{ "listed": bool }` | `{ "node_id" }`; rewrites the unit's `node.toml`; takes effect when the unit's agent next starts |
 | `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null }` |
 | `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
 
@@ -115,7 +121,7 @@ Every other path that existed before is gone.
 
 // Node
 { "id", "parent_id": string | null, "children": [string], "rel_dir", "display_name",
-  "agent": string | null,
+  "agent": string | null, "listed_in_codex_app": bool,
   "runtime_state": "Dormant" | "Working" | "Waiting" | "Crashed",
   "status_summary": string | null,   // the last text given to report_status
   "status_at": string | null,        // RFC 3339
@@ -158,6 +164,12 @@ How a message is given depends on how the agent runs (`LaunchPlan`):
   the server: it listens on the loopback address and asks for a token made for that launch.
   The commands the agent runs are children of the server, which therefore carries the
   `MELLOS_*` environment. The server and the terminal end together.
+  The programs of a unit that is not listed in the Codex app keep Codex's list of conversations
+  in `codex-index` under Mellos's data folder (`CODEX_SQLITE_HOME`) in place of the user's own;
+  the conversation files stay where Codex keeps them. Mellos builds that list once, before the
+  first such unit starts, which takes about as long as Codex needs to read every conversation
+  file of the user. A conversation the app already lists stays listed when its unit is
+  switched off the list: Mellos does not edit the user's own list.
 
 The BOSS writes to a unit by typing in its terminal, with everything the agent's own input
 line offers. Text that arrives without a Mellos header is the BOSS typing.

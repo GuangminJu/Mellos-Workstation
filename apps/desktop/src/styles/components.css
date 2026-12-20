@@ -11,6 +11,13 @@
   outline: none;
 }
 
+.control-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 .control-select:focus {
   border-color: var(--accent-cyan-border);
 }

@@ -23,6 +23,7 @@ const ROOT_NODE = {
   children: ['simulation'],
   rel_dir: '',
   display_name: 'GTA7',
+  listed_in_codex_app: true,
   agent: 'claude',
   runtime_state: 'Working',
   status_summary: 'Planning the traffic rewrite',

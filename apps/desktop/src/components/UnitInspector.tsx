@@ -28,9 +28,18 @@ export interface UnitInspectorProps {
   readonly charter: UnitCharter | null;
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onChangeAgent: (node: UnitNode, agent: string) => void;
+  readonly onChangeCodexAppListing: (node: UnitNode, listed: boolean) => void;
 }
 
-export function UnitInspector({ tree, node, messages, charter, onSelectNode, onChangeAgent }: UnitInspectorProps) {
+export function UnitInspector({
+  tree,
+  node,
+  messages,
+  charter,
+  onSelectNode,
+  onChangeAgent,
+  onChangeCodexAppListing,
+}: UnitInspectorProps) {
   const now = new Date();
   const locale = uiLanguage();
   const superior = findUnit(tree, node.parent_id);
@@ -78,6 +87,26 @@ export function UnitInspector({ tree, node, messages, charter, onSelectNode, onC
                 ))}
               </select>
             </dd>
+            {node.agent === 'codex' && (
+              <>
+                <dt>{t('Codex app')}</dt>
+                <dd>
+                  <label
+                    className="control-check"
+                    title={t(
+                      "Whether this unit's conversation shows in your own Codex app, which also carries it to your other devices. Takes effect when the unit next starts; a conversation the app already shows stays there.",
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={node.listed_in_codex_app}
+                      onChange={(event) => onChangeCodexAppListing(node, event.target.checked)}
+                    />
+                    {t('Show there')}
+                  </label>
+                </dd>
+              </>
+            )}
             <dt>{t('Superior')}</dt>
             <dd>{superior ? unitLink(superior.id) : 'BOSS'}</dd>
             <dt>{t('Subordinates')}</dt>

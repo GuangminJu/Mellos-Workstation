@@ -6,7 +6,7 @@ use mellos_adapters::adapter::{
     LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
 use mellos_core::data::identity::{Envelope, Sender};
-use mellos_core::data::node::{AgentKind, NodeId};
+use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
@@ -234,7 +234,7 @@ impl Orchestrator {
             ),
             LaunchPlan::CodexAppServer(launch) => {
                 self.start_behind_codex_server(
-                    launch,
+                    *launch,
                     &prep.working_dir,
                     prep.start_mode,
                     prep.emergency_brake_active,
@@ -331,6 +331,13 @@ impl Orchestrator {
         })
     }
 
+    fn private_codex_index(&self, listing: CodexAppListing) -> Option<PathBuf> {
+        match listing {
+            CodexAppListing::Listed => None,
+            CodexAppListing::Unlisted => Some(self.paths.data_dir.join("codex-index")),
+        }
+    }
+
     /// Keeps the unit's brief in Mellos's own data folder, outside the project.
     fn write_brief_file(
         &self,
@@ -368,31 +375,39 @@ impl Orchestrator {
             })
             .transpose()?;
 
-        let (agent, working_dir, launched_here_before, emergency_brake_active, brief, image_paths) =
-            self.with_workspace(workspace_id, |ws| {
-                let node = ws
-                    .config
-                    .topology
-                    .get(node_id)
-                    .ok_or_else(|| node_not_found(node_id))?;
-                let brief = self.compile_node_session_brief(ws, node_id)?;
-                let image_paths = req
-                    .attachment_ids
-                    .iter()
-                    .map(|id| attachment_path(ws, id))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let launched_here_before = ws.nodes_runtime.get(node_id).is_some_and(|live| {
-                    live.session_id.is_some() && live.session_agent.as_ref() == Some(node.agent())
-                });
-                Ok((
-                    node.agent().clone(),
-                    node_abs_dir(&ws.repo_root, node.dir()),
-                    launched_here_before,
-                    ws.emergency_brake_active,
-                    brief,
-                    image_paths,
-                ))
-            })?;
+        let (
+            agent,
+            codex_app_listing,
+            working_dir,
+            launched_here_before,
+            emergency_brake_active,
+            brief,
+            image_paths,
+        ) = self.with_workspace(workspace_id, |ws| {
+            let node = ws
+                .config
+                .topology
+                .get(node_id)
+                .ok_or_else(|| node_not_found(node_id))?;
+            let brief = self.compile_node_session_brief(ws, node_id)?;
+            let image_paths = req
+                .attachment_ids
+                .iter()
+                .map(|id| attachment_path(ws, id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let launched_here_before = ws.nodes_runtime.get(node_id).is_some_and(|live| {
+                live.session_id.is_some() && live.session_agent.as_ref() == Some(node.agent())
+            });
+            Ok((
+                node.agent().clone(),
+                node.codex_app_listing(),
+                node_abs_dir(&ws.repo_root, node.dir()),
+                launched_here_before,
+                ws.emergency_brake_active,
+                brief,
+                image_paths,
+            ))
+        })?;
 
         let agent_unavailable = |err: &dyn std::fmt::Display| {
             ApiError::unprocessable(
@@ -436,6 +451,7 @@ impl Orchestrator {
                     brief_file,
                     daemon_url,
                     start_mode,
+                    private_codex_index: self.private_codex_index(codex_app_listing),
                 },
                 secret_token,
             )

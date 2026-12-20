@@ -244,6 +244,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             charter={state.selectedCharter}
             onSelectNode={session.selectNode}
             onChangeAgent={session.setUnitAgent}
+            onChangeCodexAppListing={session.setUnitCodexAppListing}
           />
         )}
       </div>

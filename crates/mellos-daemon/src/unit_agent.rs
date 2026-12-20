@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
+use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_store::workspaces::WorkspaceId;
 
 use crate::api_error::ApiError;
@@ -32,12 +32,7 @@ impl Orchestrator {
             let restart = running && current.agent() != &agent;
             Ok((
                 ws.repo_root.clone(),
-                ManagedNode::new(
-                    current.id().clone(),
-                    current.display_name().clone(),
-                    current.dir().clone(),
-                    agent,
-                ),
+                current.clone().with_agent(agent),
                 restart,
             ))
         })?;

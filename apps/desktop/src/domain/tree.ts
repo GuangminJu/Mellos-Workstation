@@ -15,6 +15,8 @@ export interface UnitNode {
   /** Relative to the repository root; empty for the root unit. */
   readonly rel_dir: string;
   readonly display_name: string;
+  /** Whether a Codex conversation of this unit shows in the user's own Codex app. */
+  readonly listed_in_codex_app: boolean;
   readonly agent: string | null;
   readonly runtime_state: RuntimeState;
   /** What the unit's agent last said it is doing. */

@@ -17,7 +17,8 @@ use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 
-use crate::codex_thread::{CodexThread, CodexThreadError, server_address};
+use crate::codex_private_index;
+use crate::codex_thread::{CodexThread, CodexThreadError, SERVER_READY_LATEST, server_address};
 use crate::id_gen::{encode_hex_lower, generate_secret_hex_256};
 use crate::orchestrator::Orchestrator;
 use crate::runtime_files::DAEMON_PRIVATE_ENV;
@@ -86,6 +87,9 @@ impl Orchestrator {
         opening: OpeningMessages,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
+        if let Some(index) = launch.private_index() {
+            codex_private_index::ensure_built(index, &self.mellos_bin).await?;
+        }
         let token = generate_secret_hex_256().map_err(|err| err.to_string())?;
         let token_sha256_hex = encode_hex_lower(&Sha256::digest(token.as_bytes()));
         let (server_spec, terminal_launch) = launch
@@ -98,7 +102,7 @@ impl Orchestrator {
         .map_err(|err| err.to_string())?;
 
         let opened = async {
-            let address = server_address(&server).await?;
+            let address = server_address(&server, SERVER_READY_LATEST).await?;
             let mut thread = CodexThread::open(&address, &token, working_dir, start_mode).await?;
             thread.say(&opening.brief.rendered).await?;
             Ok::<_, CodexThreadError>((address, thread))
@@ -150,7 +154,10 @@ fn search_path_with_mellos(mellos_bin: &Path, inherited: Option<OsString>) -> Op
     joined.into_string().ok()
 }
 
-fn build_spawn_spec(launch: &LaunchSpec, mellos_bin: &Path) -> Result<SpawnSpec, String> {
+pub(crate) fn build_spawn_spec(
+    launch: &LaunchSpec,
+    mellos_bin: &Path,
+) -> Result<SpawnSpec, String> {
     let mut spawn_spec = SpawnSpec::new(&launch.program.display().to_string())
         .map_err(|err| format!("invalid program: {err}"))?
         .with_args(launch.args.clone())

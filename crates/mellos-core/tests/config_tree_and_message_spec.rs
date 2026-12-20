@@ -18,6 +18,28 @@ fn unit(dir: &str, id: &str) -> ManagedNode {
     parse_node_toml(RelDirPath::parse(dir).unwrap(), &text).unwrap()
 }
 
+#[test]
+fn only_the_root_is_listed_in_the_codex_app_unless_the_unit_file_says_otherwise() {
+    use mellos_core::data::node::CodexAppListing;
+    use mellos_core::parse::node_parser::render_node_toml;
+
+    assert_eq!(
+        unit("", "root").codex_app_listing(),
+        CodexAppListing::Listed
+    );
+    let sim = unit("Source/Sim", "sim");
+    assert_eq!(sim.codex_app_listing(), CodexAppListing::Unlisted);
+    assert!(!render_node_toml(&sim).contains("listed_in_codex_app"));
+
+    let listed = sim.with_codex_app_listing(CodexAppListing::Listed);
+    let saved = render_node_toml(&listed);
+    assert!(saved.contains("listed_in_codex_app = true"), "{saved}");
+    assert_eq!(
+        parse_node_toml(RelDirPath::parse("Source/Sim").unwrap(), &saved).unwrap(),
+        listed
+    );
+}
+
 fn id(raw: &str) -> NodeId {
     NodeId::parse(raw).unwrap()
 }

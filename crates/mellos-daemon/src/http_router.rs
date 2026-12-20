@@ -8,7 +8,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use mellos_core::data::language::BossLanguage;
-use mellos_core::data::node::{AgentKind, NodeId};
+use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
 use mellos_store::workspaces::WorkspaceId;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -96,6 +96,10 @@ fn node_routes() -> Router<Arc<Orchestrator>> {
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/agent",
             put(unit_agent_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/codex-app-listing",
+            put(unit_codex_app_listing_handler),
         )
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/charter",
@@ -338,6 +342,29 @@ async fn unit_agent_handler(
         ApiError::invalid_request(format!("invalid agent '{}': {err}", body.agent))
     })?;
     orch.set_unit_agent(&ws_id, &node_id, agent).await?;
+    Ok(Json(json!({ "node_id": node_id })))
+}
+
+#[derive(Deserialize)]
+struct UnitCodexAppListingBody {
+    listed: bool,
+}
+
+async fn unit_codex_app_listing_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<UnitCodexAppListingBody>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    let listing = if body.listed {
+        CodexAppListing::Listed
+    } else {
+        CodexAppListing::Unlisted
+    };
+    orch.set_unit_codex_app_listing(&ws_id, &node_id, listing)?;
     Ok(Json(json!({ "node_id": node_id })))
 }
 

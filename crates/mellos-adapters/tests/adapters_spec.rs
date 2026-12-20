@@ -22,6 +22,7 @@ fn request(start_mode: SessionStartMode) -> LaunchRequest {
         brief_file: PathBuf::from("C:/Projects/AGame/Source/GameCore/.mellos/BRIEF.md"),
         daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
         start_mode,
+        private_codex_index: None,
     }
 }
 
@@ -103,6 +104,41 @@ fn codex_runs_as_a_server_with_the_mellos_environment_and_a_terminal_attached_to
     assert!(has(&terminal.args, "--no-alt-screen"));
     assert!(!has(&terminal.args, "server-secret"));
     assert_eq!(terminal.secret_env.len(), 1);
+}
+
+#[test]
+fn an_unlisted_codex_unit_keeps_its_conversation_list_in_the_private_folder() {
+    let token = || SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
+    let programs = |request: &LaunchRequest| {
+        let LaunchPlan::CodexAppServer(launch) = CodexAdapter::default()
+            .plan_launch(request, token())
+            .unwrap()
+        else {
+            panic!("Codex runs behind an app server");
+        };
+        let (server, terminal) = launch.secured_with("server-secret", "ab12").unwrap();
+        let address = ServerAddress::find_in_output("listening on: ws://127.0.0.1:1\n").unwrap();
+        let thread = ThreadId::of_opened_thread(
+            "thread/start",
+            &serde_json::json!({ "thread": { "id": "th_1" } }),
+        )
+        .unwrap();
+        [server, terminal.showing(&address, &thread)]
+    };
+
+    let unlisted = LaunchRequest {
+        private_codex_index: Some(PathBuf::from("C:/MellosData/codex-index")),
+        ..request(SessionStartMode::Fresh)
+    };
+    for program in programs(&unlisted) {
+        assert_eq!(
+            program.env.get("CODEX_SQLITE_HOME").map(String::as_str),
+            Some("C:/MellosData/codex-index")
+        );
+    }
+    for program in programs(&request(SessionStartMode::Fresh)) {
+        assert_eq!(program.env.get("CODEX_SQLITE_HOME"), None);
+    }
 }
 
 #[test]

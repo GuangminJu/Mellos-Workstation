@@ -20,6 +20,8 @@ export interface WorkstationSession {
   readonly createUnit: (request: NewUnitRequest) => Promise<boolean>;
   /** A running unit is restarted with the new agent. */
   readonly setUnitAgent: (node: UnitNode, agent: string) => void;
+  /** Takes effect when the unit's agent next starts. */
+  readonly setUnitCodexAppListing: (node: UnitNode, listed: boolean) => void;
   readonly reportError: (text: string) => void;
   readonly clearNotice: () => void;
 }
