@@ -103,6 +103,7 @@ fn ensure_popup_window(
         .min_inner_size(640.0, 420.0)
         .always_on_top(true)
         .resizable(true)
+        .decorations(false)
         .build()
         .map_err(|err| err.to_string())?;
     Ok(())

@@ -193,3 +193,12 @@ export async function takeInitialFocusTarget(): Promise<FocusTargetSignal | null
   const payload = await invoke<unknown>('take_initial_focus_target');
   return payload === null ? null : decodeFocusTarget(payload);
 }
+
+export type DesktopWindow = import('@tauri-apps/api/window').Window;
+
+/** The desktop window this page is shown in, or `null` in a browser. */
+export async function desktopWindow(): Promise<DesktopWindow | null> {
+  if (!detectTauriRuntime()) return null;
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  return getCurrentWindow();
+}

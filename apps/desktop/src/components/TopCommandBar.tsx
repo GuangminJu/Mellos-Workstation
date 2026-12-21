@@ -1,6 +1,7 @@
 import { FolderGit2, Languages, OctagonAlert } from 'lucide-react';
 import type { WorkspaceId } from '../domain/identifiers';
 import type { WorkspaceSummary } from '../domain/workspace';
+import { WindowControls } from './WindowControls';
 import { t, UI_LANGUAGES, uiLanguage, type UiLanguage } from '../i18n/translate';
 
 export interface TopCommandBarProps {
@@ -23,9 +24,9 @@ export function TopCommandBar(props: TopCommandBarProps) {
   const stopped = activeWorkspace?.emergency_brake_active ?? false;
 
   return (
-    <header className="topbar">
-      <div className="topbar-group">
-        <div className="brand-mark">
+    <header className="topbar" data-tauri-drag-region>
+      <div className="topbar-group" data-tauri-drag-region>
+        <div className="brand-mark" data-tauri-drag-region>
           <span className="brand-dot" />
           <span>MELLOS</span>
         </div>
@@ -53,7 +54,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
         </select>
       </div>
 
-      <div className="topbar-group">
+      <div className="topbar-group" data-tauri-drag-region>
         <button
           type="button"
           className={`btn danger ${stopped ? 'engaged' : ''}`}
@@ -82,6 +83,7 @@ export function TopCommandBar(props: TopCommandBarProps) {
             </option>
           ))}
         </select>
+        <WindowControls />
       </div>
     </header>
   );

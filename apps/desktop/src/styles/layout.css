@@ -275,3 +275,40 @@
 .statusbar-count {
   gap: 5px;
 }
+
+/* Window controls, in place of the system's title bar */
+.topbar:has(.window-controls),
+.terminal-header:has(.window-controls) {
+  padding-right: 0;
+}
+
+.topbar-group:has(.window-controls),
+.terminal-actions:has(.window-controls) {
+  align-self: stretch;
+}
+
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  margin-left: 4px;
+}
+
+.window-control {
+  width: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.window-control:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.window-control.close:hover {
+  background: #c42b1c;
+  color: #fff;
+}

@@ -1,3 +1,4 @@
+import { WindowControls } from '../components/WindowControls';
 import { useState } from 'react';
 import { ExternalLink, Pin } from 'lucide-react';
 import { focusMainStudioWindow, setPopupAlwaysOnTop } from '../api/tauriBridge';
@@ -27,8 +28,8 @@ export function QuickPopupView(props: QuickPopupViewProps) {
 
   return (
     <div className="popup-shell">
-      <header className="terminal-header">
-        <div className="terminal-heading">
+      <header className="terminal-header" data-tauri-drag-region>
+        <div className="terminal-heading" data-tauri-drag-region>
           {node && <RuntimeBadge state={node.runtime_state} />}
           <strong>{node?.display_name ?? nodeId}</strong>
           {node && <span className="agent-chip">{node.agent ?? t('no Agent')}</span>}
@@ -55,6 +56,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
           >
             <ExternalLink size={12} />
           </button>
+          <WindowControls />
         </div>
       </header>
       {node && (
