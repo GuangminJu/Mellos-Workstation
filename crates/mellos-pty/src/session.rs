@@ -10,6 +10,7 @@ use thiserror::Error;
 use tokio::sync::{broadcast, watch};
 
 use crate::job_object::JobObject;
+use crate::private_modes::PrivateModeHistory;
 use crate::protocol::{
     PtyChunk, PtyDimensions, PtyExitInfo, PtyExitReason, PtyId, PtyServerControlFrame,
 };
@@ -42,6 +43,7 @@ pub enum PtySessionError {
 
 struct OutputHub {
     ring: RingBuffer,
+    modes: PrivateModeHistory,
     broadcaster: broadcast::Sender<PtyChunk>,
     next_seq: u64,
 }
@@ -51,6 +53,7 @@ impl OutputHub {
         let (broadcaster, _) = broadcast::channel(broadcast_capacity);
         Self {
             ring,
+            modes: PrivateModeHistory::default(),
             broadcaster,
             next_seq: 1,
         }
@@ -61,6 +64,8 @@ impl OutputHub {
             return;
         }
         self.ring.push(data);
+        self.modes.observe(data);
+        self.modes.settle_before(self.ring.retained_from());
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         let chunk = PtyChunk {
@@ -73,13 +78,20 @@ impl OutputHub {
     fn subscribe_atomic(&self) -> (ReplaySnapshot, broadcast::Receiver<PtyChunk>) {
         // Holding `OutputHub` across both calls guarantees zero gaps and zero duplicates
         // between the ring-buffer replay snapshot and the live broadcast receiver.
-        let snapshot = self.ring.snapshot();
+        let snapshot = self.snapshot();
         let live = self.broadcaster.subscribe();
         (snapshot, live)
     }
 
+    /// The retained output, led by the modes the program had switched before it: a terminal
+    /// shown only the retained part would otherwise not know of the alternate screen, mouse
+    /// reporting or bracketed paste the program turned on earlier.
     fn snapshot(&self) -> ReplaySnapshot {
-        self.ring.snapshot()
+        let mut snapshot = self.ring.snapshot();
+        let mut bytes = self.modes.settled_sequence();
+        bytes.append(&mut snapshot.bytes);
+        snapshot.bytes = bytes;
+        snapshot
     }
 }
 

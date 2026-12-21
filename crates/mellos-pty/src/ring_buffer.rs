@@ -111,6 +111,11 @@ impl RingBuffer {
         self.total_bytes_written
     }
 
+    /// Where in everything written the oldest retained byte lies.
+    pub const fn retained_from(&self) -> u64 {
+        self.total_bytes_written - self.len as u64
+    }
+
     pub fn clear(&mut self) {
         self.write_pos = 0;
         self.len = 0;
