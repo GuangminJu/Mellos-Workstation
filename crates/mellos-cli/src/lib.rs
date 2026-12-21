@@ -139,6 +139,14 @@ async fn open_path(
     cli_exe: &Path,
     options: &OpenOptions,
 ) -> OpenAttempt {
+    if std::env::var_os("MELLOS_TOKEN").is_some() {
+        eprintln!(
+            "mellos open: this opens a window on the BOSS's screen and is not for agents. \
+             A message starts the unit it is addressed to; use `mellos tell-subordinate` \
+             or `mellos tell-superior` instead."
+        );
+        return OpenAttempt::Failed;
+    }
     let client = match ensure_daemon_running(paths, cli_exe, DEFAULT_BOOTSTRAP_TIMEOUT).await {
         Ok(client) => client,
         Err(err) => {
@@ -177,6 +185,42 @@ fn init_workspace(options: &InitOptions) -> bool {
             false
         }
     }
+}
+
+/// Opens `path` for the Explorer entry with nothing put on screen. When there is something
+/// to say or to ask (the folder is not a project yet, or opening failed), `mellos open` is
+/// started in a console of its own to do it.
+pub async fn open_from_explorer(path: PathBuf, popup: bool) -> bool {
+    let cli_exe =
+        current_cli_exe().with_file_name(format!("mellos{}", std::env::consts::EXE_SUFFIX));
+    let options = OpenOptions {
+        path,
+        popup,
+        terminal: false,
+    };
+    let opened = match DaemonRuntimePaths::default_for_current_user() {
+        Ok(paths) => open_path(&paths, &cli_exe, &options).await == OpenAttempt::Opened,
+        Err(_) => false,
+    };
+    opened || open_on_console(&cli_exe, &options)
+}
+
+/// Whether the folder ends up open is the console program's to report, on its console.
+fn open_on_console(cli_exe: &Path, options: &OpenOptions) -> bool {
+    let mut command = std::process::Command::new(cli_exe);
+    command.arg("open").arg(&options.path);
+    if options.popup {
+        command.arg("--popup");
+    }
+    command.arg("--from-explorer");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        command.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    let _ = command.spawn();
+    false
 }
 
 /// Asks a yes/no question on the console; a bare Enter means yes.
@@ -240,14 +284,6 @@ pub async fn run_cli(cli: Cli) -> i32 {
             terminal,
             from_explorer,
         } => {
-            if std::env::var_os("MELLOS_TOKEN").is_some() {
-                eprintln!(
-                    "mellos open: this opens a window on the BOSS's screen and is not for agents. \
-                     A message starts the unit it is addressed to; use `mellos tell-subordinate` \
-                     or `mellos tell-superior` instead."
-                );
-                return 1;
-            }
             let options = OpenOptions {
                 path,
                 popup,

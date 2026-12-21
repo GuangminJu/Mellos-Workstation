@@ -38,7 +38,7 @@ fn boundary_parsing_rejects_malformed_paths_and_registry_bases() {
 
 #[test]
 fn context_menu_plan_generates_exact_hkcu_directory_and_background_verbs() {
-    let exe = ExecutablePath::parse_str(r"C:\Program Files\Mellos\mellos.exe").unwrap();
+    let exe = ExecutablePath::parse_str(r"C:\Program Files\Mellos\mellos-open.exe").unwrap();
     let config = MenuInstallConfig::for_current_user(exe);
     let plan = build_context_menu_plan(&config);
 
@@ -58,7 +58,7 @@ fn context_menu_plan_generates_exact_hkcu_directory_and_background_verbs() {
         .unwrap();
     assert_eq!(
         open_verb.command_line,
-        r#""C:\Program Files\Mellos\mellos.exe" open "%V" --from-explorer"#
+        r#""C:\Program Files\Mellos\mellos-open.exe" "%V.""#
     );
 
     let popup_verb = plan
@@ -68,7 +68,7 @@ fn context_menu_plan_generates_exact_hkcu_directory_and_background_verbs() {
         .unwrap();
     assert_eq!(
         popup_verb.command_line,
-        r#""C:\Program Files\Mellos\mellos.exe" open "%V" --popup --from-explorer"#
+        r#""C:\Program Files\Mellos\mellos-open.exe" "%V." --popup"#
     );
 
     // Disabling popup removes popup entries from install while keeping them in uninstall_subkeys.

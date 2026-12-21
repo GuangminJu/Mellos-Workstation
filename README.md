@@ -55,7 +55,7 @@ pnpm build
 .\scripts\install.ps1
 ```
 
-脚本编译 `mellos.exe`、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它会先停掉正在运行的后台服务和桌面端。
+脚本编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它会先停掉正在运行的后台服务和桌面端。
 
 ## 使用
 

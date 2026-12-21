@@ -187,14 +187,10 @@ pub fn build_context_menu_plan(config: &MenuInstallConfig) -> ContextMenuPlan {
         .icon_path
         .as_ref()
         .map(|p| format!("{},0", p.as_str()));
-    let open_cmd = format!(
-        r#""{}" open "%V" --from-explorer"#,
-        config.executable.as_str()
-    );
-    let popup_cmd = format!(
-        r#""{}" open "%V" --popup --from-explorer"#,
-        config.executable.as_str()
-    );
+    // Explorer gives a drive's root as `D:\`, and a backslash before the closing quote makes
+    // the quote part of the argument. `D:\.` is the same folder.
+    let open_cmd = format!(r#""{}" "%V.""#, config.executable.as_str());
+    let popup_cmd = format!(r#""{}" "%V." --popup"#, config.executable.as_str());
 
     let scopes = [r"Directory\shell", r"Directory\Background\shell"];
     let mut verbs = Vec::new();

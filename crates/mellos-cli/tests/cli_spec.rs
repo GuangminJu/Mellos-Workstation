@@ -324,6 +324,10 @@ fn shell_commands_generate_ide_snippets_and_install_uninstall_on_scratch_key() {
         );
         let _guard = ScratchGuard(scratch_base.clone());
 
+        assert!(run_shell_install(exe, true, Some(&scratch_base)).is_err());
+        let install_dir = tempfile::tempdir().unwrap();
+        std::fs::write(install_dir.path().join("mellos-open.exe"), b"").unwrap();
+        let exe = &install_dir.path().join("mellos.exe");
         let installed = run_shell_install(exe, true, Some(&scratch_base)).unwrap();
         assert_eq!(installed.installed_subkeys.len(), 8);
 

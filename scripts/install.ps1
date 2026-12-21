@@ -1,5 +1,5 @@
 # Builds Mellos Workstation in release mode and installs it for the current user:
-# the three programs side by side in one folder, plus the Explorer right-click entry.
+# the programs side by side in one folder, plus the Explorer right-click entry.
 # Run again to update. No administrator rights needed.
 #
 # An update redoes only what changed: the interface is rebuilt when its sources differ from
@@ -44,6 +44,7 @@ Invoke-Step "$repo\apps\desktop\src-tauri" 'cargo' @('build', '--release', '--fe
 
 $programs = @(
     "$repo\target\release\mellos.exe",
+    "$repo\target\release\mellos-open.exe",
     "$repo\target\release\mellosd.exe",
     "$repo\apps\desktop\src-tauri\target\release\mellos-desktop.exe"
 )
@@ -54,11 +55,11 @@ $changed = @($programs | Where-Object {
     -not (Test-Path $installed) -or (Get-FileHash $installed).Hash -ne (Get-FileHash $_).Hash
 })
 
-# Windows refuses to overwrite a running program. The command-line program runs only for a
-# moment at a time; the other two stay up and are stopped. Stopping the daemon ends its agent
+# Windows refuses to overwrite a running program. The command-line program and the Explorer
+# entry's opener run only for a moment at a time; the other two stay up and are stopped. Stopping the daemon ends its agent
 # sessions.
 $stopped = @($changed | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } |
-    Where-Object { $_ -ne 'mellos' } |
+    Where-Object { $_ -notin 'mellos', 'mellos-open' } |
     ForEach-Object { Get-Process $_ -ErrorAction SilentlyContinue })
 if ($stopped) {
     $stopped | Stop-Process -Force
@@ -90,4 +91,4 @@ foreach ($program in $changed) {
 if ($LASTEXITCODE -ne 0) { throw "shell-install failed with exit code $LASTEXITCODE" }
 
 $names = ($changed | ForEach-Object { Split-Path -Leaf $_ }) -join ', '
-Write-Host "Installed to $InstallDir. Replaced: $(if ($names) { $names } else { 'nothing, all three were current' })"
+Write-Host "Installed to $InstallDir. Replaced: $(if ($names) { $names } else { 'nothing, all were current' })"
