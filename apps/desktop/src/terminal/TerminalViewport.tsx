@@ -218,6 +218,8 @@ export function TerminalViewport(props: TerminalViewportProps) {
         } else if (frame.type === 'ReplayEnd') {
           fitAddonRef.current?.fit();
           socket.sendResize(term.cols, term.rows);
+          // xterm takes written text in later; the callback runs once the replay is on screen.
+          term.write('', () => term.scrollToBottom());
         } else if (frame.type === 'PtyExited') {
           term.writeln(
             `\r\n\x1b[38;5;214m[mellos] ${t('PTY exited (code={code}, reason={reason})', {
