@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { DaemonClient } from '../api/daemonClient';
 import type { PtyId } from '../domain/identifiers';
 import { t } from '../i18n/translate';
+import { NewestLineFollower } from './newestLineFollower';
 import { DirectPtySocket } from './ptySocket';
 import { readSmartClipboardPayload } from './clipboardPaste';
 import { decideTerminalKeyAction } from './terminalInputPolicy';
@@ -56,6 +57,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<DirectPtySocket | null>(null);
+  const followerRef = useRef<NewestLineFollower | null>(null);
 
   const onImagePasteRef = useRef(onImagePaste);
   onImagePasteRef.current = onImagePaste;
@@ -86,8 +88,10 @@ export function TerminalViewport(props: TerminalViewportProps) {
     term.open(container);
     fitAddon.fit();
 
+    const follower = new NewestLineFollower(term, container);
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;
+    followerRef.current = follower;
 
     term.attachCustomKeyEventHandler((event) => {
       const decision = decideTerminalKeyAction({
@@ -155,6 +159,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
         try {
           fitAddon.fit();
           socketRef.current?.sendResize(term.cols, term.rows);
+          follower.follow();
         } catch {
           // Ignore transient resize errors while hidden.
         }
@@ -168,10 +173,12 @@ export function TerminalViewport(props: TerminalViewportProps) {
       }
       observer.disconnect();
       dataDisposable.dispose();
+      follower.dispose();
       webglPool.release(slotId);
       term.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
+      followerRef.current = null;
     };
   }, [slotId, webglPool]);
 
@@ -192,6 +199,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
     if (!term) return;
 
     term.reset();
+    followerRef.current?.startOver();
 
     if (previewLines && previewLines.length > 0) {
       for (const line of previewLines) {
@@ -218,8 +226,6 @@ export function TerminalViewport(props: TerminalViewportProps) {
         } else if (frame.type === 'ReplayEnd') {
           fitAddonRef.current?.fit();
           socket.sendResize(term.cols, term.rows);
-          // xterm takes written text in later; the callback runs once the replay is on screen.
-          term.write('', () => term.scrollToBottom());
         } else if (frame.type === 'PtyExited') {
           term.writeln(
             `\r\n\x1b[38;5;214m[mellos] ${t('PTY exited (code={code}, reason={reason})', {
@@ -267,7 +273,10 @@ export function TerminalViewport(props: TerminalViewportProps) {
           className="btn sm icon-only"
           title={t('Scroll to the oldest line kept')}
           aria-label={t('Scroll to the oldest line kept')}
-          onClick={() => terminalRef.current?.scrollToTop()}
+          onClick={() => {
+            terminalRef.current?.scrollToTop();
+            followerRef.current?.userScrolled();
+          }}
         >
           <ArrowUpToLine size={12} />
         </button>
@@ -276,7 +285,10 @@ export function TerminalViewport(props: TerminalViewportProps) {
           className="btn sm icon-only"
           title={t('Scroll to the newest line')}
           aria-label={t('Scroll to the newest line')}
-          onClick={() => terminalRef.current?.scrollToBottom()}
+          onClick={() => {
+            terminalRef.current?.scrollToBottom();
+            followerRef.current?.userScrolled();
+          }}
         >
           <ArrowDownToLine size={12} />
         </button>
