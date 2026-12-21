@@ -7,6 +7,7 @@ pub mod input_injection;
 pub mod job_object;
 pub mod private_modes;
 pub mod program_path;
+pub mod program_status;
 pub mod protocol;
 pub mod registry;
 pub mod ring_buffer;

@@ -363,7 +363,7 @@ impl CollectCall {
             }
             return Ok(());
         }
-        if state.bracketed_paste()
+        if state.takes_typed_message()
             && written(session.write_input(encode_pasted_message(COLLECT_CALL)))?
         {
             waiting.told_to_collect = true;

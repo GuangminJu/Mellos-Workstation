@@ -23,6 +23,10 @@ pub struct AgyAdapter {
     program: PathBuf,
 }
 
+/// `agy` reports whether it is idle, working or stopped on a question (OSC 7501) only to a
+/// terminal that answers its support check, or when this is `on` (1.4.0 and later).
+const STATUS_REPORTS: &str = "AGY_CLI_OSC7501";
+
 impl Default for AgyAdapter {
     fn default() -> Self {
         Self {
@@ -69,7 +73,7 @@ impl AgentAdapter for AgyAdapter {
             program: self.program.clone(),
             args,
             working_dir: request.working_dir.clone(),
-            env: BTreeMap::new(),
+            env: BTreeMap::from([(STATUS_REPORTS.to_owned(), "on".to_owned())]),
             secret_env: Vec::new(),
         };
         Ok(LaunchPlan::Terminal(TerminalLaunch {

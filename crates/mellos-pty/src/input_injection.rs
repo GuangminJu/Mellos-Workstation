@@ -11,6 +11,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::program_status::{ProgramState, ProgramStatusReader};
+
 const PASTE_ON: &[u8] = b"\x1b[?2004h";
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 const PASTE_BEGIN: &[u8] = b"\x1b[200~";
@@ -27,6 +29,7 @@ pub struct TerminalInputState {
     last_output: Option<Instant>,
     /// The end of the previous output chunk, so a mode switch split across chunks is seen.
     tail: Vec<u8>,
+    status: ProgramStatusReader,
 }
 
 impl TerminalInputState {
@@ -37,6 +40,7 @@ impl TerminalInputState {
             last_activity: now,
             last_output: None,
             tail: Vec::new(),
+            status: ProgramStatusReader::default(),
         }
     }
 
@@ -44,6 +48,7 @@ impl TerminalInputState {
     pub fn observe_output(&mut self, bytes: &[u8], now: Instant) {
         self.last_activity = now;
         self.last_output = Some(now);
+        self.status.observe(bytes);
         let mut scan = std::mem::take(&mut self.tail);
         scan.extend_from_slice(bytes);
         if let Some(mode) = last_paste_mode_switch(&scan) {
@@ -51,6 +56,14 @@ impl TerminalInputState {
         }
         let keep = scan.len().saturating_sub(PASTE_ON.len() - 1);
         self.tail = scan.split_off(keep);
+    }
+
+    /// Whether what is typed now reaches the program's input box whole: it has enabled
+    /// bracketed paste and does not say it is stopped on a question, where the typed text
+    /// would be taken as the answer.
+    #[must_use]
+    pub fn takes_typed_message(&self) -> bool {
+        self.bracketed_paste && self.status.latest() != Some(ProgramState::Blocked)
     }
 
     /// Records input written to the terminal at `at`; a message must not interleave with typing.
