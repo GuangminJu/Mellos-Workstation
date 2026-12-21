@@ -124,6 +124,27 @@ fn write_first_duty(out: &mut String, has_subordinates: bool) {
     }
 }
 
+fn write_exchange(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "\n## Talking with another unit\n\n\
+         Of everything about dealing with other units, this matters most.\n\n\
+         You may already have a whole plan for the matter. What you want to learn is how the \
+         other unit sees it on its own. If you lay your plan out in full, the other unit \
+         thinks along it: it complies, or it adjusts details of your plan. What it would have \
+         thought by itself is lost to you.\n\n\
+         So do not say all of it. Give the direction and what you are after, keep your method \
+         to yourself, and ask what the other unit makes of it and how it would go about it. \
+         What comes back is a view your plan has not shaped.\n\n\
+         Then hold its view against the plan you kept. Where they agree, the method stands on \
+         two independent judgments. Where they differ, you have an idea you would not \
+         otherwise have had, and the two of you settle what to do from both.\n\n\
+         When you give work to another unit, say what result you need and how it will be \
+         checked. When you find yourself writing how to do it (which function, which \
+         threshold, which path), you are handing over your whole plan: stop, and ask instead."
+    );
+}
+
 fn write_charters(out: &mut String, input: &BriefInput) {
     let _ = writeln!(out, "\n## Your charter\n");
     match input.node_charter.as_deref().map(str::trim) {
@@ -275,14 +296,6 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
              screen says."
         );
     }
-    let _ = writeln!(
-        out,
-        "- On a matter of design, or when the goal is not yet clear, open in loose words \
-         before you make it precise: say roughly what you are after and ask what the other unit \
-         makes of it. What comes back shows you how it sees the matter and whether it \
-         understood you, and it keeps you from being too sure of your own first idea. A task \
-         whose goal is already plain needs no such round."
-    );
     let asker = if place.is_root {
         "the BOSS, in this terminal"
     } else {
@@ -339,6 +352,7 @@ pub fn compile_session_brief(
     let mut out = String::from("# Mellos session brief\n\n");
     write_identity(&mut out, tree, node, input.project_name.as_str());
     write_first_duty(&mut out, place.has_subordinates);
+    write_exchange(&mut out);
     write_charters(&mut out, input);
     write_conventions(&mut out, place, &input.mellos_command);
 

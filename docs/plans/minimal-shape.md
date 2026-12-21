@@ -71,6 +71,10 @@ message. The brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;
+- how to open a matter with another unit, which it is told matters most in dealing with
+  others: give the direction and the aim and keep its own method back, so that the other unit's
+  view comes unshaped by its plan and the two can be checked against each other; when giving
+  work, state the result and how it will be checked, and ask instead of writing the method;
 - its charter and the charters of the units above it; when one of these changes on disk while
   the agent runs, by the interface or by hand, Mellos sends the agent the new text;
 - the convention on files: a file belongs to the nearest unit at or above its directory; change
