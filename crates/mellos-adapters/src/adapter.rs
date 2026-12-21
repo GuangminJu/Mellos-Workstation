@@ -116,8 +116,9 @@ pub enum SessionStartMode {
     ContinueLastInDir,
 }
 
-/// The launch adds no hooks or config, and every agent runs without permission prompts, so a
-/// message never waits behind a question only a person can answer.
+/// Every agent runs without permission prompts, so a message never waits behind a question
+/// only a person can answer. Nothing is written into the person's own agent settings: what a
+/// launch needs is given on the command line and holds for that session alone.
 #[derive(Debug)]
 pub struct LaunchRequest {
     pub node_id: NodeId,
@@ -130,6 +131,8 @@ pub struct LaunchRequest {
     /// Set for a unit whose Codex conversation is to stay out of the user's Codex app: the
     /// folder where Codex then keeps its list of conversations in place of the user's own.
     pub private_codex_index: Option<PathBuf>,
+    /// The `mellos` program, for a session that is to call it by itself.
+    pub mellos_program: PathBuf,
 }
 
 #[derive(Debug)]

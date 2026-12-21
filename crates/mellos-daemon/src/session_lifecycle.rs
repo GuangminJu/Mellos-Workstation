@@ -478,6 +478,7 @@ impl Orchestrator {
                     daemon_url,
                     start_mode,
                     private_codex_index: self.private_codex_index(codex_app_listing),
+                    mellos_program: self.mellos_bin.clone(),
                 },
                 secret_token,
             )

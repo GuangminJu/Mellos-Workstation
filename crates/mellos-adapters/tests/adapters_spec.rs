@@ -23,6 +23,7 @@ fn request(start_mode: SessionStartMode) -> LaunchRequest {
         daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
         start_mode,
         private_codex_index: None,
+        mellos_program: PathBuf::from("C:/Program Files/Mellos/mellos.exe"),
     }
 }
 

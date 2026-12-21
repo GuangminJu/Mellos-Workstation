@@ -4,8 +4,10 @@
 //! bracketed paste on. So what others wrote never passes through the terminal's input line,
 //! where it would mix with what the BOSS types and depend on how the program takes a long
 //! paste. A session whose program may open on a choice screen first waits for its start to be
-//! confirmed, and messages between units wait while the emergency stop is on. An agent that
-//! has another way in has its queue delivered in `codex_delivery`.
+//! confirmed, and messages between units wait while the emergency stop is on. A Claude Code
+//! session reports an inbox of its own when it starts; from then on that one line goes into
+//! the inbox and nothing is typed. An agent that has another way in has its queue delivered in
+//! `codex_delivery`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -19,6 +21,8 @@ use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+use crate::claude_inbox::ClaudeInbox;
 
 /// What Mellos types to an agent for which messages wait. It says everything the agent needs,
 /// because an agent whose brief is among those messages has not read the brief yet.
@@ -75,6 +79,8 @@ pub(crate) enum MailboxCommand {
     ConfirmReady,
     /// The agent asks for the messages that wait for it.
     Collect(oneshot::Sender<Vec<QueuedTerminalMessage>>),
+    /// The agent's program has started and takes messages here from now on.
+    ProgramInbox(ClaudeInbox),
 }
 
 struct MailboxHandle {
@@ -208,6 +214,13 @@ impl TerminalMailboxes {
         Some(*st)
     }
 
+    /// Says where the program in `pty_id` takes messages; `false` when that terminal is gone.
+    pub(crate) fn program_inbox_opened(&self, pty_id: &PtyId, inbox: ClaudeInbox) -> bool {
+        self.lock()
+            .get(pty_id)
+            .is_some_and(|handle| handle.tx.send(MailboxCommand::ProgramInbox(inbox)).is_ok())
+    }
+
     /// Asks for the messages that wait for the agent in `pty_id`, which are then its own;
     /// `None` when that terminal is gone.
     pub(crate) fn collect(
@@ -304,6 +317,72 @@ impl WaitingMessages {
     }
 }
 
+/// How the call to collect reaches the agent: into its program's own inbox once that is
+/// known, and typed into the terminal otherwise.
+#[derive(Default)]
+struct CollectCall {
+    /// The call has been pasted and its Enter is still to be written.
+    awaits_submit: Option<Instant>,
+    program_inbox: Option<ClaudeInbox>,
+}
+
+impl CollectCall {
+    /// Takes the next step of giving the call when one is due. Fails when the terminal is gone.
+    async fn give(
+        &mut self,
+        session: &PtySession,
+        state: &mut TerminalInputState,
+        waiting: &mut WaitingMessages,
+        now: Instant,
+    ) -> Result<(), PtySessionError> {
+        if let Some(pasted_at) = self.awaits_submit {
+            let landed = state.drew_after(pasted_at)
+                && (state.accepts_message(now, PASTE_LANDED)
+                    || now.duration_since(pasted_at) >= PASTE_LANDED_LATEST);
+            if landed && written(session.write_input(SUBMIT.to_vec()))? {
+                self.awaits_submit = None;
+                state.observe_input(now);
+            }
+            return Ok(());
+        }
+        if !waiting.call_due() {
+            return Ok(());
+        }
+        if let Some(opened) = &self.program_inbox {
+            match opened.post(COLLECT_CALL).await {
+                Ok(()) => waiting.told_to_collect = true,
+                // The inbox ends with the program that opened it, and a program that starts
+                // in its place reports its own; until then the line is typed.
+                Err(err) => {
+                    eprintln!(
+                        "mellosd: {} inbox of its program is gone: {err}",
+                        session.id()
+                    );
+                    self.program_inbox = None;
+                }
+            }
+            return Ok(());
+        }
+        if state.bracketed_paste()
+            && written(session.write_input(encode_pasted_message(COLLECT_CALL)))?
+        {
+            waiting.told_to_collect = true;
+            self.awaits_submit = Some(now);
+            state.observe_input(now);
+        }
+        Ok(())
+    }
+}
+
+/// Whether the terminal took the input; a full queue takes it on a later try.
+fn written(result: Result<(), PtySessionError>) -> Result<bool, PtySessionError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(PtySessionError::WriteQueueFull) => Ok(false),
+        Err(gone) => Err(gone),
+    }
+}
+
 pub(crate) fn sync_mailbox_status(
     status: &Mutex<TerminalDeliveryStatus>,
     on_change: &(dyn Fn(TerminalDeliveryStatus) + Send + Sync),
@@ -344,8 +423,7 @@ async fn deliver(
     let mut state = TerminalInputState::new(Instant::now());
     state.observe_output(subscription.replay_bytes(), Instant::now());
     let mut waiting = WaitingMessages::default();
-    // The call to collect has been pasted and its Enter is still to be written.
-    let mut awaits_submit: Option<Instant> = None;
+    let mut call = CollectCall::default();
     let mut tick = tokio::time::interval(POLL);
 
     loop {
@@ -364,6 +442,11 @@ async fn deliver(
                         MailboxCommand::Enqueue(message) => waiting.pending.push_back(message),
                         MailboxCommand::HoldUnitMessages(held) => waiting.unit_messages_held = held,
                         MailboxCommand::ConfirmReady => awaits_boss_key = false,
+                        // A program that reports its inbox is past its start-up screens.
+                        MailboxCommand::ProgramInbox(opened) => {
+                            call.program_inbox = Some(opened);
+                            awaits_boss_key = false;
+                        }
                         MailboxCommand::Collect(reply) => {
                             if let Err(unread) = reply.send(waiting.collect()) {
                                 waiting.put_back(unread);
@@ -392,34 +475,8 @@ async fn deliver(
                 if awaits_boss_key {
                     continue;
                 }
-                if let Some(pasted_at) = awaits_submit {
-                    let landed = state.drew_after(pasted_at)
-                        && (state.accepts_message(now, PASTE_LANDED)
-                            || now.duration_since(pasted_at) >= PASTE_LANDED_LATEST);
-                    if !landed {
-                        continue;
-                    }
-                    match session.write_input(SUBMIT.to_vec()) {
-                        Ok(()) => {
-                            awaits_submit = None;
-                            state.observe_input(now);
-                        }
-                        Err(PtySessionError::WriteQueueFull) => {}
-                        Err(_) => break,
-                    }
-                    continue;
-                }
-                if !(state.bracketed_paste() && waiting.call_due()) {
-                    continue;
-                }
-                match session.write_input(encode_pasted_message(COLLECT_CALL)) {
-                    Ok(()) => {
-                        waiting.told_to_collect = true;
-                        awaits_submit = Some(now);
-                        state.observe_input(now);
-                    }
-                    Err(PtySessionError::WriteQueueFull) => {}
-                    Err(_) => break,
+                if call.give(&session, &mut state, &mut waiting, now).await.is_err() {
+                    break;
                 }
             }
         }

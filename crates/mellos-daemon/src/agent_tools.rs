@@ -3,12 +3,14 @@ use std::sync::Arc;
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, NodeRuntimeState};
 use mellos_core::data::text::NonEmptyText;
+use mellos_pty::protocol::PtyId;
 use mellos_pty::terminal_key::TerminalKey;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api_error::{ApiError, ApiErrorCode};
+use crate::claude_inbox::ClaudeInbox;
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::{Orchestrator, node_not_found};
 use crate::security::AgentPrincipal;
@@ -35,6 +37,12 @@ struct TellUnitInput {
 #[derive(Deserialize)]
 struct UnitInput {
     to: String,
+}
+
+#[derive(Deserialize)]
+struct ClaudeInboxInput {
+    socket: String,
+    token: String,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +126,12 @@ impl Orchestrator {
             }
             "report_status" => self.report_status(principal, &parse_input(payload)?)?,
             "inbox" => json!({ "messages": self.collect_inbox(principal).await? }),
+            "claude_inbox" => {
+                let input: ClaudeInboxInput = parse_input(payload)?;
+                let inbox = ClaudeInbox::parse(&input.socket, &input.token)
+                    .map_err(|err| ApiError::invalid_request(err.to_string()))?;
+                json!({ "opened": self.program_inbox_opened(principal, inbox)? })
+            }
             "create_unit" => {
                 let input: NewUnitRequest = parse_input(payload)?;
                 let node_id = self.create_unit(workspace_id, caller, &input)?;
@@ -152,14 +166,28 @@ impl Orchestrator {
     }
 
     /// Hands the calling agent the messages that wait for it, as they are to be read.
-    async fn collect_inbox(&self, principal: &AgentPrincipal) -> Result<Vec<String>, ApiError> {
-        let node_id = &principal.node_id;
-        let terminal = self.with_workspace(&principal.workspace_id, |ws| {
+    fn terminal_of(&self, principal: &AgentPrincipal) -> Result<Option<PtyId>, ApiError> {
+        self.with_workspace(&principal.workspace_id, |ws| {
             Ok(ws
                 .nodes_runtime
-                .get(node_id)
+                .get(&principal.node_id)
                 .and_then(|live| live.active_pty_id.clone()))
-        })?;
+        })
+    }
+
+    /// Records where the calling agent's program takes messages.
+    fn program_inbox_opened(
+        &self,
+        principal: &AgentPrincipal,
+        inbox: ClaudeInbox,
+    ) -> Result<bool, ApiError> {
+        Ok(self
+            .terminal_of(principal)?
+            .is_some_and(|pty_id| self.terminal_mailboxes.program_inbox_opened(&pty_id, inbox)))
+    }
+
+    async fn collect_inbox(&self, principal: &AgentPrincipal) -> Result<Vec<String>, ApiError> {
+        let terminal = self.terminal_of(principal)?;
         let Some(collected) = terminal.and_then(|pty_id| self.terminal_mailboxes.collect(&pty_id))
         else {
             return Ok(Vec::new());

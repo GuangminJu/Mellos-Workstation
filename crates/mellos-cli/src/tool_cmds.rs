@@ -81,6 +81,11 @@ pub enum ToolCommand {
     },
     /// Show every unit with its superior, its subordinates and what it last reported.
     GetTree,
+    /// Run by Claude Code when a unit's session starts: tells Mellos where that session takes
+    /// messages. Prints nothing, since Claude adds what a start hook prints to what the agent
+    /// reads.
+    #[command(hide = true)]
+    ReportClaudeInbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +168,13 @@ impl From<ToolCommand> for ToolInvocation {
             ToolCommand::SetAgent { to, agent } => Self {
                 tool_name: "set_agent",
                 payload: json!({ "to": to, "agent": agent }),
+            },
+            ToolCommand::ReportClaudeInbox => Self {
+                tool_name: "claude_inbox",
+                payload: json!({
+                    "socket": std::env::var("CLAUDE_CODE_MESSAGING_SOCKET").unwrap_or_default(),
+                    "token": std::env::var("CLAUDE_CODE_MESSAGING_TOKEN").unwrap_or_default(),
+                }),
             },
             ToolCommand::GetTree => Self {
                 tool_name: "get_tree",

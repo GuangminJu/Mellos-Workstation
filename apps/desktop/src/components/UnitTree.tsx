@@ -1,3 +1,4 @@
+import { AgentIcon } from './AgentIcon';
 import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
@@ -117,7 +118,7 @@ export function UnitTree(props: UnitTreeProps) {
                       {node.queued_terminal_messages}
                     </span>
                   )}
-                  <span className="agent-chip">{node.agent ?? '—'}</span>
+                  <AgentIcon agent={node.agent} />
                 </span>
               </div>
               <div className="tree-unit-status">

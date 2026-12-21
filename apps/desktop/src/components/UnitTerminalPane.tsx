@@ -1,3 +1,4 @@
+import { AgentIcon } from './AgentIcon';
 import { PictureInPicture2, Terminal as TerminalIcon } from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
@@ -31,7 +32,7 @@ export function UnitTerminalPane({ node, onWakeNode, onOpenPopup, ...conversatio
           <RuntimeBadge state={node.runtime_state} />
           <strong>{node.display_name}</strong>
           <span className="mono terminal-path">{node.rel_dir ? `${node.rel_dir}/` : './'}</span>
-          <span className="agent-chip">{node.agent ?? '—'}</span>
+          <AgentIcon agent={node.agent} />
           {node.active_pty_id && <span className="mono terminal-path">{node.active_pty_id}</span>}
         </div>
         <div className="terminal-actions">

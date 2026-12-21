@@ -12,7 +12,12 @@ use crate::adapter::{
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
 /// `--permission-mode bypassPermissions` never prompts, `--continue` resumes the most recent
 /// conversation in the current directory, `--append-system-prompt-file` adds a file's text to
-/// the system prompt of a fresh and of a continued session alike.
+/// the system prompt of a fresh and of a continued session alike, `--settings` takes settings
+/// for this session only.
+///
+/// A `SessionStart` hook is a command Claude runs when a session starts, resumes or is
+/// cleared, in Git Bash, with the session's inbox (`CLAUDE_CODE_MESSAGING_SOCKET` and
+/// `_TOKEN`) in its environment; what it prints is added to what the agent reads.
 ///
 /// Claude Code 2.1 opens a fresh session at the input prompt when two things are on record in
 /// the person's own Claude files; otherwise it opens on a menu whose default is "No, exit":
@@ -126,6 +131,19 @@ impl AgentAdapter for ClaudeAdapter {
         if request.start_mode == SessionStartMode::ContinueLastInDir {
             args.push("--continue".to_owned());
         }
+        args.push("--settings".to_owned());
+        args.push(
+            serde_json::json!({
+                "hooks": { "SessionStart": [{ "hooks": [{
+                    "type": "command",
+                    "command": format!(
+                        "\"{}\" report-claude-inbox",
+                        request.mellos_program.display().to_string().replace('\\', "/")
+                    ),
+                }] }] },
+            })
+            .to_string(),
+        );
 
         let spec = LaunchSpec {
             agent: AgentKind::Claude,

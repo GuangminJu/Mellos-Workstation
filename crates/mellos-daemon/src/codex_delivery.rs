@@ -91,7 +91,8 @@ async fn deliver(
                     sync_mailbox_status(&status, on_status_change.as_ref(), false, pending.len());
                 }
                 Some(MailboxCommand::HoldUnitMessages(held)) => unit_messages_held = held,
-                Some(MailboxCommand::ConfirmReady) => {}
+                // Only a Claude Code session reports an inbox, and none runs here.
+                Some(MailboxCommand::ConfirmReady | MailboxCommand::ProgramInbox(_)) => {}
                 // Every message is said to the server, so none waits to be collected.
                 Some(MailboxCommand::Collect(reply)) => {
                     let _ = reply.send(Vec::new());

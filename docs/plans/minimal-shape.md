@@ -148,6 +148,7 @@ Every other path that existed before is gone.
 | `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
+| `claude_inbox` | `{ "socket", "token" }` | Says where the calling Claude Code session takes messages. Called by the session's start hook, not by the agent. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
 
 Sending a message stores it, publishes `MessageSent`, and gives it to the recipient's agent in
@@ -166,6 +167,13 @@ How a message is given depends on how the agent runs (`LaunchPlan`):
   that may open on a choice screen gets nothing typed until its start is confirmed (a key
   typed by the BOSS, the Ready button, or `confirm_started`). Messages an agent never
   collected go back to their senders when its terminal ends.
+- Claude Code, once its session has reported its inbox: the same fixed line is put into that
+  inbox and nothing is typed. Claude is started with a `SessionStart` hook, given on the
+  command line for that session only, that runs `mellos report-claude-inbox`; this passes the
+  name and token of the session's inbox pipe (Claude Code's cross-session messaging) to the
+  agent tool `claude_inbox`, which takes only a pipe named the way Claude names them. A
+  session that reports its inbox is thereby past its start-up screens. When the inbox no
+  longer takes the line, the line is typed as above until the session reports again.
 - Codex: each unit has a Codex app server of its own, started by Mellos, which holds the
   conversation; the unit's terminal runs Codex attached to that server. Mellos says a message
   to the server, into the running turn or as a new turn, so nothing is typed into the terminal

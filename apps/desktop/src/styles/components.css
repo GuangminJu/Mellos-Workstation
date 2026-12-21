@@ -325,13 +325,11 @@
   text-transform: uppercase;
 }
 
-.agent-chip {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 0 4px;
-  color: var(--text-secondary);
-  border: 1px solid var(--border-default);
+.agent-icon {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
+  color: var(--text-muted);
 }
 
 /* Terminal and BOSS bar */

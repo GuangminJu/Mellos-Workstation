@@ -1,3 +1,4 @@
+import { AgentIcon } from '../components/AgentIcon';
 import { WindowControls } from '../components/WindowControls';
 import { useState } from 'react';
 import { ExternalLink, Pin } from 'lucide-react';
@@ -32,7 +33,7 @@ export function QuickPopupView(props: QuickPopupViewProps) {
         <div className="terminal-heading" data-tauri-drag-region>
           {node && <RuntimeBadge state={node.runtime_state} />}
           <strong>{node?.display_name ?? nodeId}</strong>
-          {node && <span className="agent-chip">{node.agent ?? t('no Agent')}</span>}
+          {node && <AgentIcon agent={node.agent} />}
           {clickedPath && <span className="mono terminal-path">{clickedPath}</span>}
         </div>
         <div className="terminal-actions">

@@ -81,7 +81,8 @@ mellos daemon stop          # 停掉后台服务和全部 Agent
 
 ### 消息怎么送到 Agent
 
-- **Claude、agy 和其他命令行 Agent：** 消息先放进这个单元的收件箱，Mellos 在它的终端里只打一句“去取消息”，Agent 自己运行 `mellos inbox` 取走。
+- **Claude：** 消息先放进这个单元的收件箱，Mellos 把一句“去取消息”直接投进 Claude 会话自己的收件口（Claude Code 的跨会话消息，需要 2.1.234 以上），Agent 运行 `mellos inbox` 取走。输入框不被占用，你正在打的字不受影响。
+- **agy 和其他命令行 Agent：** 同样先进收件箱，但那句“去取消息”是 Mellos 打进终端的。
 - **Codex：** 每个 Codex 单元有 Mellos 为它启动的一个 Codex app server，消息直接作为一轮对话送进去，不经过终端输入。
 
 ### Agent 能用的命令

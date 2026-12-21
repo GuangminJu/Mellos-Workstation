@@ -5,6 +5,7 @@ pub mod agent_tools;
 pub mod api_error;
 pub mod boss_actions;
 pub mod charter_change;
+mod claude_inbox;
 mod codex_delivery;
 mod codex_private_index;
 mod codex_thread;

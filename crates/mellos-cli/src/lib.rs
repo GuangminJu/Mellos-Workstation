@@ -425,10 +425,10 @@ async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation)
     match execute_tool_invocation(&client, invocation).await {
         Ok(resp) => {
             // Messages are text for the agent to read; every other answer is data.
-            if invocation.tool_name == "inbox" {
-                println!("{}", inbox_text(&resp.result));
-            } else {
-                print_json(&resp);
+            match invocation.tool_name {
+                "inbox" => println!("{}", inbox_text(&resp.result)),
+                "claude_inbox" => {}
+                _ => print_json(&resp),
             }
             i32::from(!resp.ok)
         }
