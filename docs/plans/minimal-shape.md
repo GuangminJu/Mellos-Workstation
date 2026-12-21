@@ -176,10 +176,8 @@ How a message is given depends on how the agent runs (`LaunchPlan`):
   (`.mellos/codex-thread`, the thread's id), so it stays the unit's when the project is moved
   or renamed; a starting unit resumes it with its present directory as the working directory.
   A unit without that file that has run before takes up the conversation last used in its
-  directory. When the BOSS opens another conversation in the unit's terminal (`/resume`,
-  `/new`), Mellos follows: every later message goes into that conversation, and it is the one
-  written down. A sub-agent's thread is never taken for the conversation. Once left, a
-  conversation is not followed back into in the same run of the unit.
+  directory. Mellos does not follow a conversation the BOSS opens in the unit's terminal
+  (`/resume`, `/new`): messages keep going into the recorded one.
   The programs of a unit that is not listed in the Codex app keep Codex's list of conversations
   in `codex-index` under Mellos's data folder (`CODEX_SQLITE_HOME`) in place of the user's own;
   the conversation files stay where Codex keeps them. Mellos builds that list once, before the

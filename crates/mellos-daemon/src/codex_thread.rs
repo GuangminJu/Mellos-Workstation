@@ -1,13 +1,12 @@
 //! Mellos's own connection to the Codex app server of one unit: it opens the unit's thread
 //! and says messages to its agent.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use mellos_adapters::codex_app_server::{
-    ClientRequest, ProtocolError, ServerAddress, ServerMessage, ThreadActivity, ThreadId,
-    ThreadKind, TurnId, UnitThreads, initialized_notice,
+    ClientRequest, ProtocolError, ServerAddress, ServerMessage, ThreadActivity, ThreadId, TurnId,
+    UnitConversationState, initialized_notice,
 };
 use mellos_pty::screen_text::screen_text;
 use mellos_pty::session::PtySession;
@@ -22,7 +21,7 @@ use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::runtime_files::DAEMON_VERSION;
-use crate::unit_conversation::{ConversationRecord, ThreadToOpen, UnitConversation};
+use crate::unit_conversation::{ThreadToOpen, UnitConversation};
 
 /// Measured: the server prints its address 0.2 s after it starts.
 pub(crate) const SERVER_READY_LATEST: Duration = Duration::from_secs(30);
@@ -155,12 +154,10 @@ impl Connection {
 }
 
 /// The conversation of one unit on its app server, with Mellos subscribed to what happens
-/// in it. Which thread it is stands in `record` at every moment.
+/// in it.
 pub(crate) struct CodexThread {
     connection: Connection,
-    working_dir: PathBuf,
-    record: ConversationRecord,
-    threads: UnitThreads,
+    threads: UnitConversationState,
 }
 
 impl CodexThread {
@@ -204,9 +201,7 @@ impl CodexThread {
         record.write(&thread).map_err(CodexThreadError::Record)?;
         Ok(Self {
             connection,
-            working_dir: working_dir.to_owned(),
-            record,
-            threads: UnitThreads::talking_in(thread),
+            threads: UnitConversationState::talking_in(thread),
         })
     }
 
@@ -243,43 +238,5 @@ impl CodexThread {
         let message = self.connection.read().await?;
         self.threads.note(&message);
         Ok(())
-    }
-
-    /// Asks the server what each thread is that was loaded since, and moves to the
-    /// conversation the unit's window opened, if it opened one: Mellos subscribes to it and
-    /// writes it down. Says whether it moved. Not to be dropped half-way: the caller awaits
-    /// it to its end.
-    pub(crate) async fn follow_window(&mut self) -> Result<bool, CodexThreadError> {
-        let Self {
-            connection,
-            working_dir,
-            record,
-            threads,
-        } = self;
-        let mut moved = false;
-        while let Some(thread) = threads.first_unplaced().cloned() {
-            let read = ClientRequest::thread_read(&thread);
-            let kind = match connection
-                .ask(&read, &mut |message| threads.note(message))
-                .await
-            {
-                Ok(answer) => ThreadKind::of_read_thread(read.method, &answer)?,
-                // The server holds no such thread any more, so no window shows it.
-                Err(CodexThreadError::Refused { .. }) => ThreadKind::SubAgent,
-                Err(err) => return Err(err),
-            };
-            if kind == ThreadKind::Conversation {
-                connection
-                    .ask(
-                        &ClientRequest::thread_resume(&thread, working_dir),
-                        &mut |message| threads.note(message),
-                    )
-                    .await?;
-                record.write(&thread).map_err(CodexThreadError::Record)?;
-                moved = true;
-            }
-            threads.place_first(kind);
-        }
-        Ok(moved)
     }
 }
