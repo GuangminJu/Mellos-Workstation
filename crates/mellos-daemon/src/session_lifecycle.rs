@@ -538,6 +538,7 @@ impl Orchestrator {
                 project_name: ws.config.project.name.clone(),
                 node_id: node_id.clone(),
                 node_charter: ws.config.charters.get(node_id).cloned(),
+                node_instructions: ws.config.instructions.get(node_id).cloned(),
                 superior_charters,
                 mellos_command: format!("\"{}\"", self.mellos_bin.display()),
                 boss_language: self.boss_language(),

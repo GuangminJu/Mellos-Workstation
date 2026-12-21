@@ -70,4 +70,6 @@ export function rootUnit(tree: UnitTree): UnitNode | null {
 export interface UnitCharter {
   readonly node_id: NodeId;
   readonly charter_md: string | null;
+  /** What is asked of the unit itself; no other unit is shown it. */
+  readonly instructions_md: string | null;
 }

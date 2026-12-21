@@ -213,10 +213,10 @@ describe('daemon client', () => {
       'http://daemon/api/v1/workspaces/ws_1/messages?node=source%2Fgame-core&limit=50',
     );
 
-    const charter = clientRecording({ node_id: '.', charter_md: null });
+    const charter = clientRecording({ node_id: '.', charter_md: null, instructions_md: 'Ask first.' });
     expect(await charter.client.getCharter(workspaceId.value, root.value)).toEqual({
       ok: true,
-      value: { node_id: '.', charter_md: null },
+      value: { node_id: '.', charter_md: null, instructions_md: 'Ask first.' },
     });
     expect(charter.calls[0]?.url).toBe('http://daemon/api/v1/workspaces/ws_1/nodes/~root/charter');
   });

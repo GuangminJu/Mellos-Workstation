@@ -659,6 +659,18 @@ async fn a_changed_charter_is_saved_and_told_to_the_running_units_under_it() {
     );
     assert!(collected.contains("KEEP_THE_ENGINE_SMALL"), "{collected}");
 
+    let saved = fx
+        .send_json(
+            reqwest::Method::PUT,
+            "nodes/source/instructions",
+            json!({ "instructions_md": "ASK_BEFORE_RENAMING" }),
+        )
+        .await;
+    assert_eq!(saved["instructions_md"], "ASK_BEFORE_RENAMING");
+    assert_eq!(saved["charter_md"], "KEEP_THE_ENGINE_SMALL");
+    let below = call_agent_tool(&fx, &token, "inbox", json!({})).await;
+    assert_eq!(below["result"]["messages"], json!([]), "{below}");
+
     fx.shutdown_daemon().await;
 }
 

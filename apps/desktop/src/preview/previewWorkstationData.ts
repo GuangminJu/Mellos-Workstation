@@ -21,6 +21,7 @@ export interface PreviewWorkstationData {
   readonly initialNodeId: NodeId;
   readonly messages: readonly UnitMessage[];
   readonly charters: ReadonlyMap<NodeId, string>;
+  readonly instructions: ReadonlyMap<NodeId, string>;
   readonly transcripts: ReadonlyMap<NodeId, readonly string[]>;
 }
 
@@ -193,6 +194,7 @@ export function createPreviewWorkstationData(now: number): PreviewWorkstationDat
     },
     initialNodeId: N_GAMECORE,
     messages,
+    instructions: new Map([[N_ROOT, 'Ask me before a milestone date moves.']]),
     charters: new Map([
       [N_ROOT, '# AGame\n\nShip the milestone build. Decide what the game does; leave how to the units.'],
       [

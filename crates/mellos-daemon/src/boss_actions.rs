@@ -42,6 +42,7 @@ pub struct ScreenshotResponse {
 pub struct NodeCharterResponse {
     pub node_id: NodeId,
     pub charter_md: Option<String>,
+    pub instructions_md: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -148,6 +149,7 @@ impl Orchestrator {
             Ok(NodeCharterResponse {
                 node_id: node_id.clone(),
                 charter_md: ws.config.charters.get(node_id).cloned(),
+                instructions_md: ws.config.instructions.get(node_id).cloned(),
             })
         })
     }

@@ -6,6 +6,8 @@ use mellos_store::workspaces::WorkspaceId;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
+use crate::workspace_loader::UnitText;
+
 /// Stops watching when dropped.
 pub struct ConfigWatcherHandle {
     _watcher: RecommendedWatcher,
@@ -43,6 +45,8 @@ fn is_mellos_config_path(path: &Path) -> bool {
     let is_read_file = path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| matches!(name, "project.toml" | "node.toml" | "CHARTER.md"));
+        .is_some_and(|name| {
+            matches!(name, "project.toml" | "node.toml") || UnitText::is_file_name(name)
+        });
     in_mellos_dir && is_read_file
 }

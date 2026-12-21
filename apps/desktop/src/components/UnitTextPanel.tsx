@@ -1,24 +1,28 @@
-import { useState } from 'react';
-import { Check, Pencil, ScrollText, X } from 'lucide-react';
-import type { UnitCharter } from '../domain/tree';
+import { useState, type ReactNode } from 'react';
+import { Check, Pencil, X } from 'lucide-react';
 import { t } from '../i18n/translate';
 
-export interface UnitCharterPanelProps {
-  /** Null while it loads. */
-  readonly charter: UnitCharter | null;
-  /** Resolves to whether the charter was saved. */
-  readonly onSave: (charterMd: string) => Promise<boolean>;
+export interface UnitTextPanelProps {
+  readonly icon: ReactNode;
+  readonly title: string;
+  /** Who is shown this text and who is told when it changes. */
+  readonly audience: string;
+  /** Undefined while it loads, null when the unit has none. */
+  readonly text: string | null | undefined;
+  readonly emptyText: string;
+  /** Resolves to whether the text was saved. */
+  readonly onSave: (text: string) => Promise<boolean>;
 }
 
-/** Shows the charter of one unit and lets the BOSS rewrite it. Remount it for another unit. */
-export function UnitCharterPanel({ charter, onSave }: UnitCharterPanelProps) {
+/** Shows one of a unit's texts and lets the BOSS rewrite it. Remount it for another unit. */
+export function UnitTextPanel({ icon, title, audience, text, emptyText, onSave }: UnitTextPanelProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  async function save(text: string) {
+  async function save(next: string) {
     setSaving(true);
     try {
-      if (await onSave(text)) setDraft(null);
+      if (await onSave(next)) setDraft(null);
     } finally {
       setSaving(false);
     }
@@ -27,18 +31,19 @@ export function UnitCharterPanel({ charter, onSave }: UnitCharterPanelProps) {
   return (
     <section className="inspector-section grow">
       <div className="pane-header">
-        <span className="pane-title">
-          <ScrollText size={12} />
-          {t('Charter')}
+        <span className="pane-title" title={audience}>
+          {icon}
+          {title}
+          <span className="pane-title-note">{audience}</span>
         </span>
         {draft === null ? (
           <button
             type="button"
             className="btn sm icon-only"
-            disabled={!charter}
-            title={t('Edit the charter. The running agents under it are told of the change.')}
+            disabled={text === undefined}
+            title={t('Edit')}
             aria-label={t('Edit')}
-            onClick={() => setDraft(charter?.charter_md ?? '')}
+            onClick={() => setDraft(text ?? '')}
           >
             <Pencil size={12} />
           </button>
@@ -47,8 +52,8 @@ export function UnitCharterPanel({ charter, onSave }: UnitCharterPanelProps) {
             <button
               type="button"
               className="btn sm icon-only primary"
-              disabled={saving || draft === (charter?.charter_md ?? '')}
-              title={t('Save, and tell the running agents under this charter')}
+              disabled={saving || draft === (text ?? '')}
+              title={t('Save')}
               aria-label={t('Save')}
               onClick={() => void save(draft)}
             >
@@ -77,11 +82,11 @@ export function UnitCharterPanel({ charter, onSave }: UnitCharterPanelProps) {
         />
       ) : (
         <div className="pane-scroll">
-          {charter?.charter_md ? (
-            <pre className="charter-text">{charter.charter_md}</pre>
+          {text ? (
+            <pre className="charter-text">{text}</pre>
           ) : (
             <div className="empty-state">
-              <span>{charter ? t('This unit has no charter.') : t('Loading…')}</span>
+              <span>{text === undefined ? t('Loading…') : emptyText}</span>
             </div>
           )}
         </div>

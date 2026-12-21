@@ -54,6 +54,8 @@ pub struct LoadedWorkspaceConfig {
     pub topology: TreeTopology,
     /// Units whose `CHARTER.md` is absent or blank have no entry.
     pub charters: BTreeMap<NodeId, String>,
+    /// Units whose `INSTRUCTIONS.md` is absent or blank have no entry.
+    pub instructions: BTreeMap<NodeId, String>,
     pub unmanaged_dirs: Vec<UnmanagedDirDto>,
 }
 
@@ -61,6 +63,7 @@ pub struct LoadedWorkspaceConfig {
 struct ScannedUnits {
     nodes: Vec<ManagedNode>,
     charters: BTreeMap<NodeId, String>,
+    instructions: BTreeMap<NodeId, String>,
     unmanaged_dirs: Vec<RelDirPath>,
 }
 
@@ -101,6 +104,7 @@ pub fn load_workspace_from_disk(
         project,
         topology,
         charters: found.charters,
+        instructions: found.instructions,
         unmanaged_dirs,
     })
 }
@@ -121,8 +125,13 @@ fn scan_directory_recursive(
                     message: err.to_string(),
                 }
             })?;
-        if let Some(charter) = read_charter(&mellos_dir.join("CHARTER.md"))? {
+        if let Some(charter) = read_unit_text(&mellos_dir.join(UnitText::Charter.file_name()))? {
             found.charters.insert(node.id().clone(), charter);
+        }
+        if let Some(instructions) =
+            read_unit_text(&mellos_dir.join(UnitText::Instructions.file_name()))?
+        {
+            found.instructions.insert(node.id().clone(), instructions);
         }
         found.nodes.push(node);
     } else if !rel_dir.is_root() {
@@ -185,7 +194,33 @@ fn read_text(path: &Path) -> Result<String, WorkspaceLoadError> {
     })
 }
 
-fn read_charter(path: &Path) -> Result<Option<String>, WorkspaceLoadError> {
+/// The free texts a unit keeps in its `.mellos` directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitText {
+    /// What the unit is responsible for; the units below it are shown it too.
+    Charter,
+    /// What is asked of the unit itself; no other unit is shown it.
+    Instructions,
+}
+
+impl UnitText {
+    #[must_use]
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Charter => "CHARTER.md",
+            Self::Instructions => "INSTRUCTIONS.md",
+        }
+    }
+
+    #[must_use]
+    pub fn is_file_name(name: &str) -> bool {
+        [Self::Charter, Self::Instructions]
+            .iter()
+            .any(|text| text.file_name() == name)
+    }
+}
+
+fn read_unit_text(path: &Path) -> Result<Option<String>, WorkspaceLoadError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text).filter(|text| !text.trim().is_empty())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -218,7 +253,10 @@ pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), R
 
 fn write_unit_files_to(mellos_dir: &Path, files: &UnitFiles) -> Result<(), RuntimeFileError> {
     atomic_write_bytes(&mellos_dir.join("node.toml"), files.node_toml.as_bytes())?;
-    atomic_write_bytes(&mellos_dir.join("CHARTER.md"), files.charter_md.as_bytes())
+    atomic_write_bytes(
+        &mellos_dir.join(UnitText::Charter.file_name()),
+        files.charter_md.as_bytes(),
+    )
 }
 
 pub fn node_mellos_dir(repo_root: &RepoRoot, dir: &RelDirPath) -> PathBuf {

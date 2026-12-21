@@ -23,6 +23,7 @@ use crate::runtime_files::{DAEMON_VERSION, MAX_SCREENSHOT_BYTES, PROTOCOL_VERSIO
 use crate::security::apply_cors_headers;
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::unit_creation::NewUnitRequest;
+use crate::workspace_loader::UnitText;
 use crate::ws_handlers::{ws_events_handler, ws_pty_handler};
 
 const DEFAULT_MESSAGE_LIMIT: u32 = 100;
@@ -104,6 +105,10 @@ fn node_routes() -> Router<Arc<Orchestrator>> {
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/charter",
             get(node_charter_handler).put(set_node_charter_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/instructions",
+            put(set_node_instructions_handler),
         )
 }
 
@@ -338,7 +343,30 @@ async fn set_node_charter_handler(
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
     let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
-    orch.set_unit_charter(&ws_id, &node_id, &body.charter_md)?;
+    orch.set_unit_text(&ws_id, &node_id, UnitText::Charter, &body.charter_md)?;
+    Ok(Json(json!(orch.get_node_charter(&ws_id, &node_id)?)))
+}
+
+#[derive(Deserialize)]
+struct NodeInstructionsBody {
+    instructions_md: String,
+}
+
+async fn set_node_instructions_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<NodeInstructionsBody>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    orch.set_unit_text(
+        &ws_id,
+        &node_id,
+        UnitText::Instructions,
+        &body.instructions_md,
+    )?;
     Ok(Json(json!(orch.get_node_charter(&ws_id, &node_id)?)))
 }
 

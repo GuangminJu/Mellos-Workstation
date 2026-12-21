@@ -53,7 +53,13 @@ listed_in_codex_app = true   # optional
 Codex app shows (the app also carries that list to the user's other devices). Left out, the
 root is listed and every other unit is not.
 
-`<unit dir>/.mellos/CHARTER.md` holds the unit's mission in free text.
+`<unit dir>/.mellos/CHARTER.md` holds the unit's mission in free text: what it is responsible
+for. The unit and every unit below it are shown it.
+
+`<unit dir>/.mellos/INSTRUCTIONS.md` holds, in free text, what is asked of the unit itself: how
+it is to go about things. No other unit is shown it. The BOSS writes it in the interface, and
+the unit may write it in its own directory; a superior that wants something of a subordinate
+tells it in a message.
 
 These are all the keys there are. A key or section that is not listed here is an error naming
 the key and the file; every unit has an agent. Mellos reads no other file under `.mellos`.
@@ -75,8 +81,10 @@ message. The brief says, in this order:
   others: give the direction and the aim and keep its own method back, so that the other unit's
   view comes unshaped by its plan and the two can be checked against each other; when giving
   work, state the result and how it will be checked, and ask instead of writing the method;
-- its charter and the charters of the units above it; when one of these changes on disk while
-  the agent runs, by the interface or by hand, Mellos sends the agent the new text;
+- its charter, the instructions written for it alone when there are any, and the charters of
+  the units above it; when one of these changes on disk while the agent runs, by the interface
+  or by hand, Mellos sends the agent the new text. A changed charter is told to its unit and
+  every unit below; changed instructions are told to their unit only;
 - the convention on files: a file belongs to the nearest unit at or above its directory; change
   only your own files, and for anything else tell the unit that owns it through your superior
   or subordinate;
@@ -108,8 +116,9 @@ message. The brief says, in this order:
 | `POST /api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready` | unchanged | unchanged |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml`; a running unit is restarted with the new agent in a fresh conversation |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/codex-app-listing` | `{ "listed": bool }` | `{ "node_id" }`; rewrites the unit's `node.toml`; takes effect when the unit's agent next starts |
-| `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null }` |
+| `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null, "instructions_md": string \| null }` |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/charter` | `{ "charter_md" }` | The same as the `GET`, after the unit's `CHARTER.md` was replaced. |
+| `PUT /api/v1/workspaces/{id}/nodes/{node}/instructions` | `{ "instructions_md" }` | The same as the `GET`, after the unit's `INSTRUCTIONS.md` was replaced. |
 | `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
 
 Every other path that existed before is gone.
@@ -219,8 +228,8 @@ database and keeps the workspaces.
 ## Interface
 
 One view: the unit tree on the left, the selected unit's terminal in the middle, and on the
-right the selected unit's status, its recent messages, and its charter, which the BOSS can
-rewrite there. The tree shows for each unit the name of its directory, the unit's name when
+right the selected unit's status, its recent messages, and its two texts, the charter and the
+instructions, each labelled with who is shown it; the BOSS can rewrite both there. The tree shows for each unit the name of its directory, the unit's name when
 that differs, its agent, whether it is running, how many messages wait in its inbox, and its
 status summary; two buttons open every directory or close all but the root. The terminal
 keeps a scrollback with a scroll bar and two buttons that jump to its ends. The top bar holds

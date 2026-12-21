@@ -225,5 +225,7 @@ export function decodeUnitCharter(raw: unknown, path: string): Result<UnitCharte
   if (!nodeId.ok) return nodeId;
   const charterMd = readNullableString(rec.value, 'charter_md', path);
   if (!charterMd.ok) return charterMd;
-  return ok({ node_id: nodeId.value, charter_md: charterMd.value });
+  const instructionsMd = readNullableString(rec.value, 'instructions_md', path);
+  if (!instructionsMd.ok) return instructionsMd;
+  return ok({ node_id: nodeId.value, charter_md: charterMd.value, instructions_md: instructionsMd.value });
 }

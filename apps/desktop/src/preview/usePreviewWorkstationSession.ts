@@ -33,6 +33,7 @@ function selectPreviewUnit(
   return showCharter(withMessages, {
     node_id: nodeId,
     charter_md: data.charters.get(nodeId) ?? null,
+    instructions_md: data.instructions.get(nodeId) ?? null,
   });
 }
 
@@ -103,7 +104,24 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
     },
 
     async saveCharter(node, charterMd) {
-      setState((prev) => showCharter(prev, { node_id: node.id, charter_md: charterMd.trim() ? charterMd : null }));
+      setState((prev) =>
+        showCharter(prev, {
+          node_id: node.id,
+          charter_md: charterMd.trim() ? charterMd : null,
+          instructions_md: prev.selectedCharter?.instructions_md ?? null,
+        }),
+      );
+      return true;
+    },
+
+    async saveInstructions(node, instructionsMd) {
+      setState((prev) =>
+        showCharter(prev, {
+          node_id: node.id,
+          charter_md: prev.selectedCharter?.charter_md ?? null,
+          instructions_md: instructionsMd.trim() ? instructionsMd : null,
+        }),
+      );
       return true;
     },
 

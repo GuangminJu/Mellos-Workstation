@@ -1,11 +1,20 @@
-import { Activity, ArrowDown, ArrowLeftRight, ArrowUp, MessagesSquare, type LucideIcon } from 'lucide-react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  MessagesSquare,
+  ScrollText,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
 import type { MessageDirection, UnitMessage } from '../domain/message';
 import { AGENT_KINDS, findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
 import { RuntimeBadge } from './RuntimeBadge';
-import { UnitCharterPanel } from './UnitCharterPanel';
+import { UnitTextPanel } from './UnitTextPanel';
 
 const DIRECTION_MARK: Record<MessageDirection, { readonly Icon: LucideIcon; readonly title: string }> = {
   up: { Icon: ArrowUp, title: 'To its superior' },
@@ -31,6 +40,7 @@ export interface UnitInspectorProps {
   readonly onChangeAgent: (node: UnitNode, agent: string) => void;
   readonly onChangeCodexAppListing: (node: UnitNode, listed: boolean) => void;
   readonly onSaveCharter: (node: UnitNode, charterMd: string) => Promise<boolean>;
+  readonly onSaveInstructions: (node: UnitNode, instructionsMd: string) => Promise<boolean>;
 }
 
 export function UnitInspector({
@@ -42,6 +52,7 @@ export function UnitInspector({
   onChangeAgent,
   onChangeCodexAppListing,
   onSaveCharter,
+  onSaveInstructions,
 }: UnitInspectorProps) {
   const now = new Date();
   const locale = uiLanguage();
@@ -167,10 +178,23 @@ export function UnitInspector({
         </div>
       </section>
 
-      <UnitCharterPanel
-        key={node.id}
-        charter={charter}
+      <UnitTextPanel
+        key={`charter:${node.id}`}
+        icon={<ScrollText size={12} />}
+        title={t('Charter')}
+        audience={t('what it is responsible for; shown to it and the units below it')}
+        text={charter ? charter.charter_md : undefined}
+        emptyText={t('This unit has no charter.')}
         onSave={(charterMd) => onSaveCharter(node, charterMd)}
+      />
+      <UnitTextPanel
+        key={`instructions:${node.id}`}
+        icon={<UserRound size={12} />}
+        title={t('Instructions')}
+        audience={t('what you ask of this unit; shown to it alone')}
+        text={charter ? charter.instructions_md : undefined}
+        emptyText={t('Nothing is asked of this unit alone.')}
+        onSave={(instructionsMd) => onSaveInstructions(node, instructionsMd)}
       />
     </aside>
   );

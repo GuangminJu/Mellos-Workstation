@@ -20,7 +20,6 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::api_error::{ApiError, ApiErrorCode};
-use crate::charter_change::{changed_charters, charter_change_notice};
 use crate::config_watcher::{ConfigWatcherHandle, spawn_config_watcher};
 use crate::dto::{NodeDto, NodeRuntimeDto, TreeSnapshot, WorkspaceSummaryDto};
 use crate::events::{EventHub, ServerEvent};
@@ -28,6 +27,7 @@ use crate::id_gen::{now_timestamp_ms, workspace_id_for_root};
 use crate::runtime_files::RuntimePaths;
 use crate::security::DaemonAuth;
 use crate::terminal_delivery::{MessageOrigin, TerminalMailboxes};
+use crate::unit_text_change::{changed_texts, charter_change_notice, instructions_change_notice};
 use crate::workspace_loader::{LoadedWorkspaceConfig, load_workspace_from_disk};
 
 #[derive(Debug, Clone)]
@@ -364,7 +364,7 @@ impl Orchestrator {
     }
 
     /// Takes the `.mellos` files as they are on disk now, and tells each running agent of a
-    /// change to a charter it works under. When the files do not load, the running
+    /// change to a charter it works under or to its own instructions. When the files do not load, the running
     /// configuration stays and the tree snapshot carries the reason.
     pub fn reload_workspace(&self, workspace_id: &WorkspaceId) -> Result<(), ApiError> {
         let repo_root = self.with_workspace(workspace_id, |ws| Ok(ws.repo_root.clone()))?;
@@ -374,11 +374,17 @@ impl Orchestrator {
             self.with_workspace_mut(workspace_id, |ws| {
                 let (orphaned, notices) = match on_disk {
                     Ok(config) => {
-                        let changed = changed_charters(&ws.config.charters, &config.charters);
+                        let changed = ChangedTexts {
+                            charters: changed_texts(&ws.config.charters, &config.charters),
+                            instructions: changed_texts(
+                                &ws.config.instructions,
+                                &config.instructions,
+                            ),
+                        };
                         ws.config = config;
                         ws.topology_error = None;
                         let orphaned = sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime);
-                        (orphaned, charter_notices(ws, &changed))
+                        (orphaned, text_change_notices(ws, &changed))
                     }
                     Err(err) => {
                         ws.topology_error = Some(err.to_string());
@@ -533,23 +539,39 @@ fn sync_node_runtime_map(
     orphaned
 }
 
-/// What each running agent is told about the charters in `changed`, by its terminal.
-fn charter_notices(ws: &WorkspaceContext, changed: &BTreeSet<NodeId>) -> Vec<(PtyId, String)> {
+struct ChangedTexts {
+    charters: BTreeSet<NodeId>,
+    instructions: BTreeSet<NodeId>,
+}
+
+/// What each running agent is told about the texts in `changed`, by its terminal.
+fn text_change_notices(ws: &WorkspaceContext, changed: &ChangedTexts) -> Vec<(PtyId, String)> {
     let created_at = now_timestamp_ms();
-    ws.nodes_runtime
-        .iter()
-        .filter_map(|(unit, live)| {
-            let pty_id = live.active_pty_id.clone()?;
-            let body =
-                charter_change_notice(&ws.config.topology, &ws.config.charters, unit, changed)?;
-            let notice = Envelope {
-                sender: Sender::Mellos,
-                body,
-                image_attachments: Vec::new(),
-                created_at,
+    let mut notices = Vec::new();
+    for (unit, live) in &ws.nodes_runtime {
+        let Some(pty_id) = live.active_pty_id.clone() else {
+            continue;
+        };
+        {
+            let about_charters = charter_change_notice(
+                &ws.config.topology,
+                &ws.config.charters,
+                unit,
+                &changed.charters,
+            );
+            let about_instructions =
+                instructions_change_notice(&ws.config.instructions, unit, &changed.instructions);
+            for body in about_charters.into_iter().chain(about_instructions) {
+                let notice = Envelope {
+                    sender: Sender::Mellos,
+                    body,
+                    image_attachments: Vec::new(),
+                    created_at,
+                }
+                .format_rendered();
+                notices.push((pty_id.clone(), notice));
             }
-            .format_rendered();
-            Some((pty_id, notice))
-        })
-        .collect()
+        }
+    }
+    notices
 }

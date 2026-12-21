@@ -283,6 +283,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             onChangeAgent={session.setUnitAgent}
             onChangeCodexAppListing={session.setUnitCodexAppListing}
             onSaveCharter={session.saveCharter}
+            onSaveInstructions={session.saveInstructions}
           />
         )}
       </div>

@@ -162,6 +162,21 @@
   color: var(--text-secondary);
 }
 
+.pane-title {
+  min-width: 0;
+}
+
+.pane-title-note {
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
 .pane-actions {
   display: inline-flex;
   align-items: center;

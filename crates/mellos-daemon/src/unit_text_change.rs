@@ -1,4 +1,5 @@
-//! What a running agent is told when a charter it works under changes on disk.
+//! What a running agent is told when a text it works under changes on disk: a charter, its
+//! own or one above it, or the instructions written for it alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -11,11 +12,11 @@ use mellos_store::workspaces::WorkspaceId;
 use crate::api_error::ApiError;
 use crate::orchestrator::{Orchestrator, node_not_found};
 use crate::runtime_files::atomic_write_bytes;
-use crate::workspace_loader::node_mellos_dir;
+use crate::workspace_loader::{UnitText, node_mellos_dir};
 
-/// The units whose charter reads differently in `after`, gained one or lost it.
+/// The units whose text reads differently in `after`, gained one or lost it.
 #[must_use]
-pub fn changed_charters(
+pub fn changed_texts(
     before: &BTreeMap<NodeId, String>,
     after: &BTreeMap<NodeId, String>,
 ) -> BTreeSet<NodeId> {
@@ -66,24 +67,47 @@ fn charter_text<'a>(charters: &'a BTreeMap<NodeId, String>, unit: &NodeId) -> &'
         .map_or("(this unit has no charter now)", |charter| charter.trim())
 }
 
+/// The notice for `unit` when the instructions written for it are in `changed`.
+#[must_use]
+pub fn instructions_change_notice(
+    instructions: &BTreeMap<NodeId, String>,
+    unit: &NodeId,
+    changed: &BTreeSet<NodeId>,
+) -> Option<NonEmptyText> {
+    if !changed.contains(unit) {
+        return None;
+    }
+    let text = instructions
+        .get(unit)
+        .map_or("(there are none now)", |text| text.trim());
+    NonEmptyText::parse(&format!(
+        "The instructions written for you alone were changed. They replace the ones you were \
+         given. They now read:\n\n{text}"
+    ))
+    .ok()
+}
+
 impl Orchestrator {
-    /// Replaces the unit's `CHARTER.md`. The reload that follows tells the running agents.
-    pub fn set_unit_charter(
+    /// Replaces one of the unit's texts on disk. The reload that follows tells the running
+    /// agents that work under it.
+    pub fn set_unit_text(
         &self,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
-        charter_md: &str,
+        which: UnitText,
+        text: &str,
     ) -> Result<(), ApiError> {
-        let charter_file = self.with_workspace(workspace_id, |ws| {
+        let file = self.with_workspace(workspace_id, |ws| {
             let node = ws
                 .config
                 .topology
                 .get(node_id)
                 .ok_or_else(|| node_not_found(node_id))?;
-            Ok(node_mellos_dir(&ws.repo_root, node.dir()).join("CHARTER.md"))
+            Ok(node_mellos_dir(&ws.repo_root, node.dir()).join(which.file_name()))
         })?;
-        atomic_write_bytes(&charter_file, charter_md.as_bytes())
-            .map_err(|err| ApiError::internal(format!("cannot write the charter: {err}")))?;
+        atomic_write_bytes(&file, text.as_bytes()).map_err(|err| {
+            ApiError::internal(format!("cannot write {}: {err}", which.file_name()))
+        })?;
         self.reload_workspace(workspace_id)
     }
 }
@@ -130,7 +154,7 @@ mod tests {
         let after = charters(&[("root", "a"), ("source", "B"), ("source/core", "d")]);
 
         assert_eq!(
-            changed_charters(&before, &after),
+            changed_texts(&before, &after),
             BTreeSet::from([id("source"), id("source/core"), id("docs")])
         );
     }
@@ -151,6 +175,16 @@ mod tests {
 
         assert!(charter_change_notice(&tree, &now, &id("docs"), &changed).is_none());
         assert!(charter_change_notice(&tree, &now, &id("root"), &changed).is_none());
+    }
+
+    #[test]
+    fn only_the_unit_itself_is_told_of_the_instructions_written_for_it() {
+        let now = charters(&[("source", "Ask before renaming.")]);
+        let changed = BTreeSet::from([id("source")]);
+
+        let own = instructions_change_notice(&now, &id("source"), &changed).expect("notice");
+        assert!(own.as_str().ends_with("Ask before renaming."));
+        assert!(instructions_change_notice(&now, &id("source/core"), &changed).is_none());
     }
 
     #[test]

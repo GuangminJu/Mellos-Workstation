@@ -24,6 +24,8 @@ export interface WorkstationSession {
   readonly setUnitCodexAppListing: (node: UnitNode, listed: boolean) => void;
   /** Resolves to whether the charter was saved. The agents that run under it are told of the change. */
   readonly saveCharter: (node: UnitNode, charterMd: string) => Promise<boolean>;
+  /** Resolves to whether the instructions were saved. Only that unit's agent is told of the change. */
+  readonly saveInstructions: (node: UnitNode, instructionsMd: string) => Promise<boolean>;
   readonly reportError: (text: string) => void;
   readonly clearNotice: () => void;
 }

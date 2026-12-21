@@ -374,6 +374,15 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       return saved.ok;
     },
 
+    async saveInstructions(node, instructionsMd) {
+      const at = target();
+      if (!at) return false;
+      const saved = await at.client.setInstructions(at.workspaceId, node.id, instructionsMd);
+      if (saved.ok) setState((prev) => showCharter(prev, saved.value));
+      else reportError(formatApiError(saved.error));
+      return saved.ok;
+    },
+
     reportError,
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };

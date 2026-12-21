@@ -18,6 +18,8 @@ pub struct BriefInput {
     pub project_name: NonEmptyText,
     pub node_id: NodeId,
     pub node_charter: Option<String>,
+    /// What was written for this unit alone; no other unit is shown it.
+    pub node_instructions: Option<String>,
     /// Charters of the units above, nearest superior first; units without a charter are left out.
     pub superior_charters: Vec<(NodeId, String)>,
     /// How the agent invokes the `mellos` command, e.g. its absolute path in quotes.
@@ -154,6 +156,16 @@ fn write_charters(out: &mut String, input: &BriefInput) {
         _ => {
             let _ = writeln!(out, "This unit has no charter yet.");
         }
+    }
+    if let Some(instructions) = input.node_instructions.as_deref().map(str::trim)
+        && !instructions.is_empty()
+    {
+        let _ = writeln!(
+            out,
+            "\n## Instructions written for you\n\n\
+             These are for you alone: no other unit is shown them. They are written by the \
+             BOSS, or by you in `.mellos/INSTRUCTIONS.md` of your directory.\n\n{instructions}"
+        );
     }
     if input.superior_charters.is_empty() {
         return;
