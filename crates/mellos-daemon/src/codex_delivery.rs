@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 
 use crate::codex_thread::{CodexThread, CodexThreadError};
 use crate::terminal_delivery::{
-    MailboxCommand, QueuedTerminalMessage, Readiness, TerminalDeliveryStatus, TerminalMailboxes,
+    MailboxCommand, QueuedTerminalMessage, TerminalDeliveryStatus, TerminalMailboxes,
     pop_next_eligible, sync_mailbox_status,
 };
 
@@ -61,11 +61,7 @@ async fn deliver(
 
     let ended_by = 'session: loop {
         while refused_in.as_ref() != Some(thread.activity()) {
-            let ready = Readiness {
-                takes_message: true,
-                unit_messages_held,
-            };
-            let Some((idx, message)) = pop_next_eligible(&mut pending, ready) else {
+            let Some((idx, message)) = pop_next_eligible(&mut pending, unit_messages_held) else {
                 break;
             };
             let aimed_at = thread.activity().clone();
@@ -96,6 +92,10 @@ async fn deliver(
                 }
                 Some(MailboxCommand::HoldUnitMessages(held)) => unit_messages_held = held,
                 Some(MailboxCommand::ConfirmReady) => {}
+                // Every message is said to the server, so none waits to be collected.
+                Some(MailboxCommand::Collect(reply)) => {
+                    let _ = reply.send(Vec::new());
+                }
                 None => break None,
             },
             observed = thread.observe() => {

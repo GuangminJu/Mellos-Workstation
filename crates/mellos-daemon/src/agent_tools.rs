@@ -110,6 +110,7 @@ impl Orchestrator {
                 json!({ "started": unit })
             }
             "report_status" => self.report_status(principal, &parse_input(payload)?)?,
+            "inbox" => json!({ "messages": self.collect_inbox(principal).await? }),
             "create_unit" => {
                 let input: NewUnitRequest = parse_input(payload)?;
                 let node_id = self.create_unit(workspace_id, caller, &input)?;
@@ -131,6 +132,27 @@ impl Orchestrator {
             tool: tool_name.to_owned(),
             result,
         })
+    }
+
+    /// Hands the calling agent the messages that wait for it, as they are to be read.
+    async fn collect_inbox(&self, principal: &AgentPrincipal) -> Result<Vec<String>, ApiError> {
+        let node_id = &principal.node_id;
+        let terminal = self.with_workspace(&principal.workspace_id, |ws| {
+            Ok(ws
+                .nodes_runtime
+                .get(node_id)
+                .and_then(|live| live.active_pty_id.clone()))
+        })?;
+        let Some(collected) = terminal.and_then(|pty_id| self.terminal_mailboxes.collect(&pty_id))
+        else {
+            return Ok(Vec::new());
+        };
+        // The delivery task ends with its terminal, whose agent is the caller.
+        let messages = collected.await.unwrap_or_default();
+        Ok(messages
+            .into_iter()
+            .map(|message| message.rendered)
+            .collect())
     }
 
     fn report_status(

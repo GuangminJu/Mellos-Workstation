@@ -12,6 +12,8 @@ pub enum ReportedState {
 /// The tools of a managed agent, as commands of its shell.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ToolCommand {
+    /// Print the messages that wait for you and take them out of your inbox.
+    Inbox,
     /// Send a question or a result to your superior.
     TellSuperior {
         #[arg(long)]
@@ -78,9 +80,29 @@ pub struct ToolInvocation {
     pub payload: Value,
 }
 
+/// The messages in the answer to `inbox`, as the agent is to read them.
+#[must_use]
+pub fn inbox_text(result: &Value) -> String {
+    let messages: Vec<&str> = result["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if messages.is_empty() {
+        "No messages are waiting for you.".to_owned()
+    } else {
+        messages.join("\n\n")
+    }
+}
+
 impl From<ToolCommand> for ToolInvocation {
     fn from(command: ToolCommand) -> Self {
         match command {
+            ToolCommand::Inbox => Self {
+                tool_name: "inbox",
+                payload: json!({}),
+            },
             ToolCommand::TellSuperior { body } => Self {
                 tool_name: "tell_superior",
                 payload: json!({ "body": body }),

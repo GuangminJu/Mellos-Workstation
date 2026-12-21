@@ -1,9 +1,11 @@
-//! The queues of messages for the live agents, and the delivery of a queue by typing: one
-//! message at a time and in the order they came, as soon as the terminal has bracketed paste
-//! on, so an agent that is working takes a message into the turn it is in. A session whose
-//! program may open on a choice screen first waits for its start to be confirmed, and messages
-//! between units wait while the emergency stop is on. An agent that is not reached by typing
-//! has its queue delivered in `codex_delivery`.
+//! The queues of messages for the live agents, and the delivery of a queue to an agent in a
+//! terminal: the messages wait until the agent collects them with `mellos inbox`, and Mellos
+//! types only one fixed line that tells the agent to do so, as soon as the terminal has
+//! bracketed paste on. So what others wrote never passes through the terminal's input line,
+//! where it would mix with what the BOSS types and depend on how the program takes a long
+//! paste. A session whose program may open on a choice screen first waits for its start to be
+//! confirmed, and messages between units wait while the emergency stop is on. An agent that
+//! has another way in has its queue delivered in `codex_delivery`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -15,8 +17,12 @@ use mellos_pty::input_injection::{SUBMIT, TerminalInputState, encode_pasted_mess
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+/// What Mellos types to an agent for which messages wait. It says everything the agent needs,
+/// because an agent whose brief is among those messages has not read the brief yet.
+const COLLECT_CALL: &str = "[MELLOS] Messages are waiting for you. Run `mellos inbox` in your shell now and act on what it prints.";
 
 const POLL: Duration = Duration::from_millis(200);
 /// Enter is written once the program has drawn the paste and then drawn nothing for this
@@ -56,14 +62,6 @@ impl From<&Sender> for MessageOrigin {
     }
 }
 
-/// What the agent can be given at this moment.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Readiness {
-    /// A message given now is read as one message.
-    pub takes_message: bool,
-    pub unit_messages_held: bool,
-}
-
 /// Live delivery readiness snapshot for a hosted terminal mailbox.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TerminalDeliveryStatus {
@@ -75,6 +73,8 @@ pub(crate) enum MailboxCommand {
     Enqueue(QueuedTerminalMessage),
     HoldUnitMessages(bool),
     ConfirmReady,
+    /// The agent asks for the messages that wait for it.
+    Collect(oneshot::Sender<Vec<QueuedTerminalMessage>>),
 }
 
 struct MailboxHandle {
@@ -208,6 +208,21 @@ impl TerminalMailboxes {
         Some(*st)
     }
 
+    /// Asks for the messages that wait for the agent in `pty_id`, which are then its own;
+    /// `None` when that terminal is gone.
+    pub(crate) fn collect(
+        &self,
+        pty_id: &PtyId,
+    ) -> Option<oneshot::Receiver<Vec<QueuedTerminalMessage>>> {
+        let (reply, collected) = oneshot::channel();
+        self.lock()
+            .get(pty_id)?
+            .tx
+            .send(MailboxCommand::Collect(reply))
+            .ok()
+            .map(|()| collected)
+    }
+
     /// Returns the live delivery status for `pty_id` (or defaults when not active).
     #[must_use]
     pub(crate) fn status(&self, pty_id: &PtyId) -> TerminalDeliveryStatus {
@@ -233,19 +248,60 @@ impl TerminalMailboxes {
     }
 }
 
+fn may_be_given(message: &QueuedTerminalMessage, unit_messages_held: bool) -> bool {
+    !(unit_messages_held && matches!(message.origin, MessageOrigin::Unit(_)))
+}
+
 /// Removes and returns the next message that may be given now: the oldest one, passing the
 /// messages of other units while those are held.
 pub(crate) fn pop_next_eligible(
     pending: &mut VecDeque<QueuedTerminalMessage>,
-    ready: Readiness,
+    unit_messages_held: bool,
 ) -> Option<(usize, QueuedTerminalMessage)> {
-    if !ready.takes_message {
-        return None;
-    }
-    let idx = pending.iter().position(|message| {
-        !(ready.unit_messages_held && matches!(message.origin, MessageOrigin::Unit(_)))
-    })?;
+    let idx = pending
+        .iter()
+        .position(|message| may_be_given(message, unit_messages_held))?;
     pending.remove(idx).map(|message| (idx, message))
+}
+
+/// The messages that wait for one agent in a terminal, and whether the agent has been told
+/// to collect them.
+#[derive(Default)]
+struct WaitingMessages {
+    pending: VecDeque<QueuedTerminalMessage>,
+    unit_messages_held: bool,
+    /// Set from the call to collect until the agent next collects: one call covers every
+    /// message that arrives in between.
+    told_to_collect: bool,
+}
+
+impl WaitingMessages {
+    fn call_due(&self) -> bool {
+        !self.told_to_collect
+            && self
+                .pending
+                .iter()
+                .any(|message| may_be_given(message, self.unit_messages_held))
+    }
+
+    /// Removes and returns every message that may be given now, oldest first.
+    fn collect(&mut self) -> Vec<QueuedTerminalMessage> {
+        self.told_to_collect = false;
+        let held = self.unit_messages_held;
+        let (given, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|message| may_be_given(message, held));
+        self.pending = kept.into();
+        given
+    }
+
+    /// Puts back, in front, messages that were collected and reached no one.
+    fn put_back(&mut self, unread: Vec<QueuedTerminalMessage>) {
+        self.pending = unread
+            .into_iter()
+            .chain(std::mem::take(&mut self.pending))
+            .collect();
+    }
 }
 
 pub(crate) fn sync_mailbox_status(
@@ -287,9 +343,8 @@ async fn deliver(
     let mut exit = subscription.exit.clone();
     let mut state = TerminalInputState::new(Instant::now());
     state.observe_output(subscription.replay_bytes(), Instant::now());
-    let mut pending: VecDeque<QueuedTerminalMessage> = VecDeque::new();
-    let mut unit_messages_held = false;
-    // A message has been pasted and its Enter is still to be written.
+    let mut waiting = WaitingMessages::default();
+    // The call to collect has been pasted and its Enter is still to be written.
     let mut awaits_submit: Option<Instant> = None;
     let mut tick = tokio::time::interval(POLL);
 
@@ -304,14 +359,18 @@ async fn deliver(
                 Err(RecvError::Closed) => break,
             },
             cmd = inbox.recv() => match cmd {
-                Some(MailboxCommand::Enqueue(message)) => {
-                    pending.push_back(message);
-                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
-                }
-                Some(MailboxCommand::HoldUnitMessages(held)) => unit_messages_held = held,
-                Some(MailboxCommand::ConfirmReady) => {
-                    awaits_boss_key = false;
-                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
+                Some(cmd) => {
+                    match cmd {
+                        MailboxCommand::Enqueue(message) => waiting.pending.push_back(message),
+                        MailboxCommand::HoldUnitMessages(held) => waiting.unit_messages_held = held,
+                        MailboxCommand::ConfirmReady => awaits_boss_key = false,
+                        MailboxCommand::Collect(reply) => {
+                            if let Err(unread) = reply.send(waiting.collect()) {
+                                waiting.put_back(unread);
+                            }
+                        }
+                    }
+                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, waiting.pending.len());
                 }
                 None => break,
             },
@@ -328,7 +387,7 @@ async fn deliver(
                 // Mellos types nothing while it waits, so typed input so far is the BOSS's.
                 if awaits_boss_key && session.last_typed_at().is_some() {
                     awaits_boss_key = false;
-                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
+                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, waiting.pending.len());
                 }
                 if awaits_boss_key {
                     continue;
@@ -350,22 +409,16 @@ async fn deliver(
                     }
                     continue;
                 }
-                let ready = Readiness {
-                    takes_message: state.bracketed_paste(),
-                    unit_messages_held,
-                };
-                let Some((idx, message)) = pop_next_eligible(&mut pending, ready) else {
+                if !(state.bracketed_paste() && waiting.call_due()) {
                     continue;
-                };
-                match session.write_input(encode_pasted_message(&message.rendered)) {
+                }
+                match session.write_input(encode_pasted_message(COLLECT_CALL)) {
                     Ok(()) => {
+                        waiting.told_to_collect = true;
                         awaits_submit = Some(now);
                         state.observe_input(now);
-                        sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, pending.len());
                     }
-                    Err(PtySessionError::WriteQueueFull) => {
-                        pending.insert(idx.min(pending.len()), message);
-                    }
+                    Err(PtySessionError::WriteQueueFull) => {}
                     Err(_) => break,
                 }
             }
@@ -375,10 +428,10 @@ async fn deliver(
     mailboxes.close(&pty_id);
     while let Ok(cmd) = inbox.try_recv() {
         if let MailboxCommand::Enqueue(msg) = cmd {
-            pending.push_back(msg);
+            waiting.pending.push_back(msg);
         }
     }
-    pending.into()
+    waiting.pending.into()
 }
 
 #[cfg(test)]
@@ -392,17 +445,15 @@ mod tests {
         }
     }
 
-    fn pop(queue: &mut VecDeque<QueuedTerminalMessage>, ready: Readiness) -> Option<String> {
-        pop_next_eligible(queue, ready).map(|(_, message)| message.rendered)
-    }
-
-    const READY: Readiness = Readiness {
-        takes_message: true,
-        unit_messages_held: false,
-    };
-
     fn from_unit(rendered: &str) -> QueuedTerminalMessage {
         message(rendered, MessageOrigin::Unit(NodeId::parse("sim").unwrap()))
+    }
+
+    fn texts(messages: &[QueuedTerminalMessage]) -> Vec<&str> {
+        messages
+            .iter()
+            .map(|message| message.rendered.as_str())
+            .collect()
     }
 
     #[test]
@@ -412,32 +463,60 @@ mod tests {
             message("stop-notice", MessageOrigin::Mellos),
             from_unit("from-subordinate"),
         ]);
-        let held = Readiness {
-            unit_messages_held: true,
-            ..READY
+        let pop = |queue: &mut VecDeque<_>, held| {
+            pop_next_eligible(queue, held).map(|(_, message)| message.rendered)
         };
 
-        assert_eq!(pop(&mut queue, held).as_deref(), Some("stop-notice"));
-        assert_eq!(pop(&mut queue, held), None);
-        assert_eq!(pop(&mut queue, READY).as_deref(), Some("from-superior"));
-        assert_eq!(pop(&mut queue, READY).as_deref(), Some("from-subordinate"));
+        assert_eq!(pop(&mut queue, true).as_deref(), Some("stop-notice"));
+        assert_eq!(pop(&mut queue, true), None);
+        assert_eq!(pop(&mut queue, false).as_deref(), Some("from-superior"));
+        assert_eq!(pop(&mut queue, false).as_deref(), Some("from-subordinate"));
     }
 
     #[test]
-    fn every_message_is_typed_in_arrival_order_once_the_terminal_takes_a_paste() {
-        let mut queue = VecDeque::from([
-            message("brief", MessageOrigin::Mellos),
-            from_unit("from-subordinate"),
-            message("boss", MessageOrigin::Boss),
-        ]);
-        let no_paste = Readiness {
-            takes_message: false,
-            ..READY
+    fn an_agent_collects_everything_that_waits_for_it_except_what_is_held() {
+        let mut waiting = WaitingMessages {
+            pending: VecDeque::from([
+                message("brief", MessageOrigin::Mellos),
+                from_unit("from-subordinate"),
+                message("boss", MessageOrigin::Boss),
+            ]),
+            unit_messages_held: true,
+            told_to_collect: false,
         };
 
-        assert_eq!(pop(&mut queue, no_paste), None);
-        assert_eq!(pop(&mut queue, READY).as_deref(), Some("brief"));
-        assert_eq!(pop(&mut queue, READY).as_deref(), Some("from-subordinate"));
-        assert_eq!(pop(&mut queue, READY).as_deref(), Some("boss"));
+        assert_eq!(texts(&waiting.collect()), ["brief", "boss"]);
+        assert!(!waiting.call_due());
+        waiting.unit_messages_held = false;
+        assert!(waiting.call_due());
+        assert_eq!(texts(&waiting.collect()), ["from-subordinate"]);
+        assert!(waiting.pending.is_empty());
+    }
+
+    #[test]
+    fn one_call_to_collect_covers_what_arrives_until_the_agent_collects() {
+        let mut waiting = WaitingMessages::default();
+        assert!(!waiting.call_due());
+
+        waiting.pending.push_back(from_unit("first"));
+        assert!(waiting.call_due());
+        waiting.told_to_collect = true;
+        waiting.pending.push_back(from_unit("second"));
+        assert!(!waiting.call_due());
+
+        assert_eq!(texts(&waiting.collect()), ["first", "second"]);
+        waiting.pending.push_back(from_unit("third"));
+        assert!(waiting.call_due());
+    }
+
+    #[test]
+    fn collected_messages_that_reached_no_one_are_first_again() {
+        let mut waiting = WaitingMessages::default();
+        waiting.pending.push_back(from_unit("first"));
+        let collected = waiting.collect();
+        waiting.pending.push_back(from_unit("second"));
+        waiting.put_back(collected);
+
+        assert_eq!(texts(&waiting.collect()), ["first", "second"]);
     }
 }

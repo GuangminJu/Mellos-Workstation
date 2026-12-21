@@ -24,6 +24,12 @@ pub fn all_tools() -> Vec<ToolDescriptor> {
 fn message_tools() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
+            name: "inbox",
+            command: "mellos inbox",
+            description: "Print the messages that wait for you and take them out of your inbox. Run it when a `[MELLOS]` line in your terminal says messages are waiting.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDescriptor {
             name: "tell_superior",
             command: "mellos tell-superior --body <text>",
             description: "Send a question or a result to your superior. The root unit has no superior and asks the BOSS in its terminal instead.",
@@ -94,7 +100,7 @@ fn subordinate_terminal_tools() -> Vec<ToolDescriptor> {
         ToolDescriptor {
             name: "confirm_started",
             command: "mellos confirm-started --to <unit>",
-            description: "Say that a direct subordinate is past its start-up screens and shows its agent's input line, so that what waits for it is typed.",
+            description: "Say that a direct subordinate is past its start-up screens and shows its agent's input line, so that it is told to collect what waits for it.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

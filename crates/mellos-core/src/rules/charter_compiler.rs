@@ -334,10 +334,11 @@ pub fn compile_session_brief(
     let _ = writeln!(
         out,
         "\n## The mellos command\n\n\
-         The `mellos` command is at {}. Messages for you arrive under a \
+         The `mellos` command is at {}. Messages for you start with a \
          `[MELLOS MESSAGE | FROM: ...]` header, and their `[REPLY: ...]` line says how to answer \
-         when you have something to say. What reaches you without that header is the BOSS \
-         typing in your terminal: answer it there.",
+         when you have something to say. When a line that starts with `[MELLOS]` says messages \
+         are waiting, run `mellos inbox` at once: it prints them. Anything else that reaches \
+         you is the BOSS typing in your terminal: answer it there.",
         input.mellos_command
     );
     Ok(out)

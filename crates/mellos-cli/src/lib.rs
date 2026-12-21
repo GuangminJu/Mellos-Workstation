@@ -29,7 +29,7 @@ use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
 };
-use crate::tool_cmds::{ToolCommand, ToolInvocation, execute_tool_invocation};
+use crate::tool_cmds::{ToolCommand, ToolInvocation, execute_tool_invocation, inbox_text};
 
 #[derive(Debug, Parser)]
 #[command(name = "mellos", version, about = "Mellos Workstation CLI")]
@@ -424,7 +424,12 @@ async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation)
     };
     match execute_tool_invocation(&client, invocation).await {
         Ok(resp) => {
-            print_json(&resp);
+            // Messages are text for the agent to read; every other answer is data.
+            if invocation.tool_name == "inbox" {
+                println!("{}", inbox_text(&resp.result));
+            } else {
+                print_json(&resp);
+            }
             i32::from(!resp.ok)
         }
         Err(err) => {

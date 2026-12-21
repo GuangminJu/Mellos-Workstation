@@ -522,11 +522,26 @@ async fn a_message_reaches_the_live_terminal_of_the_adjacent_unit_only() {
         json!({}),
     )
     .await;
+    // The terminal is only told to collect; what was written reaches the agent when it does.
     let shown = fx
-        .terminal_text_until("source/game-core", "PLEASE_ADD_THE_DODGE_ROLL")
+        .terminal_text_until("source/game-core", "mellos inbox")
         .await;
-    assert!(shown.contains("FROM: SUPERIOR:source"), "{shown}");
-    assert!(shown.contains("PLEASE_ADD_THE_DODGE_ROLL"), "{shown}");
+    assert!(!shown.contains("PLEASE_ADD_THE_DODGE_ROLL"), "{shown}");
+    assert_eq!(
+        fx.node("source/game-core").await["queued_terminal_messages"],
+        2
+    );
+    let game_core_token = fx.issue_agent_token("source/game-core");
+    let collected = call_agent_tool(&fx, &game_core_token, "inbox", json!({})).await;
+    let messages = collected["result"]["messages"]
+        .as_array()
+        .expect("messages");
+    assert_eq!(messages.len(), 2, "the brief and the message: {messages:?}");
+    let message = messages[1].as_str().expect("text");
+    assert!(message.contains("FROM: SUPERIOR:source"), "{message}");
+    assert!(message.contains("PLEASE_ADD_THE_DODGE_ROLL"), "{message}");
+    let again = call_agent_tool(&fx, &game_core_token, "inbox", json!({})).await;
+    assert_eq!(again["result"]["messages"], json!([]));
 
     let listed = fx
         .get_json("messages?node=source%2Fgame-core&limit=10")
@@ -599,13 +614,15 @@ async fn a_message_sent_during_the_emergency_stop_waits_for_its_release() {
         json!({}),
     )
     .await;
-    let shown = fx
-        .terminal_text_until("source", "WHICH_BRANCH_DO_I_USE")
-        .await;
+    fx.terminal_text_until("source", "mellos inbox").await;
+    let source_token = fx.issue_agent_token("source");
+    let collected = call_agent_tool(&fx, &source_token, "inbox", json!({})).await;
+    let collected = collected["result"]["messages"].to_string();
     assert!(
-        shown.contains("FROM: SUBORDINATE:source/game-core"),
-        "{shown}"
+        collected.contains("FROM: SUBORDINATE:source/game-core"),
+        "{collected}"
     );
+    assert!(collected.contains("WHICH_BRANCH_DO_I_USE"), "{collected}");
 
     fx.shutdown_daemon().await;
 }

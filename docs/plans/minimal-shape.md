@@ -66,8 +66,8 @@ running configuration stays and the error is shown in the tree snapshot (`topolo
 Before each launch Mellos writes the brief to its own data folder
 (`briefs/<workspace>/<unit>.md`), outside the project. An agent whose
 program can take standing instructions from a file at launch (Claude) reads it that way, on a
-fresh and on a continued session alike, and nothing is typed into its terminal. Any other
-agent gets the same text as its first message. The brief says, in this order:
+fresh and on a continued session alike. Any other agent gets the same text as its first
+message. The brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;
@@ -136,12 +136,13 @@ Every other path that existed before is gone.
 
 | Tool | Input | What it does |
 |---|---|---|
+| `inbox` | `{}` | `{ "messages": [string] }`: the messages that wait for the caller, oldest first, which are thereby taken out of its inbox. `mellos inbox` prints them as text. |
 | `tell_superior` | `{ "body" }` | Sends to the caller's direct superior. Refused for the root with a message saying to ask the BOSS in the terminal. |
 | `tell_subordinate` | `{ "to", "body" }` | Sends to a direct subordinate of the caller. Refused for any other unit, naming the caller's subordinates. |
 | `tell_peer` | `{ "to", "body" }` | Sends to another unit under the caller's superior. Refused for any other unit, naming the caller's peers. |
 | `read_screen` | `{ "to" }` | The text on the terminal screen of a direct subordinate, and whether it still waits to be started. |
 | `press_keys` | `{ "to", "keys": [..] }` | Presses keys (`enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, or one character each) in a direct subordinate's terminal, to answer a screen that waits for a choice. They do not count as the BOSS typing. |
-| `confirm_started` | `{ "to" }` | Says a direct subordinate is past its start-up screens; what waits for it is then typed. |
+| `confirm_started` | `{ "to" }` | Says a direct subordinate is past its start-up screens; it is then told to collect what waits for it. |
 | `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
@@ -154,9 +155,14 @@ order they came.
 
 How a message is given depends on how the agent runs (`LaunchPlan`):
 
-- In its terminal (Claude, agy, custom agents): the message is typed into the terminal as a
-  paste followed by Enter. An agent that may open on a choice screen gets nothing typed until
-  its start is confirmed (a key typed by the BOSS, the Ready button, or `confirm_started`).
+- In its terminal (Claude, agy, custom agents): the message waits in the agent's inbox, and
+  Mellos types one fixed line into the terminal, as a paste followed by Enter, that tells the
+  agent to run `mellos inbox`, which prints what waits and takes it out. What others wrote
+  never passes through the terminal's input line. One such line covers every message that
+  arrives before the agent collects; the next message after that gets a new line. An agent
+  that may open on a choice screen gets nothing typed until its start is confirmed (a key
+  typed by the BOSS, the Ready button, or `confirm_started`). Messages an agent never
+  collected go back to their senders when its terminal ends.
 - Codex: each unit has a Codex app server of its own, started by Mellos, which holds the
   conversation; the unit's terminal runs Codex attached to that server. Mellos says a message
   to the server, into the running turn or as a new turn, so nothing is typed into the terminal
