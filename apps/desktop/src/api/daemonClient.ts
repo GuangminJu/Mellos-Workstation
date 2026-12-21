@@ -81,6 +81,8 @@ export interface DaemonClient {
     nodeId: NodeId,
   ): Promise<Result<TerminalReadiness, ApiError>>;
   getCharter(workspaceId: WorkspaceId, nodeId: NodeId): Promise<Result<UnitCharter, ApiError>>;
+  /** Replaces the unit's charter; the daemon tells the running agents that work under it. */
+  setCharter(workspaceId: WorkspaceId, nodeId: NodeId, charterMd: string): Promise<Result<UnitCharter, ApiError>>;
   listMessages(
     workspaceId: WorkspaceId,
     nodeId: NodeId,
@@ -237,6 +239,15 @@ export function createHttpDaemonClient(options: {
         'GET',
         `${nodePath(workspaceId, nodeId)}/charter`,
         undefined,
+        (raw) => decodeUnitCharter(raw, 'charter'),
+      );
+    },
+
+    setCharter(workspaceId, nodeId, charterMd) {
+      return transport.requestJson(
+        'PUT',
+        `${nodePath(workspaceId, nodeId)}/charter`,
+        { charter_md: charterMd },
         (raw) => decodeUnitCharter(raw, 'charter'),
       );
     },

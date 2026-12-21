@@ -34,13 +34,15 @@
   --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'Consolas', monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
 
   --shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.09);
 
-  --topbar-height: 48px;
+  --topbar-height: 36px;
+  --pane-header-height: 28px;
+  --statusbar-height: 22px;
   --tree-width: 320px;
   --right-pane-width: 372px;
 }
@@ -107,7 +109,6 @@ button:disabled {
 
 ::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {

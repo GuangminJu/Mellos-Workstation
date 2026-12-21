@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mellos_adapters::generic::CustomAgentRegistry;
+use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
 use mellos_core::data::paths::RepoRoot;
@@ -19,13 +20,14 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::api_error::{ApiError, ApiErrorCode};
+use crate::charter_change::{changed_charters, charter_change_notice};
 use crate::config_watcher::{ConfigWatcherHandle, spawn_config_watcher};
 use crate::dto::{NodeDto, NodeRuntimeDto, TreeSnapshot, WorkspaceSummaryDto};
 use crate::events::{EventHub, ServerEvent};
 use crate::id_gen::{now_timestamp_ms, workspace_id_for_root};
 use crate::runtime_files::RuntimePaths;
 use crate::security::DaemonAuth;
-use crate::terminal_delivery::TerminalMailboxes;
+use crate::terminal_delivery::{MessageOrigin, TerminalMailboxes};
 use crate::workspace_loader::{LoadedWorkspaceConfig, load_workspace_from_disk};
 
 #[derive(Debug, Clone)]
@@ -361,30 +363,38 @@ impl Orchestrator {
         Ok((record, sessions.list_for_workspace(workspace_id)?))
     }
 
-    /// Takes the `.mellos` files as they are on disk now. When they do not load, the running
+    /// Takes the `.mellos` files as they are on disk now, and tells each running agent of a
+    /// change to a charter it works under. When the files do not load, the running
     /// configuration stays and the tree snapshot carries the reason.
     pub fn reload_workspace(&self, workspace_id: &WorkspaceId) -> Result<(), ApiError> {
         let repo_root = self.with_workspace(workspace_id, |ws| Ok(ws.repo_root.clone()))?;
         let on_disk = load_workspace_from_disk(&repo_root);
 
-        let (orphaned_terminals, snapshot) = self.with_workspace_mut(workspace_id, |ws| {
-            let orphaned = match on_disk {
-                Ok(config) => {
-                    ws.config = config;
-                    ws.topology_error = None;
-                    sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime)
-                }
-                Err(err) => {
-                    ws.topology_error = Some(err.to_string());
-                    Vec::new()
-                }
-            };
-            Ok((orphaned, self.build_tree_snapshot(ws)))
-        })?;
+        let (orphaned_terminals, charter_notices, snapshot) =
+            self.with_workspace_mut(workspace_id, |ws| {
+                let (orphaned, notices) = match on_disk {
+                    Ok(config) => {
+                        let changed = changed_charters(&ws.config.charters, &config.charters);
+                        ws.config = config;
+                        ws.topology_error = None;
+                        let orphaned = sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime);
+                        (orphaned, charter_notices(ws, &changed))
+                    }
+                    Err(err) => {
+                        ws.topology_error = Some(err.to_string());
+                        (Vec::new(), Vec::new())
+                    }
+                };
+                Ok((orphaned, notices, self.build_tree_snapshot(ws)))
+            })?;
 
         for (node_id, pty_id) in orphaned_terminals {
             self.auth.agent_tokens().revoke_node(workspace_id, &node_id);
             let _ = self.pty_registry.shutdown_session(&pty_id);
+        }
+        for (pty_id, notice) in charter_notices {
+            self.terminal_mailboxes
+                .post(&pty_id, notice, MessageOrigin::Mellos);
         }
         let _ = self.events.publish(
             workspace_id.clone(),
@@ -521,4 +531,25 @@ fn sync_node_runtime_map(
             .or_insert_with(NodeLiveState::never_launched);
     }
     orphaned
+}
+
+/// What each running agent is told about the charters in `changed`, by its terminal.
+fn charter_notices(ws: &WorkspaceContext, changed: &BTreeSet<NodeId>) -> Vec<(PtyId, String)> {
+    let created_at = now_timestamp_ms();
+    ws.nodes_runtime
+        .iter()
+        .filter_map(|(unit, live)| {
+            let pty_id = live.active_pty_id.clone()?;
+            let body =
+                charter_change_notice(&ws.config.topology, &ws.config.charters, unit, changed)?;
+            let notice = Envelope {
+                sender: Sender::Mellos,
+                body,
+                image_attachments: Vec::new(),
+                created_at,
+            }
+            .format_rendered();
+            Some((pty_id, notice))
+        })
+        .collect()
 }

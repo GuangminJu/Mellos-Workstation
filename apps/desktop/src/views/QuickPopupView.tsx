@@ -38,21 +38,22 @@ export function QuickPopupView(props: QuickPopupViewProps) {
           {node && <WakeButton node={node} onWakeNode={onWakeNode} />}
           <button
             type="button"
-            className={`btn sm ${pinned ? 'primary' : ''}`}
+            className={`btn sm icon-only ${pinned ? 'primary' : ''}`}
             title={t('Keep this window on top')}
+            aria-label={pinned ? t('Pinned') : t('Pin')}
+            aria-pressed={pinned}
             onClick={togglePin}
           >
-            <Pin size={11} />
-            {pinned ? t('Pinned') : t('Pin')}
+            <Pin size={12} />
           </button>
           <button
             type="button"
-            className="btn sm"
+            className="btn sm icon-only"
             title={t('Show this unit in the main window')}
+            aria-label={t('Main window')}
             onClick={() => void focusMainStudioWindow(workspaceId, nodeId, clickedPath)}
           >
-            <ExternalLink size={11} />
-            {t('Main window')}
+            <ExternalLink size={12} />
           </button>
         </div>
       </header>

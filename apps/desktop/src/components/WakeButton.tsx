@@ -12,9 +12,14 @@ export interface WakeButtonProps {
 export function WakeButton({ node, onWakeNode }: WakeButtonProps) {
   if (node.active_pty_id || !node.agent) return null;
   return (
-    <button type="button" className="btn sm success" onClick={() => onWakeNode(node.id)}>
-      <Play size={11} />
-      {t('Wake')}
+    <button
+      type="button"
+      className="btn sm icon-only success"
+      title={t('Wake')}
+      aria-label={t('Wake')}
+      onClick={() => onWakeNode(node.id)}
+    >
+      <Play size={12} />
     </button>
   );
 }

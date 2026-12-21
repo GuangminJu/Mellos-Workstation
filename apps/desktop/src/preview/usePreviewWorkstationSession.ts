@@ -102,6 +102,11 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
     },
 
+    async saveCharter(node, charterMd) {
+      setState((prev) => showCharter(prev, { node_id: node.id, charter_md: charterMd.trim() ? charterMd : null }));
+      return true;
+    },
+
     reportError: (text) => setState((prev) => withNotice(prev, 'error', text)),
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };

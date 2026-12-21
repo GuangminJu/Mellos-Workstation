@@ -3,7 +3,7 @@ import type { ServerEvent } from '../domain/events';
 import type { IsoTimestamp, MessageId, NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitMessage } from '../domain/message';
 import type { TreeSnapshot, UnitNode } from '../domain/tree';
-import { flattenUnitTree } from '../rules/unitTreeLayout';
+import { flattenUnitTree, foldedBy, withToggledDir } from '../rules/unitTreeLayout';
 import {
   INITIAL_WORKSTATION_STATE,
   projectServerEvent,
@@ -133,23 +133,53 @@ describe('unit tree rows', () => {
     };
     const describeRow = (row: ReturnType<typeof flattenUnitTree>[number]) =>
       row.kind === 'unit' ? `${row.depth}:${row.node.id}` : `${row.depth}:[${row.name}]`;
-    expect(flattenUnitTree(tree, new Set(), 'units').map(describeRow)).toEqual([
+    const untouched = foldedBy('units-open');
+    expect(flattenUnitTree(tree, untouched, 'units').map(describeRow)).toEqual([
       '0:.',
       '1:source',
       '2:source/core',
     ]);
-    expect(flattenUnitTree(tree, new Set(), 'directories').map(describeRow)).toEqual([
+    expect(flattenUnitTree(tree, untouched, 'directories').map(describeRow)).toEqual([
       '0:.',
       '1:[docs]',
       '1:source',
       '2:source/core',
       '2:[tools]',
     ]);
-    expect(flattenUnitTree(tree, new Set(['source/tools', 'source']), 'directories').map(describeRow)).toEqual([
+    expect(
+      flattenUnitTree(
+        tree,
+        withToggledDir(withToggledDir(untouched, 'source/tools'), 'source'),
+        'directories',
+      ).map(describeRow),
+    ).toEqual([
       '0:.',
       '1:[docs]',
       '1:source',
     ]);
-    expect(flattenUnitTree(tree, new Set(['docs']), 'directories').map(describeRow)).toContain('2:[img]');
+    expect(flattenUnitTree(tree, withToggledDir(untouched, 'docs'), 'directories').map(describeRow)).toContain(
+      '2:[img]',
+    );
+  });
+
+  it('opens every directory at once, or closes all but the root, until one is toggled', () => {
+    const tree = {
+      ...TREE,
+      unmanaged_dirs: [
+        { rel_dir: 'docs', owner_node_id: ROOT },
+        { rel_dir: 'docs/img', owner_node_id: ROOT },
+      ],
+    };
+    const dirs = (folding: Parameters<typeof flattenUnitTree>[1]) =>
+      flattenUnitTree(tree, folding, 'directories').map((row) => row.relDir);
+
+    expect(dirs(foldedBy('all-open'))).toEqual(['', 'docs', 'docs/img', 'source', 'source/core']);
+    expect(dirs(foldedBy('all-closed'))).toEqual(['', 'docs', 'source']);
+    expect(dirs(withToggledDir(foldedBy('all-closed'), 'source'))).toEqual(['', 'docs', 'source', 'source/core']);
+  });
+
+  it('names each unit row by the directory the unit is responsible for', () => {
+    const names = flattenUnitTree(TREE, foldedBy('units-open'), 'units').map((row) => row.name);
+    expect(names).toEqual(['', 'source', 'core']);
   });
 });

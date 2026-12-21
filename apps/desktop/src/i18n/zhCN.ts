@@ -34,8 +34,6 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Interface language, also told to every agent when it starts': '界面语言，Agent 启动时也会被告知',
 
   Units: '单元',
-  '{count} running': '{count} 个运行中',
-  Folders: '目录',
   'Only the units, each under its superior': '只显示单元，每个单元排在它的上级下面',
   'Every folder of the project, as it lies on disk': '项目的全部文件夹，按磁盘上的结构显示',
   Working: '工作中',
@@ -44,6 +42,9 @@ export const zhCN: Readonly<Record<string, string>> = {
   Crashed: '已崩溃',
   'no Agent': '无 Agent',
   Expand: '展开',
+  'Expand all': '全部展开',
+  'Collapse all': '全部收起',
+  'Messages waiting in its inbox': '信箱里等它取走的消息',
   Collapse: '折叠',
   '{path} belongs to no unit of its own': '{path} 还没有自己的单元',
   'Make unit': '设为单元',
@@ -103,6 +104,12 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Whether this unit's conversation shows in your own Codex app, which also carries it to your other devices. Takes effect when the unit next starts; a conversation the app already shows stays there.":
     '这个单元的对话是否出现在你自己的 Codex 应用里（应用还会把它同步到你的其他设备）。单元下次启动时生效；应用里已经显示的对话不会消失。',
   Charter: '章程',
+  Edit: '编辑',
+  Save: '保存',
+  'Edit the charter. The running agents under it are told of the change.': '编辑章程。在它之下运行的 Agent 会被告知这次修改。',
+  'Save, and tell the running agents under this charter': '保存，并通知在这份章程之下运行的 Agent',
+  'Scroll to the oldest line kept': '滚到保留的最早一行',
+  'Scroll to the newest line': '滚到最新一行',
   'This unit has no charter.': '这个单元没有章程。',
   'Loading…': '加载中…',
 

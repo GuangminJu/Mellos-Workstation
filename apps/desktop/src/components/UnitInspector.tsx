@@ -1,10 +1,11 @@
-import { ArrowDown, ArrowLeftRight, ArrowUp, type LucideIcon } from 'lucide-react';
+import { Activity, ArrowDown, ArrowLeftRight, ArrowUp, MessagesSquare, type LucideIcon } from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
 import type { MessageDirection, UnitMessage } from '../domain/message';
 import { AGENT_KINDS, findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
 import { RuntimeBadge } from './RuntimeBadge';
+import { UnitCharterPanel } from './UnitCharterPanel';
 
 const DIRECTION_MARK: Record<MessageDirection, { readonly Icon: LucideIcon; readonly title: string }> = {
   up: { Icon: ArrowUp, title: 'To its superior' },
@@ -29,6 +30,7 @@ export interface UnitInspectorProps {
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onChangeAgent: (node: UnitNode, agent: string) => void;
   readonly onChangeCodexAppListing: (node: UnitNode, listed: boolean) => void;
+  readonly onSaveCharter: (node: UnitNode, charterMd: string) => Promise<boolean>;
 }
 
 export function UnitInspector({
@@ -39,6 +41,7 @@ export function UnitInspector({
   onSelectNode,
   onChangeAgent,
   onChangeCodexAppListing,
+  onSaveCharter,
 }: UnitInspectorProps) {
   const now = new Date();
   const locale = uiLanguage();
@@ -58,7 +61,10 @@ export function UnitInspector({
     <aside className="right-pane">
       <section className="inspector-section">
         <div className="pane-header">
-          <span className="pane-title">{t('Status')}</span>
+          <span className="pane-title">
+            <Activity size={12} />
+            {t('Status')}
+          </span>
           <RuntimeBadge state={node.runtime_state} />
         </div>
         <div className="status-body">
@@ -71,7 +77,17 @@ export function UnitInspector({
             </span>
           )}
           <dl className="status-facts">
-            <dt>Agent</dt>
+            <dt>id</dt>
+            <dd className="mono">{node.id}</dd>
+            <dt>dir</dt>
+            <dd className="mono">{node.rel_dir ? `${node.rel_dir}/` : './'}</dd>
+            <dt>pty</dt>
+            <dd className="mono">{node.active_pty_id ?? '—'}</dd>
+            <dt>session</dt>
+            <dd className="mono">{node.session_id ?? '—'}</dd>
+            <dt>inbox</dt>
+            <dd className="mono tabular">{node.queued_terminal_messages}</dd>
+            <dt>agent</dt>
             <dd>
               <select
                 className="control-select"
@@ -107,9 +123,9 @@ export function UnitInspector({
                 </dd>
               </>
             )}
-            <dt>{t('Superior')}</dt>
+            <dt>{t('Superior').toLowerCase()}</dt>
             <dd>{superior ? unitLink(superior.id) : 'BOSS'}</dd>
-            <dt>{t('Subordinates')}</dt>
+            <dt>{t('Subordinates').toLowerCase()}</dt>
             <dd>
               {node.children.length === 0
                 ? t('none')
@@ -121,7 +137,11 @@ export function UnitInspector({
 
       <section className="inspector-section grow">
         <div className="pane-header">
-          <span className="pane-title">{t('Recent messages')}</span>
+          <span className="pane-title">
+            <MessagesSquare size={12} />
+            {t('Recent messages')}
+          </span>
+          <span className="pane-count tabular">{messages.length}</span>
         </div>
         <div className="pane-scroll">
           {messages.length === 0 ? (
@@ -147,20 +167,11 @@ export function UnitInspector({
         </div>
       </section>
 
-      <section className="inspector-section grow">
-        <div className="pane-header">
-          <span className="pane-title">{t('Charter')}</span>
-        </div>
-        <div className="pane-scroll">
-          {charter?.charter_md ? (
-            <pre className="charter-text">{charter.charter_md}</pre>
-          ) : (
-            <div className="empty-state">
-              <span>{charter ? t('This unit has no charter.') : t('Loading…')}</span>
-            </div>
-          )}
-        </div>
-      </section>
+      <UnitCharterPanel
+        key={node.id}
+        charter={charter}
+        onSave={(charterMd) => onSaveCharter(node, charterMd)}
+      />
     </aside>
   );
 }

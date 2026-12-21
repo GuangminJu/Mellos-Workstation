@@ -1,14 +1,32 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { OctagonAlert, RefreshCw, WifiOff, X } from 'lucide-react';
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FolderTree,
+  LockOpen,
+  Network,
+  OctagonAlert,
+  RefreshCw,
+  WifiOff,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { openQuickPopupWindow } from './api/tauriBridge';
 import type { WorkstationSession } from './app/workstationSessionTypes';
 import { CreateUnitModal } from './components/CreateUnitModal';
+import { StatusBar } from './components/StatusBar';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TreeContextMenu, type UnitMenuCommand } from './components/TreeContextMenu';
 import { UnitInspector } from './components/UnitInspector';
 import { UnitTerminalPane } from './components/UnitTerminalPane';
 import { UnitTree } from './components/UnitTree';
-import { UNIT_TREE_MODES, type UnitTreeMode } from './rules/unitTreeLayout';
+import {
+  foldedBy,
+  UNIT_TREE_MODES,
+  withToggledDir,
+  type TreeFolding,
+  type UnitTreeMode,
+} from './rules/unitTreeLayout';
 import { findUnit, type UnitNode } from './domain/tree';
 import { saveLanguage } from './i18n/languageSetting';
 import { t } from './i18n/translate';
@@ -26,9 +44,9 @@ interface NewUnitDraft {
   readonly existingRelDir: string | null;
 }
 
-const TREE_MODE_LABEL: Record<UnitTreeMode, string> = {
-  units: 'Units',
-  directories: 'Folders',
+const TREE_MODE_ICON: Record<UnitTreeMode, LucideIcon> = {
+  units: Network,
+  directories: FolderTree,
 };
 
 const TREE_MODE_HINT: Record<UnitTreeMode, string> = {
@@ -53,7 +71,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const { tree } = state;
 
   const [treeMode, setTreeMode] = useState<UnitTreeMode>('units');
-  const [toggledDirs, setToggledDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const [folding, setFolding] = useState<TreeFolding>(() => foldedBy('units-open'));
   const [unitMenu, setUnitMenu] = useState<{
     readonly x: number;
     readonly y: number;
@@ -85,14 +103,6 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const workspace = tree?.workspace ?? null;
   const selectedNode = tree ? findUnit(tree, state.selectedNodeId) : null;
 
-  function toggleDir(relDir: string) {
-    setToggledDirs((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(relDir)) next.add(relDir);
-      return next;
-    });
-  }
-
   function openPopup(node: UnitNode) {
     if (state.activeWorkspaceId) {
       void openQuickPopupWindow(state.activeWorkspaceId, node.id, node.rel_dir || null);
@@ -119,7 +129,6 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
       <TopCommandBar
         workspaces={state.workspaces}
         activeWorkspace={workspace}
-        daemonVersion={state.daemonVersion}
         onSelectWorkspace={session.selectWorkspace}
         onToggleEmergencyBrake={session.toggleEmergencyBrake}
         onChangeLanguage={(language) => {
@@ -139,8 +148,14 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             )}
             {workspace.emergency_brake_reason && ` (${workspace.emergency_brake_reason})`}
           </span>
-          <button type="button" className="btn sm danger" onClick={session.toggleEmergencyBrake}>
-            {t('Release')}
+          <button
+            type="button"
+            className="btn sm icon-only danger"
+            title={t('Release')}
+            aria-label={t('Release')}
+            onClick={session.toggleEmergencyBrake}
+          >
+            <LockOpen size={12} />
           </button>
         </div>
       )}
@@ -151,9 +166,14 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             <WifiOff size={14} />
             {state.connectionDetail ?? t('Disconnected from mellosd.')}
           </span>
-          <button type="button" className="btn sm" onClick={session.retryConnection}>
+          <button
+            type="button"
+            className="btn sm icon-only"
+            title={t('Retry')}
+            aria-label={t('Retry')}
+            onClick={session.retryConnection}
+          >
             <RefreshCw size={12} />
-            {t('Retry')}
           </button>
         </div>
       )}
@@ -180,36 +200,53 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         <aside className="left-pane">
           <div className="pane-header">
             <div className="mode-switch" role="tablist">
-              {UNIT_TREE_MODES.map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === treeMode}
-                  className={mode === treeMode ? 'selected' : ''}
-                  title={t(TREE_MODE_HINT[mode])}
-                  onClick={() => setTreeMode(mode)}
-                >
-                  {t(TREE_MODE_LABEL[mode])}
-                </button>
-              ))}
+              {UNIT_TREE_MODES.map((mode) => {
+                const ModeIcon = TREE_MODE_ICON[mode];
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === treeMode}
+                    aria-label={t(TREE_MODE_HINT[mode])}
+                    className={mode === treeMode ? 'selected' : ''}
+                    title={t(TREE_MODE_HINT[mode])}
+                    onClick={() => setTreeMode(mode)}
+                  >
+                    <ModeIcon size={13} />
+                  </button>
+                );
+              })}
             </div>
-            {tree && (
-              <span className="pane-count tabular">
-                {t('{count} running', {
-                  count: tree.nodes.filter((node) => node.active_pty_id !== null).length,
-                })}
-              </span>
-            )}
+            <span className="pane-actions">
+              <button
+                type="button"
+                className="btn sm icon-only"
+                title={t('Expand all')}
+                aria-label={t('Expand all')}
+                onClick={() => setFolding(foldedBy('all-open'))}
+              >
+                <ChevronsUpDown size={13} />
+              </button>
+              <button
+                type="button"
+                className="btn sm icon-only"
+                title={t('Collapse all')}
+                aria-label={t('Collapse all')}
+                onClick={() => setFolding(foldedBy('all-closed'))}
+              >
+                <ChevronsDownUp size={13} />
+              </button>
+            </span>
           </div>
           <div className="pane-scroll">
             <UnitTree
               tree={tree}
               selectedNodeId={state.selectedNodeId}
               mode={treeMode}
-              toggledDirs={toggledDirs}
+              folding={folding}
               onSelectNode={session.selectNode}
-              onToggleDir={toggleDir}
+              onToggleDir={(relDir) => setFolding((prev) => withToggledDir(prev, relDir))}
               onOpenUnitMenu={(event: MouseEvent, node) => {
                 event.preventDefault();
                 setUnitMenu({ x: event.clientX, y: event.clientY, node });
@@ -245,9 +282,12 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             onSelectNode={session.selectNode}
             onChangeAgent={session.setUnitAgent}
             onChangeCodexAppListing={session.setUnitCodexAppListing}
+            onSaveCharter={session.saveCharter}
           />
         )}
       </div>
+
+      <StatusBar connectionPhase={state.connectionPhase} daemonVersion={state.daemonVersion} tree={tree} />
 
       {unitMenu && (
         <TreeContextMenu

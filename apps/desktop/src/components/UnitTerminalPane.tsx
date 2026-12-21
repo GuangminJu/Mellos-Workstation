@@ -1,4 +1,4 @@
-import { ArrowUpRight, Terminal as TerminalIcon } from 'lucide-react';
+import { PictureInPicture2, Terminal as TerminalIcon } from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
 import { t } from '../i18n/translate';
@@ -30,18 +30,20 @@ export function UnitTerminalPane({ node, onWakeNode, onOpenPopup, ...conversatio
         <div className="terminal-heading">
           <RuntimeBadge state={node.runtime_state} />
           <strong>{node.display_name}</strong>
-          {node.rel_dir && <span className="mono terminal-path">{node.rel_dir}</span>}
+          <span className="mono terminal-path">{node.rel_dir ? `${node.rel_dir}/` : './'}</span>
+          <span className="agent-chip">{node.agent ?? '—'}</span>
+          {node.active_pty_id && <span className="mono terminal-path">{node.active_pty_id}</span>}
         </div>
         <div className="terminal-actions">
           <WakeButton node={node} onWakeNode={onWakeNode} />
           <button
             type="button"
-            className="btn sm"
+            className="btn sm icon-only"
             title={t('Open this unit in a small window that stays on top')}
+            aria-label={t('Popup')}
             onClick={() => onOpenPopup(node)}
           >
-            <ArrowUpRight size={12} />
-            {t('Popup')}
+            <PictureInPicture2 size={12} />
           </button>
         </div>
       </div>

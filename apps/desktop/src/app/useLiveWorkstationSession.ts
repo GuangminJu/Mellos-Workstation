@@ -55,6 +55,16 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     return client && workspaceId ? { client, workspaceId } : null;
   }, []);
 
+  const loadCharter = useCallback(
+    (client: DaemonClient, workspaceId: WorkspaceId, nodeId: NodeId) => {
+      void client.getCharter(workspaceId, nodeId).then((charter) => {
+        if (charter.ok) setState((prev) => showCharter(prev, charter.value));
+        else reportError(formatApiError(charter.error));
+      });
+    },
+    [reportError],
+  );
+
   /** Returns whether the tree loaded. */
   const loadTree = useCallback(
     async (client: DaemonClient, workspaceId: WorkspaceId, preferred: NodeId | null) => {
@@ -106,6 +116,9 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         },
         onEnvelope(envelope) {
           setState((prev) => projectServerEvent(prev, envelope));
+          // A tree update follows every change to the unit files, a charter edited on disk included.
+          const shown = stateRef.current.selectedNodeId;
+          if (envelope.event.type === 'TreeUpdated' && shown) loadCharter(client, workspaceId, shown);
         },
         onDecodeError(path, expected) {
           reportError(
@@ -120,7 +133,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       eventsSocketRef.current = socket;
       socket.start();
     },
-    [loadTree, reportError],
+    [loadCharter, loadTree, reportError],
   );
 
   useEffect(() => {
@@ -214,17 +227,14 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
   useEffect(() => {
     const client = clientRef.current;
     if (!client || !activeWorkspaceId || !selectedNodeId) return;
-    void client.getCharter(activeWorkspaceId, selectedNodeId).then((charter) => {
-      if (charter.ok) setState((prev) => showCharter(prev, charter.value));
-      else reportError(formatApiError(charter.error));
-    });
+    loadCharter(client, activeWorkspaceId, selectedNodeId);
     void client
       .listMessages(activeWorkspaceId, selectedNodeId, RECENT_MESSAGE_LIMIT)
       .then((messages) => {
         if (messages.ok) setState((prev) => showMessages(prev, selectedNodeId, messages.value));
         else reportError(formatApiError(messages.error));
       });
-  }, [activeWorkspaceId, selectedNodeId, streamEpoch, reportError]);
+  }, [activeWorkspaceId, selectedNodeId, streamEpoch, loadCharter, reportError]);
 
   const saveScreenshot: WorkstationSession['saveScreenshot'] = useCallback(
     async (node, image) => {
@@ -353,6 +363,15 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         if (saved.ok) void loadTree(at.client, at.workspaceId, node.id);
         else reportError(formatApiError(saved.error));
       });
+    },
+
+    async saveCharter(node, charterMd) {
+      const at = target();
+      if (!at) return false;
+      const saved = await at.client.setCharter(at.workspaceId, node.id, charterMd);
+      if (saved.ok) setState((prev) => showCharter(prev, saved.value));
+      else reportError(formatApiError(saved.error));
+      return saved.ok;
     },
 
     reportError,

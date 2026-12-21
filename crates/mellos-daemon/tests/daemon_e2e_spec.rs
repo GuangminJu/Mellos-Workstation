@@ -628,6 +628,41 @@ async fn a_message_sent_during_the_emergency_stop_waits_for_its_release() {
 }
 
 #[tokio::test]
+async fn a_changed_charter_is_saved_and_told_to_the_running_units_under_it() {
+    let mut fx = boot_fixture().await;
+    fx.send_json(
+        reqwest::Method::POST,
+        "nodes/source%2Fgame-core/wake",
+        json!({}),
+    )
+    .await;
+
+    let saved = fx
+        .send_json(
+            reqwest::Method::PUT,
+            "nodes/source/charter",
+            json!({ "charter_md": "KEEP_THE_ENGINE_SMALL" }),
+        )
+        .await;
+    assert_eq!(saved["charter_md"], "KEEP_THE_ENGINE_SMALL");
+    assert_eq!(
+        fx.get_json("nodes/source/charter").await["charter_md"],
+        "KEEP_THE_ENGINE_SMALL"
+    );
+
+    let token = fx.issue_agent_token("source/game-core");
+    let collected = call_agent_tool(&fx, &token, "inbox", json!({})).await;
+    let collected = collected["result"]["messages"].to_string();
+    assert!(
+        collected.contains("The charter of `source`, a unit above you, was changed."),
+        "{collected}"
+    );
+    assert!(collected.contains("KEEP_THE_ENGINE_SMALL"), "{collected}");
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
 async fn a_reported_status_survives_a_daemon_restart() {
     let mut fx = boot_fixture().await;
     let token = fx.issue_agent_token("source/rendering");

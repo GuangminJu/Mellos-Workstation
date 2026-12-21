@@ -5,6 +5,8 @@ export type UnitTreeRow =
       readonly kind: 'unit';
       readonly relDir: string;
       readonly node: UnitNode;
+      /** The name of the unit's directory; empty for the root unit. */
+      readonly name: string;
       readonly depth: number;
       readonly hasChildren: boolean;
       readonly isOpen: boolean;
@@ -24,8 +26,30 @@ export type UnitTreeMode = 'units' | 'directories';
 
 export const UNIT_TREE_MODES: readonly UnitTreeMode[] = ['units', 'directories'];
 
-export function directoryName(relDir: string): string {
-  return relDir.split('/').filter(Boolean).pop() ?? relDir;
+/**
+ * Which directories are open before any is toggled: `units-open` opens each unit and each folder
+ * with a unit somewhere inside it; `all-closed` leaves only the root open.
+ */
+export type FoldRule = 'units-open' | 'all-open' | 'all-closed';
+
+export interface TreeFolding {
+  readonly rule: FoldRule;
+  /** The directories whose state is the opposite of what `rule` gives them. */
+  readonly toggled: ReadonlySet<string>;
+}
+
+export function foldedBy(rule: FoldRule): TreeFolding {
+  return { rule, toggled: new Set() };
+}
+
+export function withToggledDir(folding: TreeFolding, relDir: string): TreeFolding {
+  const toggled = new Set(folding.toggled);
+  if (!toggled.delete(relDir)) toggled.add(relDir);
+  return { rule: folding.rule, toggled };
+}
+
+export function directoryName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
 function parentDirectory(relDir: string): string {
@@ -40,12 +64,11 @@ type Directory =
 /**
  * The rows of the tree. In `directories` mode they are the directories as they lie on disk: each
  * under its parent directory, whether it is a unit or a plain folder. In `units` mode they are
- * the units alone, each under the nearest unit above its directory. A unit, and a folder with a
- * unit somewhere inside it, is open unless toggled; any other folder is closed unless toggled.
+ * the units alone, each under the nearest unit above its directory.
  */
 export function flattenUnitTree(
   tree: UnitTree,
-  toggledDirs: ReadonlySet<string>,
+  folding: TreeFolding,
   mode: UnitTreeMode,
 ): readonly UnitTreeRow[] {
   const units: Directory[] = tree.nodes.map((node) => ({
@@ -86,13 +109,23 @@ export function flattenUnitTree(
     const children = [...(childrenOf.get(directory.relDir) ?? [])].sort((a, b) =>
       a.relDir.localeCompare(b.relDir),
     );
-    const openByDefault = directory.kind === 'unit' || holdsUnit.has(directory.relDir);
-    const isOpen = openByDefault !== toggledDirs.has(directory.relDir);
-    const shared = { relDir: directory.relDir, depth, hasChildren: children.length > 0, isOpen };
+    const openByRule: Record<FoldRule, boolean> = {
+      'units-open': directory.kind === 'unit' || holdsUnit.has(directory.relDir),
+      'all-open': true,
+      'all-closed': directory.relDir === '',
+    };
+    const isOpen = openByRule[folding.rule] !== folding.toggled.has(directory.relDir);
+    const shared = {
+      relDir: directory.relDir,
+      name: directoryName(directory.relDir),
+      depth,
+      hasChildren: children.length > 0,
+      isOpen,
+    };
     rows.push(
       directory.kind === 'unit'
         ? { kind: 'unit', node: directory.node, ...shared }
-        : { kind: 'folder', dir: directory.dir, name: directoryName(directory.relDir), ...shared },
+        : { kind: 'folder', dir: directory.dir, ...shared },
     );
     if (!isOpen) return;
     for (const child of children) walk(child, depth + 1);

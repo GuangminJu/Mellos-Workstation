@@ -103,7 +103,7 @@ fn node_routes() -> Router<Arc<Orchestrator>> {
         )
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/charter",
-            get(node_charter_handler),
+            get(node_charter_handler).put(set_node_charter_handler),
         )
 }
 
@@ -322,6 +322,24 @@ async fn node_charter_handler(
     let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
     let resp = orch.get_node_charter(&ws_id, &node_id)?;
     Ok(Json(json!(resp)))
+}
+
+#[derive(Deserialize)]
+struct NodeCharterBody {
+    charter_md: String,
+}
+
+async fn set_node_charter_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<NodeCharterBody>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    orch.set_unit_charter(&ws_id, &node_id, &body.charter_md)?;
+    Ok(Json(json!(orch.get_node_charter(&ws_id, &node_id)?)))
 }
 
 #[derive(Deserialize)]

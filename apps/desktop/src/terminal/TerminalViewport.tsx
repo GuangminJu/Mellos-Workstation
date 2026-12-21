@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { ArrowDownToLine, ArrowUpToLine } from 'lucide-react';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -255,5 +256,29 @@ export function TerminalViewport(props: TerminalViewportProps) {
     };
   }, [slotId, webglPool, client, ptyId, previewLines]);
 
-  return <div ref={containerRef} className="terminal-canvas-host" data-slot={slotId} />;
+  return (
+    <div className="terminal-viewport">
+      <div ref={containerRef} className="terminal-canvas-host" data-slot={slotId} />
+      <div className="terminal-jump">
+        <button
+          type="button"
+          className="btn sm icon-only"
+          title={t('Scroll to the oldest line kept')}
+          aria-label={t('Scroll to the oldest line kept')}
+          onClick={() => terminalRef.current?.scrollToTop()}
+        >
+          <ArrowUpToLine size={12} />
+        </button>
+        <button
+          type="button"
+          className="btn sm icon-only"
+          title={t('Scroll to the newest line')}
+          aria-label={t('Scroll to the newest line')}
+          onClick={() => terminalRef.current?.scrollToBottom()}
+        >
+          <ArrowDownToLine size={12} />
+        </button>
+      </div>
+    </div>
+  );
 }

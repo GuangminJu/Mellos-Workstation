@@ -71,7 +71,8 @@ message. The brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;
-- its charter and the charters of the units above it;
+- its charter and the charters of the units above it; when one of these changes on disk while
+  the agent runs, by the interface or by hand, Mellos sends the agent the new text;
 - the convention on files: a file belongs to the nearest unit at or above its directory; change
   only your own files, and for anything else tell the unit that owns it through your superior
   or subordinate;
@@ -104,6 +105,7 @@ message. The brief says, in this order:
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml`; a running unit is restarted with the new agent in a fresh conversation |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/codex-app-listing` | `{ "listed": bool }` | `{ "node_id" }`; rewrites the unit's `node.toml`; takes effect when the unit's agent next starts |
 | `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null }` |
+| `PUT /api/v1/workspaces/{id}/nodes/{node}/charter` | `{ "charter_md" }` | The same as the `GET`, after the unit's `CHARTER.md` was replaced. |
 | `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
 
 Every other path that existed before is gone.
@@ -198,9 +200,15 @@ database and keeps the workspaces.
 ## Interface
 
 One view: the unit tree on the left, the selected unit's terminal in the middle, and on the
-right the selected unit's status, its recent messages, and its charter. The tree shows for
-each unit its agent, whether it is running, and its status summary. The top bar holds the
-workspace selector, the emergency stop, and the language selector. The window has no input
+right the selected unit's status, its recent messages, and its charter, which the BOSS can
+rewrite there. The tree shows for each unit the name of its directory, the unit's name when
+that differs, its agent, whether it is running, how many messages wait in its inbox, and its
+status summary; two buttons open every directory or close all but the root. The terminal
+keeps a scrollback with a scroll bar and two buttons that jump to its ends. The top bar holds
+the workspace selector, the emergency stop, and the language selector; a bottom line shows
+the daemon's connection and version, the project's path, and how many units are in each
+state. A control whose meaning an icon carries shows the icon alone, with its name as the
+tooltip. The window has no input
 line of its own: the BOSS types in the terminal, and an image pasted there is saved and its
 path is typed in.
 The quick popup window stays. Every text goes through `t()` with a Chinese entry.

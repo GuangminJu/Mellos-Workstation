@@ -1,4 +1,4 @@
-import { Play } from 'lucide-react';
+import { Check } from 'lucide-react';
 import type { DaemonClient } from '../api/daemonClient';
 import type { NodeId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
@@ -37,9 +37,14 @@ export function UnitConversation(props: UnitConversationProps) {
                   'Waiting for your key: answer any start-up prompt in the terminal, or click Ready. The opening brief is held until then.',
                 )}
           </span>
-          <button type="button" className="btn sm primary" onClick={() => onConfirmTerminalReady(node.id)}>
-            <Play size={11} />
-            {t('Ready')}
+          <button
+            type="button"
+            className="btn sm icon-only primary"
+            title={t('Ready')}
+            aria-label={t('Ready')}
+            onClick={() => onConfirmTerminalReady(node.id)}
+          >
+            <Check size={12} />
           </button>
         </div>
       )}

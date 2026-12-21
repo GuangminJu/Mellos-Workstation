@@ -1,28 +1,32 @@
 import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
-import type { UnitNode, UnitTree as UnitTreeData, UnmanagedDir } from '../domain/tree';
+import type { TreeSnapshot, UnitNode, UnmanagedDir } from '../domain/tree';
 import { t } from '../i18n/translate';
-import { flattenUnitTree, type UnitTreeMode } from '../rules/unitTreeLayout';
+import {
+  directoryName,
+  flattenUnitTree,
+  type TreeFolding,
+  type UnitTreeMode,
+} from '../rules/unitTreeLayout';
 import { RuntimeDot, runtimeLabel } from './RuntimeBadge';
 
 export interface UnitTreeProps {
-  readonly tree: UnitTreeData | null;
+  readonly tree: TreeSnapshot | null;
   readonly selectedNodeId: NodeId | null;
   readonly mode: UnitTreeMode;
-  readonly toggledDirs: ReadonlySet<string>;
+  readonly folding: TreeFolding;
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onToggleDir: (relDir: string) => void;
   readonly onOpenUnitMenu: (event: MouseEvent, node: UnitNode) => void;
   readonly onMakeUnit: (dir: UnmanagedDir) => void;
 }
 
-const INDENT_STEP_PX = 16;
-const ROW_INSET_PX = 8;
+const INDENT_STEP_PX = 14;
+const ROW_INSET_PX = 6;
 
 export function UnitTree(props: UnitTreeProps) {
-  const { tree, selectedNodeId, mode, toggledDirs, onSelectNode, onToggleDir, onOpenUnitMenu, onMakeUnit } =
-    props;
+  const { tree, selectedNodeId, mode, folding, onSelectNode, onToggleDir, onOpenUnitMenu, onMakeUnit } = props;
 
   if (!tree) {
     return (
@@ -32,9 +36,14 @@ export function UnitTree(props: UnitTreeProps) {
     );
   }
 
+  const rootFolder = directoryName(tree.workspace.repo_root);
+
   return (
     <div className="unit-tree" role="tree" aria-label={t('Units')}>
-      {flattenUnitTree(tree, toggledDirs, mode).map((row) => {
+      {flattenUnitTree(tree, folding, mode).map((row) => {
+        const guides = Array.from({ length: row.depth }, (_, level) => (
+          <span key={level} className="tree-guide" style={{ left: ROW_INSET_PX + level * INDENT_STEP_PX + 7 }} />
+        ));
         const paddingLeft = ROW_INSET_PX + row.depth * INDENT_STEP_PX;
 
         const chevron = (
@@ -48,7 +57,7 @@ export function UnitTree(props: UnitTreeProps) {
               onToggleDir(row.relDir);
             }}
           >
-            {row.hasChildren && (row.isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
+            {row.hasChildren && (row.isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
           </button>
         );
 
@@ -60,12 +69,18 @@ export function UnitTree(props: UnitTreeProps) {
               style={{ paddingLeft }}
               title={t('{path} belongs to no unit of its own', { path: row.dir.rel_dir })}
             >
+              {guides}
               {chevron}
-              <Folder size={13} />
-              <span className="tree-name">{row.name}</span>
-              <button type="button" className="btn sm" onClick={() => onMakeUnit(row.dir)}>
-                <Plus size={11} />
-                {t('Make unit')}
+              <Folder size={12} />
+              <span className="tree-folder">{row.name}</span>
+              <button
+                type="button"
+                className="btn sm icon-only"
+                title={t('Make unit')}
+                aria-label={t('Make unit')}
+                onClick={() => onMakeUnit(row.dir)}
+              >
+                <Plus size={12} />
               </button>
             </div>
           );
@@ -73,6 +88,7 @@ export function UnitTree(props: UnitTreeProps) {
 
         const { node } = row;
         const state = runtimeLabel(node.runtime_state);
+        const folder = row.name || rootFolder;
         return (
           <div
             key={node.id}
@@ -80,20 +96,32 @@ export function UnitTree(props: UnitTreeProps) {
             aria-selected={node.id === selectedNodeId}
             className={`tree-row unit ${node.runtime_state.toLowerCase()} ${node.id === selectedNodeId ? 'selected' : ''}`}
             style={{ paddingLeft }}
-            title={node.status_summary ? `${state} · ${node.status_summary}` : state}
+            title={[node.rel_dir || tree.workspace.repo_root, state, node.status_summary]
+              .filter(Boolean)
+              .join(' · ')}
             onClick={() => onSelectNode(node.id)}
             onContextMenu={(event) => onOpenUnitMenu(event, node)}
           >
+            {guides}
             {chevron}
             <RuntimeDot state={node.runtime_state} />
             <div className="tree-unit-text">
               <div className="tree-unit-heading">
-                <span className="tree-name">{node.display_name}</span>
-                <span className="agent-chip">{node.agent ?? t('no Agent')}</span>
+                <span className="tree-folder">{folder}</span>
+                {node.display_name.toLowerCase() !== folder.toLowerCase() && (
+                  <span className="tree-name">{node.display_name}</span>
+                )}
+                <span className="tree-unit-tags">
+                  {node.queued_terminal_messages > 0 && (
+                    <span className="queue-chip tabular" title={t('Messages waiting in its inbox')}>
+                      {node.queued_terminal_messages}
+                    </span>
+                  )}
+                  <span className="agent-chip">{node.agent ?? '—'}</span>
+                </span>
               </div>
               <div className="tree-unit-status">
-                <span className="tree-unit-state">{state}</span>
-                {node.status_summary && <span> · {node.status_summary}</span>}
+                {node.status_summary ?? <span className="tree-unit-state">{state}</span>}
               </div>
             </div>
           </div>
