@@ -1,33 +1,25 @@
 mod daemon_config;
 mod daemon_launcher;
+#[cfg(windows)]
+mod taskbar_identity;
 mod tray;
 mod window_launch;
 
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::utils::config::Color;
+use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::daemon_config::DaemonConnectionPayload;
 use crate::daemon_launcher::{DaemonLaunchReport, DEFAULT_DAEMON_LAUNCH_TIMEOUT};
 use crate::window_launch::{
-    build_popup_label, build_popup_relative_url, parse_launch_args, FocusTargetEvent, LaunchIntent,
-    NonEmptyId,
+    build_popup_label, build_popup_relative_url, build_project_label, build_project_relative_url,
+    is_project_label, parse_launch_args, FocusTargetEvent, LaunchIntent, NonEmptyId,
 };
 
 const FOCUS_EVENT_NAME: &str = "mellos://focus-target";
 
-/// The target the app was started for. The focus event cannot carry it: at startup the main
-/// window has no listener yet, so the window asks for it once it is ready.
-struct InitialFocusTarget(std::sync::Mutex<Option<FocusTargetEvent>>);
-
-#[tauri::command]
-fn take_initial_focus_target(
-    initial: tauri::State<'_, InitialFocusTarget>,
-) -> Option<FocusTargetEvent> {
-    initial
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-}
+/// The window that finds the open projects and opens a window for each; it stays, empty, only
+/// when there is none.
+const LAUNCHER_LABEL: &str = "main";
 
 #[tauri::command]
 async fn ensure_daemon_running() -> Result<DaemonLaunchReport, String> {
@@ -49,7 +41,7 @@ async fn read_daemon_connection() -> Result<DaemonConnectionPayload, String> {
 }
 
 #[tauri::command]
-fn open_popup_window(
+async fn open_popup_window(
     app: AppHandle,
     workspace: String,
     node: String,
@@ -66,19 +58,6 @@ fn set_window_always_on_top(window: tauri::WebviewWindow, enabled: bool) -> Resu
     window
         .set_always_on_top(enabled)
         .map_err(|err| err.to_string())
-}
-
-#[tauri::command]
-fn focus_main_window(
-    app: AppHandle,
-    workspace: Option<String>,
-    node: Option<String>,
-    clicked_path: Option<String>,
-) -> Result<(), String> {
-    let ws = workspace.and_then(|value| NonEmptyId::parse(&value));
-    let nd = node.and_then(|value| NonEmptyId::parse(&value));
-    let clicked = clicked_path.and_then(|value| NonEmptyId::parse(&value));
-    activate_main_window(&app, ws, nd, clicked)
 }
 
 fn ensure_popup_window(
@@ -109,46 +88,186 @@ fn ensure_popup_window(
     Ok(())
 }
 
-fn activate_main_window(
-    app: &AppHandle,
-    workspace: Option<NonEmptyId>,
-    node: Option<NonEmptyId>,
-    clicked_path: Option<NonEmptyId>,
+#[tauri::command]
+async fn open_project_window(
+    app: AppHandle,
+    workspace: String,
+    node: Option<String>,
+    clicked_path: Option<String>,
 ) -> Result<(), String> {
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
+    let ws = NonEmptyId::parse(&workspace).ok_or_else(|| "invalid workspace id".to_owned())?;
+    let nd = node.and_then(|value| NonEmptyId::parse(&value));
+    let clicked = clicked_path.and_then(|value| NonEmptyId::parse(&value));
+    ensure_project_window(&app, &ws, nd.as_ref(), clicked.as_ref())
+}
+
+/// Called by the launcher window with the projects the daemon has open: each gets its window,
+/// and the launcher goes. With no project it stays and shows that there is none.
+#[tauri::command]
+async fn open_project_windows(
+    app: AppHandle,
+    launcher: WebviewWindow,
+    workspaces: Vec<String>,
+) -> Result<(), String> {
+    let workspaces: Vec<NonEmptyId> = workspaces
+        .iter()
+        .filter_map(|workspace| NonEmptyId::parse(workspace))
+        .collect();
+    if workspaces.is_empty() {
+        bring_forward(&launcher);
+        return Ok(());
     }
-    if workspace.is_some() || node.is_some() || clicked_path.is_some() {
-        let _ = app.emit(
-            FOCUS_EVENT_NAME,
-            FocusTargetEvent {
-                workspace: workspace.map(|id| id.as_str().to_owned()),
-                node: node.map(|id| id.as_str().to_owned()),
-                clicked_path: clicked_path.map(|id| id.as_str().to_owned()),
-            },
-        );
+    // Every project gets its window before a failure with one of them is reported.
+    let failures: Vec<String> = workspaces
+        .iter()
+        .filter_map(|workspace| ensure_project_window(&app, workspace, None, None).err())
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
     }
+}
+
+fn bring_forward(window: &WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn main_window_builder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: String,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("Mellos Workstation")
+        .inner_size(1480.0, 920.0)
+        .min_inner_size(1024.0, 640.0)
+        .resizable(true)
+        .decorations(false)
+        .theme(Some(Theme::Dark))
+        .background_color(Color(0x0c, 0x0e, 0x12, 0xff))
+        .visible(false)
+}
+
+/// Shows the window of `workspace`, making it when the project has none yet. A project has
+/// one window, with a taskbar button of its own.
+fn ensure_project_window(
+    app: &AppHandle,
+    workspace: &NonEmptyId,
+    node: Option<&NonEmptyId>,
+    clicked_path: Option<&NonEmptyId>,
+) -> Result<(), String> {
+    let label = build_project_label(workspace);
+    if let Some(existing) = app.get_webview_window(&label) {
+        bring_forward(&existing);
+        if node.is_some() || clicked_path.is_some() {
+            let _ = app.emit_to(
+                label.as_str(),
+                FOCUS_EVENT_NAME,
+                FocusTargetEvent {
+                    workspace: Some(workspace.as_str().to_owned()),
+                    node: node.map(|id| id.as_str().to_owned()),
+                    clicked_path: clicked_path.map(|id| id.as_str().to_owned()),
+                },
+            );
+        }
+        return Ok(());
+    }
+
+    let url = build_project_relative_url(workspace, node, clicked_path);
+    let window = main_window_builder(app, &label, url)
+        .build()
+        .map_err(|err| err.to_string())?;
+    let identity = own_taskbar_button(&window, workspace);
+    bring_forward(&window);
+    if let Some(launcher) = app.get_webview_window(LAUNCHER_LABEL) {
+        let _ = launcher.destroy();
+    }
+    identity.map_err(|reason| {
+        format!(
+            "the window of {} shares a taskbar button: {reason}",
+            workspace.as_str()
+        )
+    })
+}
+
+#[cfg(windows)]
+fn own_taskbar_button(window: &WebviewWindow, workspace: &NonEmptyId) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    taskbar_identity::set(
+        window,
+        &taskbar_identity::TaskbarIdentity {
+            id: &format!("dev.mellos.workstation.{}", workspace.as_str()),
+            display_name: "Mellos Workstation",
+            relaunch_command: &format!("\"{}\" --workspace {}", exe.display(), workspace.as_str()),
+            icon_resource: &format!("{},0", exe.display()),
+        },
+    )
+}
+
+#[cfg(not(windows))]
+fn own_taskbar_button(_window: &WebviewWindow, _workspace: &NonEmptyId) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) {
+/// Brings every project's window forward; with none, the launcher looks for open projects.
+fn show_open_projects(app: &AppHandle) -> Result<(), String> {
+    let projects: Vec<WebviewWindow> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| is_project_label(label))
+        .map(|(_, window)| window)
+        .collect();
+    if !projects.is_empty() {
+        projects.iter().for_each(bring_forward);
+        return Ok(());
+    }
+    if let Some(launcher) = app.get_webview_window(LAUNCHER_LABEL) {
+        bring_forward(&launcher);
+        return Ok(());
+    }
+    main_window_builder(app, LAUNCHER_LABEL, "index.html".to_owned())
+        .build()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+/// Opens windows for something that happened in a handler of the app's own message loop.
+/// A window made right there deadlocks on Windows: making it waits for that same loop. From
+/// another thread the request is queued to the loop instead.
+fn open_from_handler(
+    app: &AppHandle,
+    open: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let opened = open(&app);
+        tray::show_problem(&app, opened);
+    });
+}
+
+/// From the tray: the windows of the open projects.
+pub(crate) fn show_open_projects_from_handler(app: &AppHandle) {
+    open_from_handler(app, show_open_projects);
+}
+
+fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) -> Result<(), String> {
     match intent {
         LaunchIntent::OpenPopup {
             workspace,
             node,
             clicked_path,
-        } => {
-            let _ = ensure_popup_window(app, &workspace, &node, clicked_path.as_ref());
-        }
-        LaunchIntent::FocusMain {
-            workspace,
+        } => ensure_popup_window(app, &workspace, &node, clicked_path.as_ref()),
+        LaunchIntent::OpenProject {
+            workspace: Some(workspace),
             node,
             clicked_path,
-        } => {
-            let _ = activate_main_window(app, workspace, node, clicked_path);
-        }
+        } => ensure_project_window(app, &workspace, node.as_ref(), clicked_path.as_ref()),
+        LaunchIntent::OpenProject {
+            workspace: None, ..
+        } => show_open_projects(app),
     }
 }
 
@@ -156,47 +275,14 @@ fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            let intent = parse_launch_args(argv);
-            apply_launch_intent(app, intent);
+            open_from_handler(app, move |app| {
+                apply_launch_intent(app, parse_launch_args(argv))
+            });
         }))
-        .on_window_event(|window, event| {
-            // Agents keep working in the daemon after the window is gone, so closing the main
-            // window only hides it: the tray icon stays as the way back in and the way to quit.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-            }
-        })
         .setup(|app| {
             tray::install(app)?;
-            let handle = app.handle();
-            let mut initial_focus = None;
-            match parse_launch_args(std::env::args()) {
-                LaunchIntent::OpenPopup {
-                    workspace,
-                    node,
-                    clicked_path,
-                } => {
-                    let _ = ensure_popup_window(handle, &workspace, &node, clicked_path.as_ref());
-                    if let Some(main) = handle.get_webview_window("main") {
-                        let _ = main.hide();
-                    }
-                }
-                LaunchIntent::FocusMain {
-                    workspace,
-                    node,
-                    clicked_path,
-                } => {
-                    initial_focus = Some(FocusTargetEvent {
-                        workspace: workspace.map(|id| id.as_str().to_owned()),
-                        node: node.map(|id| id.as_str().to_owned()),
-                        clicked_path: clicked_path.map(|id| id.as_str().to_owned()),
-                    });
-                }
-            }
-            app.manage(InitialFocusTarget(std::sync::Mutex::new(initial_focus)));
+            let opened = apply_launch_intent(app.handle(), parse_launch_args(std::env::args()));
+            tray::show_problem(app.handle(), opened);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -204,9 +290,20 @@ pub fn run() {
             read_daemon_connection,
             open_popup_window,
             set_window_always_on_top,
-            focus_main_window,
-            take_initial_focus_target
+            open_project_window,
+            open_project_windows
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Mellos Workstation desktop shell");
+        .build(tauri::generate_context!())
+        .expect("error while building Mellos Workstation desktop shell")
+        .run(|_app, event| {
+            // Agents keep working in the daemon with every window closed, and the tray icon
+            // is the way back in: the last window closing is not a reason to leave. Quitting
+            // from the tray asks with an exit code and goes through.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
 }

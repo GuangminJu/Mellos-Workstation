@@ -16,7 +16,7 @@ export interface FocusTargetSignal {
   readonly clickedPath: string | null;
 }
 
-function detectTauriRuntime(): boolean {
+export function detectTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
@@ -133,28 +133,41 @@ export async function setPopupAlwaysOnTop(enabled: boolean): Promise<void> {
 }
 
 export async function focusMainStudioWindow(
-  workspaceId?: string | null,
+  workspaceId: string,
   nodeId?: string | null,
   clickedPath?: string | null,
 ): Promise<void> {
   if (detectTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('focus_main_window', {
-      workspace: workspaceId ?? null,
+    await invoke('open_project_window', {
+      workspace: workspaceId,
       node: nodeId ?? null,
       clickedPath: clickedPath ?? null,
     });
     return;
   }
 
-  const query = new URLSearchParams();
-  if (workspaceId) query.set('workspace', workspaceId);
+  const query = new URLSearchParams({ workspace: workspaceId });
   if (nodeId) query.set('node', nodeId);
   const currentParams = new URLSearchParams(window.location.search);
   if (currentParams.get('preview') === '1') {
     query.set('preview', '1');
   }
   window.location.href = `${window.location.pathname}?${query.toString()}`;
+}
+
+/** Asks for a window per project; with none, the calling window shows itself. */
+export async function openProjectWindows(
+  workspaceIds: readonly string[],
+): Promise<Result<null, string>> {
+  if (!detectTauriRuntime()) {
+    return ok(null);
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('open_project_windows', { workspaces: workspaceIds }).then(
+    () => ok(null),
+    (reason: unknown) => err(String(reason)),
+  );
 }
 
 function decodeFocusTarget(payload: unknown): FocusTargetSignal | null {
@@ -176,22 +189,13 @@ export async function subscribeFocusTargetBridge(
   if (!detectTauriRuntime()) {
     return () => {};
   }
-  const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<unknown>('mellos://focus-target', (event) => {
+  // Listening on the window itself: a listener on the app hears what is sent to any window.
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  const unlisten = await getCurrentWebviewWindow().listen<unknown>('mellos://focus-target', (event) => {
     const target = decodeFocusTarget(event.payload);
     if (target) onTarget(target);
   });
   return unlisten;
-}
-
-/** The workspace and node the app was started for, handed over once. */
-export async function takeInitialFocusTarget(): Promise<FocusTargetSignal | null> {
-  if (!detectTauriRuntime()) {
-    return null;
-  }
-  const { invoke } = await import('@tauri-apps/api/core');
-  const payload = await invoke<unknown>('take_initial_focus_target');
-  return payload === null ? null : decodeFocusTarget(payload);
 }
 
 export type DesktopWindow = import('@tauri-apps/api/window').Window;

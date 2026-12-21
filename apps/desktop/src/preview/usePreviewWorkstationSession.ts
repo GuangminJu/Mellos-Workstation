@@ -63,7 +63,6 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
     client: null,
     previewTranscripts: data.transcripts,
     retryConnection: () => {},
-    selectWorkspace: () => {},
 
     selectNode(nodeId) {
       setState((prev) => selectPreviewUnit(prev, data, nodeId));

@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Mellos Workstation thin desktop shell",
-  "windows": ["main", "popup-*"],
+  "windows": ["main", "project-*", "popup-*"],
   "permissions": [
     "core:default",
     "core:window:allow-set-focus",

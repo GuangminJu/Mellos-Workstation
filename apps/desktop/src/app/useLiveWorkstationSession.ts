@@ -3,13 +3,13 @@ import { createHttpDaemonClient, type DaemonClient } from '../api/daemonClient';
 import { DaemonEventsSocket } from '../api/eventsSocket';
 import { formatApiError } from '../api/httpTransport';
 import {
+  detectTauriRuntime,
+  openProjectWindows,
   resolveDaemonConnection,
   subscribeFocusTargetBridge,
-  takeInitialFocusTarget,
 } from '../api/tauriBridge';
 import {
   parseNodeId,
-  parseWorkspaceId,
   type NodeId,
   type WorkspaceId,
 } from '../domain/identifiers';
@@ -138,8 +138,13 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
 
   useEffect(() => {
     let cancelled = false;
-    const goOffline = (detail: string) =>
+    const isLauncher =
+      route.kind === 'main' && route.initialWorkspaceId === null && detectTauriRuntime();
+    // The launcher is made hidden and shows itself only when it has no project to hand over to.
+    const goOffline = (detail: string) => {
       setState((prev) => ({ ...prev, connectionPhase: 'offline', connectionDetail: detail }));
+      if (isLauncher) void openProjectWindows([]);
+    };
 
     async function bootstrap() {
       setState((prev) => ({
@@ -169,21 +174,16 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       if (!workspaces.ok) return goOffline(formatApiError(workspaces.error));
       setState((prev) => ({ ...prev, daemonVersion: health.value, workspaces: workspaces.value }));
 
-      const launch = route.kind === 'main' ? await takeInitialFocusTarget() : null;
-      if (cancelled) return;
-      const launchWorkspace = launch?.workspace ? parseWorkspaceId(launch.workspace) : null;
-      const launchNode = launch?.node ? parseNodeId(launch.node) : null;
+      if (isLauncher) {
+        const opened = await openProjectWindows(workspaces.value.map((workspace) => workspace.id));
+        if (cancelled) return;
+        if (!opened.ok) return goOffline(opened.error);
+      }
       const workspaceId =
         route.kind === 'popup'
           ? route.workspaceId
-          : (route.initialWorkspaceId ??
-            (launchWorkspace?.ok ? launchWorkspace.value : null) ??
-            workspaces.value[0]?.id ??
-            null);
-      const nodeId =
-        route.kind === 'popup'
-          ? route.nodeId
-          : (route.initialNodeId ?? (launchNode?.ok ? launchNode.value : null));
+          : (route.initialWorkspaceId ?? (isLauncher ? null : (workspaces.value[0]?.id ?? null)));
+      const nodeId = route.kind === 'popup' ? route.nodeId : route.initialNodeId;
 
       if (workspaceId) {
         await openWorkspace(client, workspaceId, nodeId);
@@ -204,15 +204,8 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     let unlisten: (() => void) | null = null;
     let cancelled = false;
     void subscribeFocusTargetBridge((focus) => {
-      const workspace = focus.workspace ? parseWorkspaceId(focus.workspace) : null;
       const node = focus.node ? parseNodeId(focus.node) : null;
-      const nodeId = node?.ok ? node.value : null;
-      const client = clientRef.current;
-      if (workspace?.ok && workspace.value !== stateRef.current.activeWorkspaceId && client) {
-        void openWorkspace(client, workspace.value, nodeId);
-      } else if (nodeId) {
-        setState((prev) => selectUnit(prev, nodeId));
-      }
+      if (node?.ok) setState((prev) => selectUnit(prev, node.value));
     }).then((stop) => {
       if (cancelled) stop();
       else unlisten = stop;
@@ -221,7 +214,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       cancelled = true;
       unlisten?.();
     };
-  }, [openWorkspace]);
+  }, []);
 
   const { activeWorkspaceId, selectedNodeId } = state;
   useEffect(() => {
@@ -284,10 +277,6 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     client: clientRef.current,
     previewTranscripts: null,
     retryConnection: () => setConnectNonce((nonce) => nonce + 1),
-
-    selectWorkspace(workspaceId) {
-      if (clientRef.current) void openWorkspace(clientRef.current, workspaceId, null);
-    },
 
     selectNode(nodeId) {
       setState((prev) => selectUnit(prev, nodeId));

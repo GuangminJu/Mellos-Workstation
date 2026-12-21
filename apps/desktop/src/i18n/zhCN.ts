@@ -21,7 +21,6 @@ export const zhCN: Readonly<Record<string, string>> = {
   Retry: '重试',
   'Dismiss notification': '关闭通知',
 
-  Workspace: '工作区',
   'No workspace': '无工作区',
   'No workspace is open.': '尚未打开工作区。',
   'Version of the running daemon': '正在运行的后台程序的版本',

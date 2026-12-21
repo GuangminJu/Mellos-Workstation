@@ -1,25 +1,16 @@
 import { FolderGit2, Languages, OctagonAlert } from 'lucide-react';
-import type { WorkspaceId } from '../domain/identifiers';
 import type { WorkspaceSummary } from '../domain/workspace';
 import { WindowControls } from './WindowControls';
 import { t, UI_LANGUAGES, uiLanguage, type UiLanguage } from '../i18n/translate';
 
 export interface TopCommandBarProps {
-  readonly workspaces: readonly WorkspaceSummary[];
   readonly activeWorkspace: WorkspaceSummary | null;
-  readonly onSelectWorkspace: (workspaceId: WorkspaceId) => void;
   readonly onToggleEmergencyBrake: () => void;
   readonly onChangeLanguage: (language: UiLanguage) => void;
 }
 
 export function TopCommandBar(props: TopCommandBarProps) {
-  const {
-    workspaces,
-    activeWorkspace,
-    onSelectWorkspace,
-    onToggleEmergencyBrake,
-    onChangeLanguage,
-  } = props;
+  const { activeWorkspace, onToggleEmergencyBrake, onChangeLanguage } = props;
 
   const stopped = activeWorkspace?.emergency_brake_active ?? false;
 
@@ -32,26 +23,9 @@ export function TopCommandBar(props: TopCommandBarProps) {
         </div>
 
         <FolderGit2 size={13} className="topbar-icon" />
-        <select
-          className="control-select"
-          aria-label={t('Workspace')}
-          title={activeWorkspace?.repo_root}
-          value={activeWorkspace?.id ?? ''}
-          onChange={(event) => {
-            const chosen = workspaces.find((workspace) => workspace.id === event.target.value);
-            if (chosen) onSelectWorkspace(chosen.id);
-          }}
-        >
-          {workspaces.length === 0 ? (
-            <option value="">{t('No workspace')}</option>
-          ) : (
-            workspaces.map((workspace) => (
-              <option key={workspace.id} value={workspace.id}>
-                {workspace.name}
-              </option>
-            ))
-          )}
-        </select>
+        <span className="topbar-project" title={activeWorkspace?.repo_root} data-tauri-drag-region>
+          {activeWorkspace?.name ?? t('No workspace')}
+        </span>
       </div>
 
       <div className="topbar-group" data-tauri-drag-region>

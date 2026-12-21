@@ -1,4 +1,3 @@
-use mellos_core::data::text::NonEmptyText;
 use mellos_win_shell::ide_snippets::{
     IdeKind, SnippetFormat, generate_all_ide_snippets, generate_rider_snippet,
     generate_visual_studio_snippet, generate_vscode_snippet,
@@ -6,10 +5,6 @@ use mellos_win_shell::ide_snippets::{
 use mellos_win_shell::registry_menu::{
     DIRECTORY_POPUP_KEY_NAME, DIRECTORY_SHELL_KEY_NAME, ExecutablePath, MenuInstallConfig,
     RegistryBasePath, ShellConfigError, build_context_menu_plan,
-};
-use mellos_win_shell::window_focus::{
-    FocusOutcome, WindowDescriptor, WindowFocusError, WindowQuery, WindowQueryError, WindowSystem,
-    focus_matching_window, select_matching_window,
 };
 
 #[test]
@@ -163,85 +158,4 @@ fn ide_snippets_cover_vscode_rider_and_visual_studio_with_popup_flag() {
     assert_eq!(vs.ide, IdeKind::VisualStudio);
     assert!(vs.content.contains(r#"open "$(ItemDir)" --popup"#));
     assert!(vs.content.contains(r"C:\Tools\Mellos & Co\mellos.exe"));
-}
-
-struct FakeWindowSystem {
-    windows: Vec<WindowDescriptor>,
-    grant_foreground: bool,
-}
-
-impl WindowSystem for FakeWindowSystem {
-    fn list_top_level_windows(&self) -> Result<Vec<WindowDescriptor>, WindowFocusError> {
-        Ok(self.windows.clone())
-    }
-
-    fn activate_window(&self, _window: &WindowDescriptor) -> Result<bool, WindowFocusError> {
-        Ok(self.grant_foreground)
-    }
-}
-
-#[test]
-fn window_focus_selects_visible_window_and_reports_explicit_outcomes() {
-    assert_eq!(
-        WindowQuery::new(None, None),
-        Err(WindowQueryError::EmptyQuery)
-    );
-
-    let windows = vec![
-        WindowDescriptor {
-            handle_id: 1,
-            process_id: 100,
-            title: "Mellos Workstation".to_owned(),
-            visible: false,
-            minimized: false,
-        },
-        WindowDescriptor {
-            handle_id: 2,
-            process_id: 100,
-            title: "Mellos Workstation - AGame".to_owned(),
-            visible: true,
-            minimized: true,
-        },
-        WindowDescriptor {
-            handle_id: 3,
-            process_id: 200,
-            title: "Other Editor".to_owned(),
-            visible: true,
-            minimized: false,
-        },
-    ];
-
-    let query = WindowQuery::by_title(NonEmptyText::parse("mellos workstation").unwrap());
-    let picked = select_matching_window(&windows, &query).unwrap();
-    assert_eq!(picked.handle_id, 2);
-
-    let fake_ok = FakeWindowSystem {
-        windows: windows.clone(),
-        grant_foreground: true,
-    };
-    let outcome = focus_matching_window(&fake_ok, &query).unwrap();
-    assert_eq!(
-        outcome,
-        FocusOutcome::Activated {
-            handle_id: 2,
-            process_id: 100,
-            title: "Mellos Workstation - AGame".to_owned(),
-            restored_from_minimized: true,
-        }
-    );
-
-    let fake_denied = FakeWindowSystem {
-        windows,
-        grant_foreground: false,
-    };
-    assert!(matches!(
-        focus_matching_window(&fake_denied, &query).unwrap(),
-        FocusOutcome::ForegroundDenied { handle_id: 2, .. }
-    ));
-
-    let missing_query = WindowQuery::by_pid(9999);
-    assert_eq!(
-        focus_matching_window(&fake_denied, &missing_query).unwrap(),
-        FocusOutcome::NotFound
-    );
 }

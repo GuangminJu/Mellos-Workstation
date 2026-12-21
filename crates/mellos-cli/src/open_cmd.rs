@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use mellos_core::data::text::NonEmptyText;
 use mellos_pty::protocol::PtyId;
-use mellos_win_shell::window_focus::{FocusOutcome, WindowQuery, focus_desktop_window};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -11,8 +9,6 @@ use crate::attach_cmd::{AttachError, attach_pty};
 use crate::daemon_client::{
     BossDaemonClient, DaemonClientError, OpenPathRequest, OpenPathResponse, OpenedUnit,
 };
-
-pub const DESKTOP_WINDOW_TITLE_HINT: &str = "Mellos Workstation";
 
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -44,7 +40,6 @@ pub enum OpenCommandOutcome {
         opened: OpenedUnit,
         launched_binary: PathBuf,
         launch_args: Vec<String>,
-        focus_outcome: Option<FocusOutcome>,
     },
     LaunchedPopup {
         opened: OpenedUnit,
@@ -177,14 +172,7 @@ pub async fn run_open_command(
         opened,
         launched_binary,
         launch_args,
-        focus_outcome: try_focus_running_desktop(),
     })
-}
-
-fn try_focus_running_desktop() -> Option<FocusOutcome> {
-    let title = NonEmptyText::parse(DESKTOP_WINDOW_TITLE_HINT)
-        .expect("DESKTOP_WINDOW_TITLE_HINT is non-empty");
-    focus_desktop_window(&WindowQuery::by_title(title)).ok()
 }
 
 #[allow(clippy::zombie_processes)]

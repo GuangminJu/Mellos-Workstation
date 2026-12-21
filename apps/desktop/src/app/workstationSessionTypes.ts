@@ -1,5 +1,5 @@
 import type { DaemonClient, NewUnitRequest } from '../api/daemonClient';
-import type { NodeId, WorkspaceId } from '../domain/identifiers';
+import type { NodeId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
 import type { WorkstationState } from '../state/workstationState';
 
@@ -9,7 +9,6 @@ export interface WorkstationSession {
   /** What each unit's terminal shows when there is no daemon to stream it from. */
   readonly previewTranscripts: ReadonlyMap<NodeId, readonly string[]> | null;
   readonly retryConnection: () => void;
-  readonly selectWorkspace: (workspaceId: WorkspaceId) => void;
   readonly selectNode: (nodeId: NodeId) => void;
   readonly toggleEmergencyBrake: () => void;
   readonly wakeNode: (nodeId: NodeId) => void;

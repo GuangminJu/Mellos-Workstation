@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager};
+use tauri::{App, AppHandle};
 
 const TRAY_ID: &str = "mellos";
 const OPEN_ITEM: &str = "open";
@@ -33,7 +33,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            OPEN_ITEM => show_main_window(app),
+            OPEN_ITEM => crate::show_open_projects_from_handler(app),
             QUIT_ITEM => quit_and_stop_agents(app.clone()),
             _ => {}
         })
@@ -44,7 +44,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                crate::show_open_projects_from_handler(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -54,11 +54,11 @@ pub fn install(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn show_main_window(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
+/// Puts on the tray icon why something the person asked for did not happen; nothing else of
+/// the app is sure to be on screen then.
+pub fn show_problem(app: &AppHandle, outcome: Result<(), String>) {
+    if let (Err(reason), Some(tray)) = (outcome, app.tray_by_id(TRAY_ID)) {
+        let _ = tray.set_tooltip(Some(format!("Mellos Workstation: {reason}")));
     }
 }
 
@@ -69,10 +69,8 @@ fn quit_and_stop_agents(app: AppHandle) {
     std::thread::spawn(move || match stop_daemon() {
         Ok(()) => app.exit(0),
         Err(reason) => {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_tooltip(Some(format!("Mellos Workstation: {reason}")));
-            }
-            show_main_window(&app);
+            show_problem(&app, Err(reason));
+            crate::show_open_projects_from_handler(&app);
         }
     });
 }

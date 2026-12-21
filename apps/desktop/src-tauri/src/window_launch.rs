@@ -22,7 +22,8 @@ impl NonEmptyId {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LaunchIntent {
-    FocusMain {
+    /// Show a project's own window, or every open project when none is named.
+    OpenProject {
         workspace: Option<NonEmptyId>,
         node: Option<NonEmptyId>,
         clicked_path: Option<NonEmptyId>,
@@ -94,11 +95,42 @@ where
         }
     }
 
-    LaunchIntent::FocusMain {
+    LaunchIntent::OpenProject {
         workspace,
         node,
         clicked_path,
     }
+}
+
+const PROJECT_LABEL_PREFIX: &str = "project-";
+
+pub fn build_project_label(workspace: &NonEmptyId) -> String {
+    format!("{PROJECT_LABEL_PREFIX}{}", hex_encode(workspace.as_str()))
+}
+
+pub fn is_project_label(label: &str) -> bool {
+    label.starts_with(PROJECT_LABEL_PREFIX)
+}
+
+pub fn build_project_relative_url(
+    workspace: &NonEmptyId,
+    node: Option<&NonEmptyId>,
+    clicked_path: Option<&NonEmptyId>,
+) -> String {
+    let mut url = format!(
+        "index.html?workspace={}",
+        percent_encode_query(workspace.as_str())
+    );
+    if let Some(node) = node {
+        url.push_str(&format!("&node={}", percent_encode_query(node.as_str())));
+    }
+    if let Some(path) = clicked_path {
+        url.push_str(&format!(
+            "&clicked_path={}",
+            percent_encode_query(path.as_str())
+        ));
+    }
+    url
 }
 
 /// Hex keeps the label injective within Tauri's label alphabet; `-` never occurs inside a hex run.

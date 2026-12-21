@@ -1,4 +1,6 @@
-//! Records which commit the daemon is built from, so a running daemon can say what it is.
+//! Records the last commit that changed what the daemon is built from, so a running daemon can
+//! say what it is. A commit that touches only the desktop app or the documents leaves the
+//! daemon the same program, which an update then has no reason to restart.
 
 use std::path::Path;
 use std::process::Command;
@@ -21,6 +23,10 @@ fn main() {
             "-1",
             "--format=%h %cd",
             "--date=format:%Y-%m-%d %H:%M",
+            "--",
+            "crates",
+            "Cargo.toml",
+            "Cargo.lock",
         ])
         .output()
         .ok()

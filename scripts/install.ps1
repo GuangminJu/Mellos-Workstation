@@ -1,6 +1,11 @@
 # Builds Mellos Workstation in release mode and installs it for the current user:
 # the three programs side by side in one folder, plus the Explorer right-click entry.
 # Run again to update. No administrator rights needed.
+#
+# An update redoes only what changed: the interface is rebuilt when its sources differ from
+# the ones the last build was made from, and a program is replaced, and stopped for it, only
+# when the built file differs from the installed one. The daemon holds the agent sessions, so
+# an update that leaves the daemon as it is leaves every agent running.
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Mellos Workstation')
 )
@@ -19,8 +24,21 @@ function Invoke-Step([string]$Dir, [string]$Exe, [string[]]$Arguments) {
 }
 
 Invoke-Step $repo 'cargo' @('build', '--release', '-p', 'mellos-cli', '-p', 'mellos-daemon')
-Invoke-Step "$repo\apps\desktop" 'pnpm' @('install', '--frozen-lockfile')
-Invoke-Step "$repo\apps\desktop" 'pnpm' @('build')
+
+# The desktop program embeds the built interface, so a rebuilt interface also rebuilds the
+# program around it.
+$desktop = "$repo\apps\desktop"
+$inputs = @(Get-ChildItem -Recurse -File "$desktop\src") + @(
+    'index.html', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vite.config.ts' |
+        ForEach-Object { Get-Item "$desktop\$_" })
+$inputsHash = ($inputs | Sort-Object FullName | Get-FileHash -Algorithm SHA256 |
+    ForEach-Object { "$($_.Hash) $($_.Path.Substring($desktop.Length))" }) -join "`n"
+$builtFrom = "$desktop\dist\.built-from"
+if (-not (Test-Path $builtFrom) -or (Get-Content -Raw $builtFrom) -ne $inputsHash) {
+    Invoke-Step $desktop 'pnpm' @('install', '--frozen-lockfile')
+    Invoke-Step $desktop 'pnpm' @('build')
+    Set-Content -NoNewline -Path $builtFrom -Value $inputsHash
+}
 # custom-protocol embeds the built frontend; without it the app loads the dev server URL.
 Invoke-Step "$repo\apps\desktop\src-tauri" 'cargo' @('build', '--release', '--features', 'tauri/custom-protocol')
 
@@ -30,11 +48,21 @@ $programs = @(
     "$repo\apps\desktop\src-tauri\target\release\mellos-desktop.exe"
 )
 
-# Windows refuses to overwrite a running program. Stopping the daemon ends its agent sessions.
-$running = Get-Process mellosd, mellos-desktop -ErrorAction SilentlyContinue
-if ($running) {
-    $running | Stop-Process -Force
-    $running | Wait-Process
+New-Item -ItemType Directory -Force $InstallDir | Out-Null
+$changed = @($programs | Where-Object {
+    $installed = Join-Path $InstallDir (Split-Path -Leaf $_)
+    -not (Test-Path $installed) -or (Get-FileHash $installed).Hash -ne (Get-FileHash $_).Hash
+})
+
+# Windows refuses to overwrite a running program. The command-line program runs only for a
+# moment at a time; the other two stay up and are stopped. Stopping the daemon ends its agent
+# sessions.
+$stopped = @($changed | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } |
+    Where-Object { $_ -ne 'mellos' } |
+    ForEach-Object { Get-Process $_ -ErrorAction SilentlyContinue })
+if ($stopped) {
+    $stopped | Stop-Process -Force
+    $stopped | Wait-Process
 }
 
 # Windows keeps a program's file locked for a moment after its process has exited (measured:
@@ -53,13 +81,13 @@ function Wait-Replaceable([string]$Path) {
     }
 }
 
-New-Item -ItemType Directory -Force $InstallDir | Out-Null
-foreach ($program in $programs) {
+foreach ($program in $changed) {
     Wait-Replaceable (Join-Path $InstallDir (Split-Path -Leaf $program))
+    Copy-Item -Force -Destination $InstallDir -Path $program
 }
-Copy-Item -Force -Destination $InstallDir -Path $programs
 
 & "$InstallDir\mellos.exe" shell-install
 if ($LASTEXITCODE -ne 0) { throw "shell-install failed with exit code $LASTEXITCODE" }
 
-Write-Host "Installed to $InstallDir"
+$names = ($changed | ForEach-Object { Split-Path -Leaf $_ }) -join ', '
+Write-Host "Installed to $InstallDir. Replaced: $(if ($names) { $names } else { 'nothing, all three were current' })"

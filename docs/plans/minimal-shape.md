@@ -233,13 +233,18 @@ database and keeps the workspaces.
 
 ## Interface
 
-One view: the unit tree on the left, the selected unit's terminal in the middle, and on the
+One window per project, each with its own taskbar button, all showing the same view. Started
+without a project, the app opens a window for every project the daemon has open, or one empty
+window when there is none. Closing a window does not stop agents; the tray icon reopens the
+windows and is the way to quit.
+
+The view: the unit tree on the left, the selected unit's terminal in the middle, and on the
 right the selected unit's status, its recent messages, and its two texts, the charter and the
 instructions, each labelled with who is shown it; the BOSS can rewrite both there. The tree shows for each unit the name of its directory, the unit's name when
 that differs, its agent, whether it is running, how many messages wait in its inbox, and its
 status summary; two buttons open every directory or close all but the root. The terminal
 keeps a scrollback with a scroll bar and two buttons that jump to its ends. The top bar holds
-the workspace selector, the emergency stop, and the language selector; a bottom line shows
+the project's name, the emergency stop, and the language selector; a bottom line shows
 the daemon's connection and version, the project's path, and how many units are in each
 state. A control whose meaning an icon carries shows the icon alone, with its name as the
 tooltip. The window has no input

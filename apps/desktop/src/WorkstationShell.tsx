@@ -11,7 +11,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { openQuickPopupWindow } from './api/tauriBridge';
+import { desktopWindow, openQuickPopupWindow } from './api/tauriBridge';
 import type { WorkstationSession } from './app/workstationSessionTypes';
 import { CreateUnitModal } from './components/CreateUnitModal';
 import { StatusBar } from './components/StatusBar';
@@ -79,6 +79,12 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   } | null>(null);
   const [newUnit, setNewUnit] = useState<NewUnitDraft | null>(null);
 
+  const projectName = route.kind === 'main' ? (tree?.workspace.name ?? null) : null;
+  useEffect(() => {
+    if (projectName === null) return;
+    void desktopWindow().then((found) => found?.setTitle(`${projectName} · Mellos`));
+  }, [projectName]);
+
   if (route.kind === 'popup') {
     return (
       <div className="app-shell">
@@ -127,9 +133,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   return (
     <div className="app-shell">
       <TopCommandBar
-        workspaces={state.workspaces}
         activeWorkspace={workspace}
-        onSelectWorkspace={session.selectWorkspace}
         onToggleEmergencyBrake={session.toggleEmergencyBrake}
         onChangeLanguage={(language) => {
           void saveLanguage(language).then((saved) => {
