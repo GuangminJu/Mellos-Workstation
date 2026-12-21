@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mellos_core::data::node::NodeId;
+use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, NodeRuntimeState};
 use mellos_core::data::text::NonEmptyText;
 use mellos_pty::terminal_key::TerminalKey;
@@ -35,6 +35,12 @@ struct TellUnitInput {
 #[derive(Deserialize)]
 struct UnitInput {
     to: String,
+}
+
+#[derive(Deserialize)]
+struct SetAgentInput {
+    to: String,
+    agent: String,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +121,16 @@ impl Orchestrator {
                 let input: NewUnitRequest = parse_input(payload)?;
                 let node_id = self.create_unit(workspace_id, caller, &input)?;
                 json!({ "node_id": node_id })
+            }
+            "set_agent" => {
+                let input: SetAgentInput = parse_input(payload)?;
+                let agent = AgentKind::parse(&input.agent).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid agent '{}': {err}", input.agent))
+                })?;
+                let unit = unit_id(&input.to)?;
+                self.set_subordinate_agent(workspace_id, caller, &unit, agent)
+                    .await?;
+                json!({ "unit": unit, "agent": input.agent })
             }
             "get_tree" => {
                 let snapshot = self.get_tree_snapshot(workspace_id)?;

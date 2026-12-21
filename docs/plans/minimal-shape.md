@@ -147,6 +147,7 @@ Every other path that existed before is gone.
 | `confirm_started` | `{ "to" }` | Says a direct subordinate is past its start-up screens; it is then told to collect what waits for it. |
 | `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
+| `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
 
 Sending a message stores it, publishes `MessageSent`, and gives it to the recipient's agent in

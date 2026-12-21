@@ -3,12 +3,34 @@ use std::sync::Arc;
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_store::workspaces::WorkspaceId;
 
-use crate::api_error::ApiError;
+use crate::api_error::{ApiError, ApiErrorCode};
 use crate::orchestrator::{Orchestrator, node_not_found};
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::workspace_loader::write_node_toml;
 
 impl Orchestrator {
+    /// Changes which agent runs a direct subordinate of `caller`, as [`Self::set_unit_agent`].
+    pub async fn set_subordinate_agent(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        caller: &NodeId,
+        unit: &NodeId,
+        agent: AgentKind,
+    ) -> Result<(), ApiError> {
+        self.with_workspace(workspace_id, |ws| {
+            if ws.config.topology.children_of(caller).contains(unit) {
+                Ok(())
+            } else {
+                Err(ApiError::unprocessable(
+                    ApiErrorCode::InvalidRequest,
+                    format!("'{unit}' is not a direct subordinate of '{caller}'"),
+                    serde_json::json!({}),
+                ))
+            }
+        })?;
+        self.set_unit_agent(workspace_id, unit, agent).await
+    }
+
     /// Changes which agent runs the unit. A unit whose agent is running is restarted with the
     /// new agent in a fresh conversation, which ends the old agent's session.
     pub async fn set_unit_agent(

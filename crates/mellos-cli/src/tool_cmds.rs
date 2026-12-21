@@ -70,6 +70,14 @@ pub enum ToolCommand {
         #[arg(long)]
         mission: String,
     },
+    /// Change which agent (claude, codex, agy) runs a direct subordinate. One that is running
+    /// is restarted with the new agent in a new conversation.
+    SetAgent {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        agent: String,
+    },
     /// Show every unit with its superior, its subordinates and what it last reported.
     GetTree,
 }
@@ -150,6 +158,10 @@ impl From<ToolCommand> for ToolInvocation {
                     "agent": agent,
                     "mission": mission,
                 }),
+            },
+            ToolCommand::SetAgent { to, agent } => Self {
+                tool_name: "set_agent",
+                payload: json!({ "to": to, "agent": agent }),
             },
             ToolCommand::GetTree => Self {
                 tool_name: "get_tree",

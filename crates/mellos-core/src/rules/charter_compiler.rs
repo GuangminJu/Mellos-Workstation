@@ -299,7 +299,8 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
     let _ = writeln!(
         out,
         "- `{mellos} create-unit` makes a directory under your own directory a unit that \
-         reports to you; `{mellos} get-tree` shows every unit; `{mellos} tools` lists every \
+         reports to you; `{mellos} set-agent --to <unit> --agent claude|codex|agy` changes which \
+         agent runs a direct subordinate; `{mellos} get-tree` shows every unit; `{mellos} tools` lists every \
          command with its arguments."
     );
 }
