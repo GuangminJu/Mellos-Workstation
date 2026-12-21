@@ -12,11 +12,20 @@ export interface TerminalKeySnapshot {
 
 export type TerminalKeyDecision =
   | { readonly kind: 'passthrough' }
-  | { readonly kind: 'send-newline' }
+  | { readonly kind: 'send-shift-enter' }
   | { readonly kind: 'copy-selection' }
   | { readonly kind: 'paste-clipboard' };
 
 const IME_PROCESS_KEY_CODE = 229;
+
+/**
+ * Shift+Enter pressed, as the Windows console takes a key that the terminal's own input
+ * encoding cannot tell from Enter: ESC [ Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ (win32-input-mode), with
+ * Vk 13 and Sc 28 for Enter and Cs 16 for Shift held. The program in the terminal then sees the
+ * key the user pressed and breaks the line if that is what it does on Shift+Enter. A bare line
+ * feed is not that key: Codex ignores it.
+ */
+export const SHIFT_ENTER_KEY = '\x1b[13;28;13;1;16;1_';
 
 export function decideTerminalKeyAction(snapshot: TerminalKeySnapshot): TerminalKeyDecision {
   if (snapshot.isComposing || snapshot.keyCode === IME_PROCESS_KEY_CODE) {
@@ -34,7 +43,7 @@ export function decideTerminalKeyAction(snapshot: TerminalKeySnapshot): Terminal
     !snapshot.altKey &&
     !snapshot.metaKey
   ) {
-    return { kind: 'send-newline' };
+    return { kind: 'send-shift-enter' };
   }
 
   const lowerKey = snapshot.key.toLowerCase();

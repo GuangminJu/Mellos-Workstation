@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ArrowDownToLine, ArrowUpToLine } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpToLine, Keyboard } from 'lucide-react';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -7,10 +7,11 @@ import '@xterm/xterm/css/xterm.css';
 import type { DaemonClient } from '../api/daemonClient';
 import type { PtyId } from '../domain/identifiers';
 import { t } from '../i18n/translate';
+import { KeyRecord } from './keyRecord';
 import { NewestLineFollower } from './newestLineFollower';
 import { DirectPtySocket } from './ptySocket';
 import { readSmartClipboardPayload } from './clipboardPaste';
-import { decideTerminalKeyAction } from './terminalInputPolicy';
+import { decideTerminalKeyAction, SHIFT_ENTER_KEY } from './terminalInputPolicy';
 import type { WebglContextPool } from './webglPool';
 
 const RESIZE_DEBOUNCE_MS = 50;
@@ -58,6 +59,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
   const fitAddonRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<DirectPtySocket | null>(null);
   const followerRef = useRef<NewestLineFollower | null>(null);
+  const keyRecordRef = useRef(new KeyRecord());
 
   const onImagePasteRef = useRef(onImagePaste);
   onImagePasteRef.current = onImagePaste;
@@ -93,6 +95,11 @@ export function TerminalViewport(props: TerminalViewportProps) {
     fitAddonRef.current = fitAddon;
     followerRef.current = follower;
 
+    const keyRecord = keyRecordRef.current;
+    const composition = (event: Event) => keyRecord.composition(event.type);
+    container.addEventListener('compositionstart', composition, true);
+    container.addEventListener('compositionend', composition, true);
+
     term.attachCustomKeyEventHandler((event) => {
       const decision = decideTerminalKeyAction({
         type: event.type,
@@ -105,13 +112,24 @@ export function TerminalViewport(props: TerminalViewportProps) {
         keyCode: event.keyCode,
         hasSelection: term.hasSelection(),
       });
+      keyRecord.key({
+        type: event.type,
+        key: event.key,
+        keyCode: event.keyCode,
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        isComposing: event.isComposing,
+        decision: decision.kind,
+      });
 
       switch (decision.kind) {
         case 'passthrough':
           return true;
-        case 'send-newline':
+        case 'send-shift-enter':
           event.preventDefault();
-          socketRef.current?.sendInput('\n');
+          keyRecord.sent(SHIFT_ENTER_KEY);
+          socketRef.current?.sendInput(SHIFT_ENTER_KEY);
           return false;
         case 'copy-selection': {
           const selected = term.getSelection();
@@ -137,6 +155,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
     });
 
     const dataDisposable = term.onData((data) => {
+      keyRecord.sent(data);
       if (socketRef.current) {
         socketRef.current.sendInput(data);
       } else if (previewLinesRef.current) {
@@ -172,6 +191,8 @@ export function TerminalViewport(props: TerminalViewportProps) {
         window.clearTimeout(resizeTimer);
       }
       observer.disconnect();
+      container.removeEventListener('compositionstart', composition, true);
+      container.removeEventListener('compositionend', composition, true);
       dataDisposable.dispose();
       follower.dispose();
       webglPool.release(slotId);
@@ -268,6 +289,15 @@ export function TerminalViewport(props: TerminalViewportProps) {
     <div className="terminal-viewport">
       <div ref={containerRef} className="terminal-canvas-host" data-slot={slotId} />
       <div className="terminal-jump">
+        <button
+          type="button"
+          className="btn sm icon-only"
+          title={t('Copy the record of the last keys this terminal received')}
+          aria-label={t('Copy the record of the last keys this terminal received')}
+          onClick={() => void navigator.clipboard.writeText(keyRecordRef.current.text())}
+        >
+          <Keyboard size={12} />
+        </button>
         <button
           type="button"
           className="btn sm icon-only"

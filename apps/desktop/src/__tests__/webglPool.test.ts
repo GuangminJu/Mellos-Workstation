@@ -177,7 +177,7 @@ describe('WebGL Context Pool & Terminal Input Policy', () => {
         keyCode: 13,
         hasSelection: false,
       }),
-    ).toEqual({ kind: 'send-newline' });
+    ).toEqual({ kind: 'send-shift-enter' });
 
     expect(
       decideTerminalKeyAction({

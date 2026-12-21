@@ -412,6 +412,8 @@
 }
 
 .terminal-jump {
+  /* xterm's own layers go up to z-index 10; under them a click lands on its canvas. */
+  z-index: 11;
   position: absolute;
   right: 16px;
   bottom: 8px;

@@ -110,6 +110,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Save, and tell the running agents under this charter': '保存，并通知在这份章程之下运行的 Agent',
   'Scroll to the oldest line kept': '滚到保留的最早一行',
   'Scroll to the newest line': '滚到最新一行',
+  'Copy the record of the last keys this terminal received': '复制这个终端最近收到的按键记录',
   'This unit has no charter.': '这个单元没有章程。',
   'Loading…': '加载中…',
 
