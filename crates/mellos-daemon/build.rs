@@ -4,7 +4,11 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Read when the script runs: a path compiled into the script stays the old one after the
+    // repository and its build directory are moved together.
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("cargo sets CARGO_MANIFEST_DIR for a build script");
+    let repo = Path::new(&manifest_dir).join("../..");
     // Every commit, checkout and reset appends to this file.
     println!(
         "cargo:rerun-if-changed={}",
