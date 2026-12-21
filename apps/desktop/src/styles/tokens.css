@@ -20,6 +20,9 @@
   --state-waiting: #f59e0b;
   --state-waiting-border: rgba(245, 158, 11, 0.42);
 
+  --state-blocked: #a78bfa;
+  --state-failed: #fb923c;
+
   --state-crashed: #ef4444;
   --state-crashed-border: rgba(239, 68, 68, 0.48);
 

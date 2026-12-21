@@ -36,6 +36,31 @@ pub struct ClaudeAdapter {
     home: Option<PathBuf>,
 }
 
+/// The commands Claude runs for this session: at its start it reports its inbox, and at the
+/// start and each kind of end of a turn it says what it is doing. A turn ends in `Stop`, in
+/// `Interrupt` when Esc cut it short, or in `StopFailure` when a request to the model failed;
+/// a session that starts, resumes or is cleared stands at its input line.
+fn session_hooks(mellos_program: &Path) -> serde_json::Value {
+    let mellos = mellos_program.display().to_string().replace('\\', "/");
+    let run = |arguments: &str| {
+        serde_json::json!([{ "hooks": [{
+            "type": "command",
+            "command": format!("\"{mellos}\" {arguments}"),
+        }] }])
+    };
+    let at_input = "report-program-activity at-input";
+    serde_json::json!({
+        "SessionStart": [
+            { "hooks": run("report-claude-inbox")[0]["hooks"] },
+            { "matcher": "startup|resume|clear", "hooks": run(at_input)[0]["hooks"] },
+        ],
+        "UserPromptSubmit": run("report-program-activity working"),
+        "Stop": run(at_input),
+        "Interrupt": run(at_input),
+        "StopFailure": run("report-program-activity failed"),
+    })
+}
+
 fn read_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
@@ -133,16 +158,7 @@ impl AgentAdapter for ClaudeAdapter {
         }
         args.push("--settings".to_owned());
         args.push(
-            serde_json::json!({
-                "hooks": { "SessionStart": [{ "hooks": [{
-                    "type": "command",
-                    "command": format!(
-                        "\"{}\" report-claude-inbox",
-                        request.mellos_program.display().to_string().replace('\\', "/")
-                    ),
-                }] }] },
-            })
-            .to_string(),
+            serde_json::json!({ "hooks": session_hooks(&request.mellos_program) }).to_string(),
         );
 
         let spec = LaunchSpec {

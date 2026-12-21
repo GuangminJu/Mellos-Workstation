@@ -186,7 +186,13 @@ impl Orchestrator {
             .unwrap_or_default();
         NodeRuntimeDto {
             agent: node.agent().clone(),
-            runtime_state: live.map_or(NodeRuntimeState::Dormant, |live| live.runtime_state),
+            runtime_state: live.map_or(NodeRuntimeState::Dormant, |live| {
+                // A started unit counts as working until its program says what it is doing.
+                match (live.runtime_state, delivery.activity) {
+                    (NodeRuntimeState::Working, Some(activity)) => activity.runtime_state(),
+                    (lifecycle, _) => lifecycle,
+                }
+            }),
             status_summary: live.and_then(|live| live.status_summary.clone()),
             status_at: live.and_then(|live| live.status_at),
             active_pty_id: live.and_then(|live| live.active_pty_id.clone()),

@@ -334,8 +334,9 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
     );
     let _ = writeln!(
         out,
-        "- `{mellos} report-status --summary \"...\" --state working|waiting` records what you \
-         are doing. Call it every time what you are doing changes."
+        "- `{mellos} report-status --summary \"...\"` records, in a line, what you are doing. \
+         Call it every time what you are doing changes. Whether you are at work or waiting \
+         is seen from your program and is not yours to report."
     );
     let _ = writeln!(
         out,

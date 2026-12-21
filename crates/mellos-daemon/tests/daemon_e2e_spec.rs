@@ -682,11 +682,10 @@ async fn a_reported_status_survives_a_daemon_restart() {
         &fx,
         &token,
         "report_status",
-        json!({ "summary": "waiting for the shader review", "state": "waiting" }),
+        json!({ "summary": "waiting for the shader review" }),
     )
     .await;
     let before = fx.node("source/rendering").await;
-    assert_eq!(before["runtime_state"], "Waiting");
     assert_eq!(before["status_summary"], "waiting for the shader review");
 
     fx.shutdown_daemon().await;

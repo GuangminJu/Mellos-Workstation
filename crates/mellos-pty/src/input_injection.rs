@@ -58,6 +58,12 @@ impl TerminalInputState {
         self.tail = scan.split_off(keep);
     }
 
+    /// What the program last reported of itself; `None` for a program that reports nothing.
+    #[must_use]
+    pub fn program_state(&self) -> Option<ProgramState> {
+        self.status.latest()
+    }
+
     /// Whether what is typed now reaches the program's input box whole: it has enabled
     /// bracketed paste and does not say it is stopped on a question, where the typed text
     /// would be taken as the answer.

@@ -93,7 +93,7 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 | :--- | :--- |
 | `inbox` | 取走等着自己的消息 |
 | `tell-superior` / `tell-subordinate` / `tell-peer` | 给上级、直属下级、同一上级下的其他单元发消息；给没在运行的下级发消息会把它启动 |
-| `report-status` | 记下自己正在做什么 |
+| `report-status` | 用一句话记下自己正在做什么（工作中还是等待中由 Mellos 从程序本身看出来，不由 Agent 自己报） |
 | `create-unit` | 把自己目录下的一个目录设为下级单元 |
 | `set-agent` | 换直属下级用的 Agent |
 | `read-screen` / `press-keys` / `confirm-started` | 看直属下级的屏幕、在里面按键或打字、确认它已过了启动画面 |

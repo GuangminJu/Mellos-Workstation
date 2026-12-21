@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mellos_core::data::node::{AgentKind, NodeId};
-use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, NodeRuntimeState};
+use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, ProgramActivity};
 use mellos_core::data::text::NonEmptyText;
 use mellos_pty::protocol::PtyId;
 use mellos_pty::terminal_key::TerminalKey;
@@ -60,14 +60,20 @@ struct PressKeysInput {
 #[derive(Deserialize)]
 struct ReportStatusInput {
     summary: String,
-    state: ReportedState,
 }
 
+#[derive(Deserialize)]
+struct ProgramActivityInput {
+    is: ReportedActivity,
+}
+
+/// What a program can say of itself through a command it runs at a turn's start or end.
 #[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ReportedState {
+#[serde(rename_all = "snake_case")]
+enum ReportedActivity {
     Working,
-    Waiting,
+    AtInput,
+    Failed,
 }
 
 impl Orchestrator {
@@ -126,6 +132,19 @@ impl Orchestrator {
             }
             "report_status" => self.report_status(principal, &parse_input(payload)?)?,
             "inbox" => json!({ "messages": self.collect_inbox(principal).await? }),
+            "program_activity" => {
+                let input: ProgramActivityInput = parse_input(payload)?;
+                let activity = match input.is {
+                    ReportedActivity::Working => ProgramActivity::Working,
+                    ReportedActivity::AtInput => ProgramActivity::AtInput,
+                    ReportedActivity::Failed => ProgramActivity::Failed,
+                };
+                let noted = self.terminal_of(principal)?.is_some_and(|pty_id| {
+                    self.terminal_mailboxes
+                        .program_activity_reported(&pty_id, activity)
+                });
+                json!({ "noted": noted })
+            }
             "claude_inbox" => {
                 let input: ClaudeInboxInput = parse_input(payload)?;
                 let inbox = ClaudeInbox::parse(&input.socket, &input.token)
@@ -207,10 +226,6 @@ impl Orchestrator {
     ) -> Result<Value, ApiError> {
         let summary = NonEmptyText::parse_bounded(&input.summary, MAX_STATUS_SUMMARY_CHARS)
             .map_err(|err| ApiError::invalid_request(format!("invalid summary: {err}")))?;
-        let runtime_state = match input.state {
-            ReportedState::Working => NodeRuntimeState::Working,
-            ReportedState::Waiting => NodeRuntimeState::Waiting,
-        };
         let now = now_timestamp_ms();
         let node_id = &principal.node_id;
         let event = self.with_workspace_mut(&principal.workspace_id, |ws| {
@@ -218,7 +233,6 @@ impl Orchestrator {
                 .nodes_runtime
                 .get_mut(node_id)
                 .ok_or_else(|| node_not_found(node_id))?;
-            live.runtime_state = runtime_state;
             live.status_summary = Some(summary);
             live.status_at = Some(now);
             self.persist_node_session(ws, node_id, now)?;
@@ -227,7 +241,7 @@ impl Orchestrator {
         if let Some(event) = event {
             let _ = self.events.publish(principal.workspace_id.clone(), event);
         }
-        Ok(json!({ "runtime_state": runtime_state, "status_at": now }))
+        Ok(json!({ "status_at": now }))
     }
 }
 

@@ -138,6 +138,14 @@
   background: var(--state-waiting);
 }
 
+.runtime-dot.blocked {
+  background: var(--state-blocked);
+}
+
+.runtime-dot.failed {
+  background: var(--state-failed);
+}
+
 .runtime-dot.dormant {
   border: 1px solid var(--state-dormant);
 }
@@ -167,6 +175,16 @@
 .runtime-badge.waiting,
 .tree-row.waiting .tree-unit-state {
   color: #fcd34d;
+}
+
+.runtime-badge.blocked,
+.tree-row.blocked .tree-unit-state {
+  color: #c4b5fd;
+}
+
+.runtime-badge.failed,
+.tree-row.failed .tree-unit-state {
+  color: #fdba74;
 }
 
 .runtime-badge.dormant,

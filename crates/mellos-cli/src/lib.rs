@@ -427,7 +427,7 @@ async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation)
             // Messages are text for the agent to read; every other answer is data.
             match invocation.tool_name {
                 "inbox" => println!("{}", inbox_text(&resp.result)),
-                "claude_inbox" => {}
+                "claude_inbox" | "program_activity" => {}
                 _ => print_json(&resp),
             }
             i32::from(!resp.ok)

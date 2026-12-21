@@ -116,15 +116,14 @@ fn own_unit_tools() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
             name: "report_status",
-            command: "mellos report-status --summary <text> --state working|waiting",
+            command: "mellos report-status --summary <text>",
             description: "Record what you are doing now, whenever it changes. The BOSS reads it on your unit.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "summary": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "state": { "type": "string", "enum": ["working", "waiting"] }
+                    "summary": { "type": "string", "minLength": 1, "maxLength": 200 }
                 },
-                "required": ["summary", "state"]
+                "required": ["summary"]
             }),
         },
         ToolDescriptor {

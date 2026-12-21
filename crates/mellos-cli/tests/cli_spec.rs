@@ -118,7 +118,7 @@ fn every_tool_command_is_in_the_catalog_with_its_input_schema() {
         .iter()
         .find(|tool| tool.name == "report_status")
         .unwrap();
-    assert_eq!(report.input_schema["required"], json!(["summary", "state"]));
+    assert_eq!(report.input_schema["required"], json!(["summary"]));
 }
 
 #[tokio::test]
@@ -139,17 +139,7 @@ async fn a_tool_command_is_forwarded_to_the_daemon_with_the_agent_token() {
     assert_eq!(invocation.tool_name, "tell_subordinate");
     assert_eq!(invocation.payload["to"], "source/game-core");
 
-    assert!(
-        Cli::try_parse_from([
-            "mellos",
-            "report-status",
-            "--summary",
-            "idle",
-            "--state",
-            "blocked"
-        ])
-        .is_err()
-    );
+    assert!(Cli::try_parse_from(["mellos", "report-program-activity", "blocked"]).is_err());
 
     let reply = json!({
         "ok": true,

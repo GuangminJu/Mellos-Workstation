@@ -38,6 +38,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Every folder of the project, as it lies on disk': '项目的全部文件夹，按磁盘上的结构显示',
   Working: '工作中',
   Waiting: '等待中',
+  'Needs an answer': '等人回答',
+  'Stopped on an error': '出错停下',
   'Not running': '未运行',
   Crashed: '已崩溃',
   'no Agent': '无 Agent',

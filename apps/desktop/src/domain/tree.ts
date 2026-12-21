@@ -1,7 +1,7 @@
 import type { IsoTimestamp, NodeId, PtyId } from './identifiers';
 import type { WorkspaceSummary } from './workspace';
 
-export const RUNTIME_STATES = ['Dormant', 'Working', 'Waiting', 'Crashed'] as const;
+export const RUNTIME_STATES = ['Dormant', 'Working', 'Waiting', 'Blocked', 'Failed', 'Crashed'] as const;
 
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 

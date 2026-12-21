@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use mellos_core::data::identity::Sender;
 use mellos_core::data::node::NodeId;
+use mellos_core::data::runtime::ProgramActivity;
 use mellos_pty::input_injection::{SUBMIT, TerminalInputState, encode_pasted_message};
+use mellos_pty::program_status::ProgramState;
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
@@ -71,6 +73,8 @@ impl From<&Sender> for MessageOrigin {
 pub(crate) struct TerminalDeliveryStatus {
     pub awaiting_boss_key: bool,
     pub queued_messages: usize,
+    /// `None` until the program has said what it is doing.
+    pub activity: Option<ProgramActivity>,
 }
 
 pub(crate) enum MailboxCommand {
@@ -81,6 +85,8 @@ pub(crate) enum MailboxCommand {
     Collect(oneshot::Sender<Vec<QueuedTerminalMessage>>),
     /// The agent's program has started and takes messages here from now on.
     ProgramInbox(ClaudeInbox),
+    /// The agent's program says what it is doing.
+    ProgramActivity(ProgramActivity),
 }
 
 struct MailboxHandle {
@@ -147,6 +153,7 @@ impl TerminalMailboxes {
         let status = Arc::new(Mutex::new(TerminalDeliveryStatus {
             awaiting_boss_key: awaits_boss_key,
             queued_messages: first.len(),
+            activity: None,
         }));
         if emergency_stop_on {
             tx.send(MailboxCommand::HoldUnitMessages(true))
@@ -219,6 +226,20 @@ impl TerminalMailboxes {
         self.lock()
             .get(pty_id)
             .is_some_and(|handle| handle.tx.send(MailboxCommand::ProgramInbox(inbox)).is_ok())
+    }
+
+    /// Says what the program in `pty_id` is doing; `false` when that terminal is gone.
+    pub(crate) fn program_activity_reported(
+        &self,
+        pty_id: &PtyId,
+        activity: ProgramActivity,
+    ) -> bool {
+        self.lock().get(pty_id).is_some_and(|handle| {
+            handle
+                .tx
+                .send(MailboxCommand::ProgramActivity(activity))
+                .is_ok()
+        })
     }
 
     /// Asks for the messages that wait for the agent in `pty_id`, which are then its own;
@@ -389,23 +410,51 @@ pub(crate) fn sync_mailbox_status(
     awaiting_boss_key: bool,
     queued_messages: usize,
 ) {
-    let next = TerminalDeliveryStatus {
+    update_status(status, on_change, |current| TerminalDeliveryStatus {
         awaiting_boss_key,
         queued_messages,
-    };
+        ..current
+    });
+}
+
+pub(crate) fn sync_program_activity(
+    status: &Mutex<TerminalDeliveryStatus>,
+    on_change: &(dyn Fn(TerminalDeliveryStatus) + Send + Sync),
+    activity: ProgramActivity,
+) {
+    update_status(status, on_change, |current| TerminalDeliveryStatus {
+        activity: Some(activity),
+        ..current
+    });
+}
+
+fn update_status(
+    status: &Mutex<TerminalDeliveryStatus>,
+    on_change: &(dyn Fn(TerminalDeliveryStatus) + Send + Sync),
+    next: impl FnOnce(TerminalDeliveryStatus) -> TerminalDeliveryStatus,
+) {
     let changed = {
         let mut guard = status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *guard == next {
-            false
-        } else {
+        let next = next(*guard);
+        (*guard != next).then(|| {
             *guard = next;
-            true
-        }
+            next
+        })
     };
-    if changed {
+    if let Some(next) = changed {
         on_change(next);
+    }
+}
+
+/// What a status report in the terminal's output says of the program.
+const fn reported_activity(state: ProgramState) -> ProgramActivity {
+    match state {
+        ProgramState::Idle | ProgramState::Done => ProgramActivity::AtInput,
+        ProgramState::Working => ProgramActivity::Working,
+        ProgramState::Blocked => ProgramActivity::Blocked,
+        ProgramState::Error => ProgramActivity::Failed,
     }
 }
 
@@ -422,6 +471,16 @@ async fn deliver(
     let mut exit = subscription.exit.clone();
     let mut state = TerminalInputState::new(Instant::now());
     state.observe_output(subscription.replay_bytes(), Instant::now());
+    let sync_reported = |state: &TerminalInputState| {
+        if let Some(reported) = state.program_state() {
+            sync_program_activity(
+                &status,
+                on_status_change.as_ref(),
+                reported_activity(reported),
+            );
+        }
+    };
+    sync_reported(&state);
     let mut waiting = WaitingMessages::default();
     let mut call = CollectCall::default();
     let mut tick = tokio::time::interval(POLL);
@@ -429,10 +488,14 @@ async fn deliver(
     loop {
         tokio::select! {
             chunk = subscription.live.recv() => match chunk {
-                Ok(chunk) => state.observe_output(&chunk.bytes, Instant::now()),
+                Ok(chunk) => {
+                    state.observe_output(&chunk.bytes, Instant::now());
+                    sync_reported(&state);
+                }
                 Err(RecvError::Lagged(_)) => {
                     subscription = session.subscribe();
                     state.observe_output(subscription.replay_bytes(), Instant::now());
+                    sync_reported(&state);
                 }
                 Err(RecvError::Closed) => break,
             },
@@ -446,6 +509,9 @@ async fn deliver(
                         MailboxCommand::ProgramInbox(opened) => {
                             call.program_inbox = Some(opened);
                             awaits_boss_key = false;
+                        }
+                        MailboxCommand::ProgramActivity(activity) => {
+                            sync_program_activity(&status, on_status_change.as_ref(), activity);
                         }
                         MailboxCommand::Collect(reply) => {
                             if let Err(unread) = reply.send(waiting.collect()) {

@@ -91,7 +91,7 @@ message. The brief says, in this order:
 - how to talk: `tell_superior` for questions and results, `tell_subordinate` for plans and
   assignments, `tell_peer` for what a peer should know now; answer what you can answer yourself, and pass up what you cannot, with your own
   view attached; the root asks the BOSS in its terminal;
-- to call `report_status` when what it is doing changes;
+- to call `report_status`, with a line on what it is doing, when that changes;
 - the BOSS profile lines (language) from `BossLanguage::agent_instruction`;
 - that an emergency stop message means stop and wait for the BOSS;
 - the path of the `mellos` command.
@@ -137,7 +137,13 @@ Every other path that existed before is gone.
 // Node
 { "id", "parent_id": string | null, "children": [string], "rel_dir", "display_name",
   "agent": string | null, "listed_in_codex_app": bool,
-  "runtime_state": "Dormant" | "Working" | "Waiting" | "Crashed",
+  // Of a running unit: what its program says it is doing, never what the agent says.
+  // Claude Code runs a Mellos command at the start and at each kind of end of a turn; the
+  // Codex app server names the turns it starts and completes; agy reports its state in its
+  // terminal output (OSC 7501). "Working" until the program has said anything.
+  // "Waiting": at its input line. "Blocked": stopped on a question for a person.
+  // "Failed": its turn ended in an error and the program still runs.
+  "runtime_state": "Dormant" | "Working" | "Waiting" | "Blocked" | "Failed" | "Crashed",
   "status_summary": string | null,   // the last text given to report_status
   "status_at": string | null,        // RFC 3339
   "active_pty_id": string | null, "awaiting_boss_key": bool,
@@ -158,7 +164,7 @@ Every other path that existed before is gone.
 | `read_screen` | `{ "to" }` | The text on the terminal screen of a direct subordinate, and whether it still waits to be started. |
 | `press_keys` | `{ "to", "keys": [..] }` | Presses keys in a direct subordinate's terminal: each is `enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, or text to type (letters, digits, punctuation marks and spaces). It answers a screen that waits for a choice, and gives the unit's program one of its own commands when the program has stopped on something its agent cannot get past. They do not count as the BOSS typing. |
 | `confirm_started` | `{ "to" }` | Says a direct subordinate is past its start-up screens; it is then told to collect what waits for it. |
-| `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
+| `report_status` | `{ "summary" }` | Records, in a line, what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
 | `claude_inbox` | `{ "socket", "token" }` | Says where the calling Claude Code session takes messages. Called by the session's start hook, not by the agent. |

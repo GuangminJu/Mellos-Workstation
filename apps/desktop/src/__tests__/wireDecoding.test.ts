@@ -99,7 +99,7 @@ describe('tree snapshot', () => {
       'tree',
     );
     expect(removedState).toEqual(
-      err({ path: 'tree.nodes[0].runtime_state', expected: 'Dormant | Working | Waiting | Crashed' }),
+      err({ path: 'tree.nodes[0].runtime_state', expected: 'Dormant | Working | Waiting | Blocked | Failed | Crashed' }),
     );
 
     const { awaiting_boss_key: _dropped, ...withoutKeyFlag } = ROOT_NODE;

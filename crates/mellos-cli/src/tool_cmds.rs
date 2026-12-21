@@ -4,9 +4,10 @@ use serde_json::{Value, json};
 use crate::daemon_client::{AgentDaemonClient, AgentToolResponse, DaemonClientError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ReportedState {
+pub enum ReportedActivity {
     Working,
-    Waiting,
+    AtInput,
+    Failed,
 }
 
 /// The tools of a managed agent, as commands of its shell.
@@ -56,8 +57,6 @@ pub enum ToolCommand {
     ReportStatus {
         #[arg(long)]
         summary: String,
-        #[arg(long, value_enum)]
-        state: ReportedState,
     },
     /// Make a directory inside your own unit a new unit that reports to you.
     CreateUnit {
@@ -86,6 +85,13 @@ pub enum ToolCommand {
     /// reads.
     #[command(hide = true)]
     ReportClaudeInbox,
+    /// Run by the unit's program when a turn starts or ends: tells Mellos what the program is
+    /// doing. Prints nothing, for the same reason.
+    #[command(hide = true)]
+    ReportProgramActivity {
+        #[arg(value_enum)]
+        is: ReportedActivity,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,13 +147,17 @@ impl From<ToolCommand> for ToolInvocation {
                 tool_name: "confirm_started",
                 payload: json!({ "to": to }),
             },
-            ToolCommand::ReportStatus { summary, state } => Self {
+            ToolCommand::ReportStatus { summary } => Self {
                 tool_name: "report_status",
+                payload: json!({ "summary": summary }),
+            },
+            ToolCommand::ReportProgramActivity { is } => Self {
+                tool_name: "program_activity",
                 payload: json!({
-                    "summary": summary,
-                    "state": match state {
-                        ReportedState::Working => "working",
-                        ReportedState::Waiting => "waiting",
+                    "is": match is {
+                        ReportedActivity::Working => "working",
+                        ReportedActivity::AtInput => "at_input",
+                        ReportedActivity::Failed => "failed",
                     },
                 }),
             },

@@ -5,6 +5,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use mellos_core::data::runtime::ProgramActivity;
+
 use mellos_adapters::codex_app_server::ThreadActivity;
 use mellos_pty::session::PtySession;
 use tokio::sync::mpsc;
@@ -13,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::codex_thread::{CodexThread, CodexThreadError};
 use crate::terminal_delivery::{
     MailboxCommand, QueuedTerminalMessage, TerminalDeliveryStatus, TerminalMailboxes,
-    pop_next_eligible, sync_mailbox_status,
+    pop_next_eligible, sync_mailbox_status, sync_program_activity,
 };
 
 impl TerminalMailboxes {
@@ -60,6 +62,11 @@ async fn deliver(
     let mut refused_in: Option<ThreadActivity> = None;
 
     let ended_by = 'session: loop {
+        let activity = match thread.activity() {
+            ThreadActivity::Idle => ProgramActivity::AtInput,
+            ThreadActivity::InTurn(_) => ProgramActivity::Working,
+        };
+        sync_program_activity(&status, on_status_change.as_ref(), activity);
         while refused_in.as_ref() != Some(thread.activity()) {
             let Some((idx, message)) = pop_next_eligible(&mut pending, unit_messages_held) else {
                 break;
@@ -91,8 +98,13 @@ async fn deliver(
                     sync_mailbox_status(&status, on_status_change.as_ref(), false, pending.len());
                 }
                 Some(MailboxCommand::HoldUnitMessages(held)) => unit_messages_held = held,
-                // Only a Claude Code session reports an inbox, and none runs here.
-                Some(MailboxCommand::ConfirmReady | MailboxCommand::ProgramInbox(_)) => {}
+                // Only a Claude Code session reports an inbox or its turns, and none runs
+                // here: what this unit is doing is read from its app server.
+                Some(
+                    MailboxCommand::ConfirmReady
+                    | MailboxCommand::ProgramInbox(_)
+                    | MailboxCommand::ProgramActivity(_),
+                ) => {}
                 // Every message is said to the server, so none waits to be collected.
                 Some(MailboxCommand::Collect(reply)) => {
                     let _ = reply.send(Vec::new());

@@ -7,6 +7,10 @@ export function runtimeLabel(state: RuntimeState): string {
       return t('Working');
     case 'Waiting':
       return t('Waiting');
+    case 'Blocked':
+      return t('Needs an answer');
+    case 'Failed':
+      return t('Stopped on an error');
     case 'Dormant':
       return t('Not running');
     case 'Crashed':
