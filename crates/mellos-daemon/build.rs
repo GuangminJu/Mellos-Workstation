@@ -24,7 +24,11 @@ fn main() {
             "--format=%h %cd",
             "--date=format:%Y-%m-%d %H:%M",
             "--",
-            "crates",
+            "crates/mellos-daemon",
+            "crates/mellos-core",
+            "crates/mellos-store",
+            "crates/mellos-pty",
+            "crates/mellos-adapters",
             "Cargo.toml",
             "Cargo.lock",
         ])
