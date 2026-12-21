@@ -24,7 +24,8 @@ use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
 use crate::runtime_files::atomic_write_bytes;
 use crate::security::AgentPrincipal;
 use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage, TerminalDeliveryStatus};
-use crate::workspace_loader::node_abs_dir;
+use crate::unit_conversation::{ConversationRecord, UnitConversation};
+use crate::workspace_loader::{node_abs_dir, node_mellos_dir};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WakeNodeRequest {
@@ -59,6 +60,8 @@ struct PreparedNodeLaunch {
     plan: LaunchPlan,
     working_dir: PathBuf,
     start_mode: SessionStartMode,
+    new_conversation_demanded: bool,
+    conversation: ConversationRecord,
     emergency_brake_active: bool,
     opening: OpeningMessages,
 }
@@ -233,15 +236,26 @@ impl Orchestrator {
                 on_status_change,
             ),
             LaunchPlan::CodexAppServer(launch) => {
-                self.start_behind_codex_server(
-                    *launch,
-                    &prep.working_dir,
-                    prep.start_mode,
-                    prep.emergency_brake_active,
-                    prep.opening,
-                    on_status_change,
-                )
-                .await
+                let which = prep
+                    .conversation
+                    .thread_to_open(prep.start_mode, prep.new_conversation_demanded);
+                match which {
+                    Ok(which) => {
+                        self.start_behind_codex_server(
+                            *launch,
+                            UnitConversation {
+                                working_dir: prep.working_dir,
+                                which,
+                                record: prep.conversation,
+                            },
+                            prep.emergency_brake_active,
+                            prep.opening,
+                            on_status_change,
+                        )
+                        .await
+                    }
+                    Err(reason) => Err(reason),
+                }
             }
         };
         let StartedAgent {
@@ -379,6 +393,7 @@ impl Orchestrator {
             agent,
             codex_app_listing,
             working_dir,
+            conversation,
             launched_here_before,
             emergency_brake_active,
             brief,
@@ -402,6 +417,7 @@ impl Orchestrator {
                 node.agent().clone(),
                 node.codex_app_listing(),
                 node_abs_dir(&ws.repo_root, node.dir()),
+                ConversationRecord::of_unit(&node_mellos_dir(&ws.repo_root, node.dir())),
                 launched_here_before,
                 ws.emergency_brake_active,
                 brief,
@@ -431,17 +447,7 @@ impl Orchestrator {
         let daemon_url =
             LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", self.daemon_port))
                 .map_err(|err| ApiError::internal(format!("invalid loopback daemon url: {err}")))?;
-        let raw_token = self
-            .auth
-            .agent_tokens()
-            .issue(AgentPrincipal {
-                workspace_id: workspace_id.clone(),
-                node_id: node_id.clone(),
-                launch_id: launch_id.clone(),
-            })
-            .map_err(|err| ApiError::internal(format!("failed issuing MELLOS_TOKEN: {err}")))?;
-        let secret_token = SecretEnvVar::new("MELLOS_TOKEN", &raw_token)
-            .map_err(|err| ApiError::internal(format!("invalid secret env var: {err}")))?;
+        let secret_token = self.issue_agent_token(workspace_id, node_id, &launch_id)?;
         let plan = adapter
             .plan_launch(
                 &LaunchRequest {
@@ -463,9 +469,31 @@ impl Orchestrator {
             plan,
             working_dir,
             start_mode,
+            new_conversation_demanded: req.force_fresh_session,
+            conversation,
             emergency_brake_active,
             opening: OpeningMessages::of(brief, req, focus_path, image_paths, now),
         })
+    }
+
+    /// Makes the token the launch `launch_id` of the unit calls Mellos with.
+    fn issue_agent_token(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        launch_id: &NonEmptyText,
+    ) -> Result<SecretEnvVar, ApiError> {
+        let raw_token = self
+            .auth
+            .agent_tokens()
+            .issue(AgentPrincipal {
+                workspace_id: workspace_id.clone(),
+                node_id: node_id.clone(),
+                launch_id: launch_id.clone(),
+            })
+            .map_err(|err| ApiError::internal(format!("failed issuing MELLOS_TOKEN: {err}")))?;
+        SecretEnvVar::new("MELLOS_TOKEN", &raw_token)
+            .map_err(|err| ApiError::internal(format!("invalid secret env var: {err}")))
     }
 
     fn compile_node_session_brief(

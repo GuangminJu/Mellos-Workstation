@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mellos_adapters::adapter::{LaunchSpec, SessionStartMode, TerminalLaunch};
+use mellos_adapters::adapter::{LaunchSpec, TerminalLaunch};
 use mellos_adapters::codex::CodexAppServerLaunch;
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::paths::RelDirPath;
@@ -24,6 +24,7 @@ use crate::orchestrator::Orchestrator;
 use crate::runtime_files::DAEMON_PRIVATE_ENV;
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::terminal_delivery::{QueuedTerminalMessage, TerminalDeliveryStatus};
+use crate::unit_conversation::UnitConversation;
 
 /// What a starting agent is told first.
 pub(crate) struct OpeningMessages {
@@ -74,15 +75,14 @@ impl Orchestrator {
         })
     }
 
-    /// Starts a Codex app server for the unit, opens the unit's thread on it with the brief,
-    /// and runs Codex in a terminal attached to that thread. Codex shows a thread only once
+    /// Starts a Codex app server for the unit, opens the unit's conversation on it with the
+    /// brief, and runs Codex in a terminal attached to that thread. Codex shows a thread only once
     /// something has been said in it, and nothing said to the server waits for a screen of
     /// the terminal, so the brief is said before the terminal exists.
     pub(crate) async fn start_behind_codex_server(
         &self,
         launch: CodexAppServerLaunch,
-        working_dir: &Path,
-        start_mode: SessionStartMode,
+        conversation: UnitConversation,
         emergency_stop_on: bool,
         opening: OpeningMessages,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
@@ -103,7 +103,7 @@ impl Orchestrator {
 
         let opened = async {
             let address = server_address(&server, SERVER_READY_LATEST).await?;
-            let mut thread = CodexThread::open(&address, &token, working_dir, start_mode).await?;
+            let mut thread = CodexThread::open(&address, &token, conversation).await?;
             thread.say(&opening.brief.rendered).await?;
             Ok::<_, CodexThreadError>((address, thread))
         }

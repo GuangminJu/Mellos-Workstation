@@ -1,6 +1,7 @@
 //! Delivers the queue of a Codex unit by saying each message to the unit's app server, in the
 //! order they came; the server takes a message into the turn the agent is in. The unit's
-//! terminal only shows the conversation, so nothing waits for a screen in it.
+//! terminal only shows the conversation, so nothing waits for a screen in it. When the BOSS
+//! opens another conversation in that terminal, the messages follow into it.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -60,6 +61,11 @@ async fn deliver(
     let mut refused_in: Option<ThreadActivity> = None;
 
     let ended_by = 'session: loop {
+        match thread.follow_window().await {
+            Ok(true) => refused_in = None,
+            Ok(false) => {}
+            Err(err) => break Some(err),
+        }
         while refused_in.as_ref() != Some(thread.activity()) {
             let Some((idx, message)) = pop_next_eligible(&mut pending, unit_messages_held) else {
                 break;

@@ -172,6 +172,14 @@ How a message is given depends on how the agent runs (`LaunchPlan`):
   the server: it listens on the loopback address and asks for a token made for that launch.
   The commands the agent runs are children of the server, which therefore carries the
   `MELLOS_*` environment. The server and the terminal end together.
+  Which conversation is the unit's is written in the unit's own directory
+  (`.mellos/codex-thread`, the thread's id), so it stays the unit's when the project is moved
+  or renamed; a starting unit resumes it with its present directory as the working directory.
+  A unit without that file that has run before takes up the conversation last used in its
+  directory. When the BOSS opens another conversation in the unit's terminal (`/resume`,
+  `/new`), Mellos follows: every later message goes into that conversation, and it is the one
+  written down. A sub-agent's thread is never taken for the conversation. Once left, a
+  conversation is not followed back into in the same run of the unit.
   The programs of a unit that is not listed in the Codex app keep Codex's list of conversations
   in `codex-index` under Mellos's data folder (`CODEX_SQLITE_HOME`) in place of the user's own;
   the conversation files stay where Codex keeps them. Mellos builds that list once, before the

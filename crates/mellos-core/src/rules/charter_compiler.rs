@@ -109,8 +109,12 @@ fn write_first_duty(out: &mut String, has_subordinates: bool) {
         let _ = writeln!(
             out,
             "\nWork that belongs in a subordinate's directory is done by that subordinate, not \
-             by you. You do yourself the work on the files of your directory that belong to no \
-             subordinate."
+             by you. Your own time goes to deciding what your part of the project needs, giving \
+             it to the unit it belongs to, and checking what comes back. Work that keeps coming \
+             and belongs to no subordinate (building, releasing, reviewing, whatever it is) is \
+             not yours to keep doing by hand: give it a home, by making its directory a unit \
+             with `create-unit` or by putting it into the charter of a subordinate it fits, and \
+             hand it over. Do yourself only what is small and belongs to no one."
         );
     } else {
         let _ = writeln!(

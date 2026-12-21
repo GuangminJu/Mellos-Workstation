@@ -1,14 +1,13 @@
 //! Mellos's own connection to the Codex app server of one unit: it opens the unit's thread
 //! and says messages to its agent.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mellos_adapters::adapter::SessionStartMode;
 use mellos_adapters::codex_app_server::{
-    ClientRequest, ProtocolError, ServerAddress, ServerMessage, ThreadActivity, ThreadId, TurnId,
-    initialized_notice,
+    ClientRequest, ProtocolError, ServerAddress, ServerMessage, ThreadActivity, ThreadId,
+    ThreadKind, TurnId, UnitThreads, initialized_notice,
 };
 use mellos_pty::screen_text::screen_text;
 use mellos_pty::session::PtySession;
@@ -23,6 +22,7 @@ use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::runtime_files::DAEMON_VERSION;
+use crate::unit_conversation::{ConversationRecord, ThreadToOpen, UnitConversation};
 
 /// Measured: the server prints its address 0.2 s after it starts.
 pub(crate) const SERVER_READY_LATEST: Duration = Duration::from_secs(30);
@@ -42,6 +42,8 @@ pub(crate) enum CodexThreadError {
         method: &'static str,
         reason: String,
     },
+    #[error("{0}")]
+    Record(String),
 }
 
 /// Waits, `latest` at most, until the app server running in `server` has printed where it
@@ -152,22 +154,28 @@ impl Connection {
     }
 }
 
-/// The thread of one unit on its app server, with Mellos subscribed to what happens in it.
+/// The conversation of one unit on its app server, with Mellos subscribed to what happens
+/// in it. Which thread it is stands in `record` at every moment.
 pub(crate) struct CodexThread {
     connection: Connection,
-    thread: ThreadId,
-    activity: ThreadActivity,
+    working_dir: PathBuf,
+    record: ConversationRecord,
+    threads: UnitThreads,
 }
 
 impl CodexThread {
-    /// Connects to the server at `address` and opens the unit's thread there: the one last
-    /// used in `working_dir` when the session continues and there is one, a new one otherwise.
+    /// Connects to the server at `address` and opens the unit's conversation there.
     pub(crate) async fn open(
         address: &ServerAddress,
         token: &str,
-        working_dir: &Path,
-        start_mode: SessionStartMode,
+        conversation: UnitConversation,
     ) -> Result<Self, CodexThreadError> {
+        let UnitConversation {
+            working_dir,
+            which,
+            record,
+        } = conversation;
+        let working_dir = working_dir.as_path();
         let mut connection = Connection::open(address, token).await?;
         let unseen = &mut |_: &ServerMessage| {};
         connection
@@ -175,36 +183,39 @@ impl CodexThread {
             .await?;
         connection.write(initialized_notice()).await?;
 
-        let last_used = match start_mode {
-            SessionStartMode::Fresh => None,
-            SessionStartMode::ContinueLastInDir => ThreadId::first_listed(
+        let earlier = match which {
+            ThreadToOpen::Recorded(thread) => Some(thread),
+            ThreadToOpen::LastUsedInDir => ThreadId::first_listed(
                 &connection
                     .ask(&ClientRequest::latest_thread_in(working_dir), unseen)
                     .await?,
             ),
+            ThreadToOpen::New => None,
         };
-        let thread = if let Some(thread) = last_used {
+        let thread = if let Some(thread) = earlier {
             connection
-                .ask(&ClientRequest::thread_resume(&thread), unseen)
+                .ask(&ClientRequest::thread_resume(&thread, working_dir), unseen)
                 .await?;
             thread
         } else {
             let request = ClientRequest::thread_start(working_dir);
             ThreadId::of_opened_thread(request.method, &connection.ask(&request, unseen).await?)?
         };
+        record.write(&thread).map_err(CodexThreadError::Record)?;
         Ok(Self {
             connection,
-            thread,
-            activity: ThreadActivity::Idle,
+            working_dir: working_dir.to_owned(),
+            record,
+            threads: UnitThreads::talking_in(thread),
         })
     }
 
     pub(crate) const fn id(&self) -> &ThreadId {
-        &self.thread
+        self.threads.conversation()
     }
 
     pub(crate) const fn activity(&self) -> &ThreadActivity {
-        &self.activity
+        self.threads.activity()
     }
 
     /// Says `text` to the agent: into the turn it is in, or as a new turn. The server refuses
@@ -212,28 +223,63 @@ impl CodexThread {
     pub(crate) async fn say(&mut self, text: &str) -> Result<(), CodexThreadError> {
         let Self {
             connection,
-            thread,
-            activity,
+            threads,
+            ..
         } = self;
-        let aimed_at = activity.clone();
+        let aimed_at = threads.activity().clone();
+        let request = ClientRequest::say(threads.conversation(), &aimed_at, text);
         let answer = connection
-            .ask(
-                &ClientRequest::say(thread, &aimed_at, text),
-                &mut |message| {
-                    *activity = activity.clone().after(thread, message);
-                },
-            )
+            .ask(&request, &mut |message| threads.note(message))
             .await?;
         if aimed_at == ThreadActivity::Idle {
-            *activity = ThreadActivity::InTurn(TurnId::of_started_turn(&answer)?);
+            threads.turn_started(TurnId::of_started_turn(&answer)?);
         }
         Ok(())
     }
 
-    /// Reads the next thing the server sends, so that `activity` stays true.
+    /// Reads the next thing the server sends, so that what Mellos knows of the threads
+    /// stays true.
     pub(crate) async fn observe(&mut self) -> Result<(), CodexThreadError> {
         let message = self.connection.read().await?;
-        self.activity = self.activity.clone().after(&self.thread, &message);
+        self.threads.note(&message);
         Ok(())
+    }
+
+    /// Asks the server what each thread is that was loaded since, and moves to the
+    /// conversation the unit's window opened, if it opened one: Mellos subscribes to it and
+    /// writes it down. Says whether it moved. Not to be dropped half-way: the caller awaits
+    /// it to its end.
+    pub(crate) async fn follow_window(&mut self) -> Result<bool, CodexThreadError> {
+        let Self {
+            connection,
+            working_dir,
+            record,
+            threads,
+        } = self;
+        let mut moved = false;
+        while let Some(thread) = threads.first_unplaced().cloned() {
+            let read = ClientRequest::thread_read(&thread);
+            let kind = match connection
+                .ask(&read, &mut |message| threads.note(message))
+                .await
+            {
+                Ok(answer) => ThreadKind::of_read_thread(read.method, &answer)?,
+                // The server holds no such thread any more, so no window shows it.
+                Err(CodexThreadError::Refused { .. }) => ThreadKind::SubAgent,
+                Err(err) => return Err(err),
+            };
+            if kind == ThreadKind::Conversation {
+                connection
+                    .ask(
+                        &ClientRequest::thread_resume(&thread, working_dir),
+                        &mut |message| threads.note(message),
+                    )
+                    .await?;
+                record.write(&thread).map_err(CodexThreadError::Record)?;
+                moved = true;
+            }
+            threads.place_first(kind);
+        }
+        Ok(moved)
     }
 }
