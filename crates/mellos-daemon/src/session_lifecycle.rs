@@ -68,7 +68,27 @@ struct PreparedNodeLaunch {
 
 impl Orchestrator {
     /// Starts the unit's agent, or answers with its terminal when the agent already runs.
+    /// The start goes on to its end when the caller stops waiting for it: a start left half
+    /// done leaves programs running that nothing ends (a caller that gave up after 15 s left
+    /// the builder of Codex's conversation list holding its files, and no unit could start).
     pub async fn wake_node(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        req: &WakeNodeRequest,
+    ) -> Result<WakeNodeResponse, ApiError> {
+        let orchestrator = Arc::clone(self);
+        let (workspace_id, node_id, req) = (workspace_id.clone(), node_id.clone(), req.clone());
+        tokio::spawn(async move {
+            orchestrator
+                .wake_node_to_the_end(&workspace_id, &node_id, &req)
+                .await
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("starting the unit broke off: {err}")))?
+    }
+
+    async fn wake_node_to_the_end(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
