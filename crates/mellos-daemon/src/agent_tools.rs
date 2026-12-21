@@ -103,9 +103,10 @@ impl Orchestrator {
                 let keys = input
                     .keys
                     .iter()
-                    .map(|key| TerminalKey::parse(key))
+                    .map(|key| TerminalKey::parse_typed(key))
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|err| ApiError::invalid_request(err.to_string()))?;
+                    .map_err(|err| ApiError::invalid_request(err.to_string()))?
+                    .concat();
                 self.press_subordinate_keys(workspace_id, caller, &unit_id(&input.to)?, &keys)?;
                 json!({ "pressed": input.keys })
             }

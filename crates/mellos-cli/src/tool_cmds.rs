@@ -42,7 +42,8 @@ pub enum ToolCommand {
     PressKeys {
         #[arg(long)]
         to: String,
-        /// enter, esc, tab, space, up, down, left, right, or one character each.
+        /// Each is enter, esc, tab, space, up, down, left, right, or text to type (letters,
+        /// digits, punctuation marks and spaces), as in `--keys "/model sonnet" enter`.
         #[arg(long, num_args = 1.., required = true)]
         keys: Vec<String>,
     },

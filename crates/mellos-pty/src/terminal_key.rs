@@ -17,16 +17,16 @@ pub enum TerminalKey {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
-    "'{given}' is not a key: use enter, esc, tab, space, up, down, left, right, or one \
-     letter, digit or punctuation mark"
+    "'{given}' is neither a key nor text to type: use enter, esc, tab, space, up, down, \
+     left, right, or letters, digits, punctuation marks and spaces"
 )]
 pub struct TerminalKeyError {
     given: String,
 }
 
 impl TerminalKey {
-    /// Reads a key by its name (`enter`, `esc`, `up`, ...) or as the one character it types.
-    pub fn parse(given: &str) -> Result<Self, TerminalKeyError> {
+    /// Reads a key by its name (`enter`, `esc`, `up`, ...), or text as the keys that type it.
+    pub fn parse_typed(given: &str) -> Result<Vec<Self>, TerminalKeyError> {
         let named = match given.to_ascii_lowercase().as_str() {
             "enter" | "return" => Some(Self::Enter),
             "esc" | "escape" => Some(Self::Escape),
@@ -39,17 +39,20 @@ impl TerminalKey {
             _ => None,
         };
         if let Some(key) = named {
-            return Ok(key);
+            return Ok(vec![key]);
         }
-        let mut characters = given.chars();
-        match (characters.next(), characters.next()) {
-            (Some(character), None) if character.is_ascii_graphic() => {
-                Ok(Self::Character(character))
-            }
-            _ => Err(TerminalKeyError {
+        let keys: Option<Vec<Self>> = given
+            .chars()
+            .map(|character| match character {
+                ' ' => Some(Self::Space),
+                graphic if graphic.is_ascii_graphic() => Some(Self::Character(graphic)),
+                _ => None,
+            })
+            .collect();
+        keys.filter(|keys| !keys.is_empty())
+            .ok_or_else(|| TerminalKeyError {
                 given: given.to_owned(),
-            }),
-        }
+            })
     }
 
     /// The bytes a terminal sends the program for this key.

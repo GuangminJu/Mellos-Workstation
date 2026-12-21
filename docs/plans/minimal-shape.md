@@ -143,7 +143,7 @@ Every other path that existed before is gone.
 | `tell_subordinate` | `{ "to", "body" }` | Sends to a direct subordinate of the caller. Refused for any other unit, naming the caller's subordinates. |
 | `tell_peer` | `{ "to", "body" }` | Sends to another unit under the caller's superior. Refused for any other unit, naming the caller's peers. |
 | `read_screen` | `{ "to" }` | The text on the terminal screen of a direct subordinate, and whether it still waits to be started. |
-| `press_keys` | `{ "to", "keys": [..] }` | Presses keys (`enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, or one character each) in a direct subordinate's terminal, to answer a screen that waits for a choice. They do not count as the BOSS typing. |
+| `press_keys` | `{ "to", "keys": [..] }` | Presses keys in a direct subordinate's terminal: each is `enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, or text to type (letters, digits, punctuation marks and spaces). It answers a screen that waits for a choice, and gives the unit's program one of its own commands when the program has stopped on something its agent cannot get past. They do not count as the BOSS typing. |
 | `confirm_started` | `{ "to" }` | Says a direct subordinate is past its start-up screens; it is then told to collect what waits for it. |
 | `report_status` | `{ "summary", "state": "working" \| "waiting" }` | Records what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |

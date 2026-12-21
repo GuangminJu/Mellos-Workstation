@@ -407,9 +407,17 @@ fn a_screen_drawn_with_cursor_moves_reads_as_its_rows_of_text() {
 #[test]
 fn keys_are_read_by_name_or_as_one_character() {
     use mellos_pty::terminal_key::TerminalKey;
-    assert_eq!(TerminalKey::parse("Enter").unwrap().input_bytes(), b"\r");
-    assert_eq!(TerminalKey::parse("down").unwrap().input_bytes(), b"\x1b[B");
-    assert_eq!(TerminalKey::parse("2").unwrap().input_bytes(), b"2");
-    assert!(TerminalKey::parse("yes").is_err());
-    assert!(TerminalKey::parse("\u{1b}").is_err());
+    let typed = |given: &str| -> Vec<u8> {
+        TerminalKey::parse_typed(given)
+            .unwrap()
+            .into_iter()
+            .flat_map(TerminalKey::input_bytes)
+            .collect()
+    };
+    assert_eq!(typed("Enter"), b"\r");
+    assert_eq!(typed("down"), b"\x1b[B");
+    assert_eq!(typed("2"), b"2");
+    assert_eq!(typed("/model sonnet"), b"/model sonnet");
+    assert!(TerminalKey::parse_typed("").is_err());
+    assert!(TerminalKey::parse_typed("\u{1b}").is_err());
 }

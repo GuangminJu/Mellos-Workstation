@@ -250,13 +250,29 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
              the agent reads anything: trust this folder, review hooks, an update offer. \
              Mellos tells you when a subordinate has just started. `{mellos} read-screen --to \
              <unit>` shows its screen; `{mellos} press-keys --to <unit> --keys 2 enter` \
-             presses keys in it (enter, esc, tab, space, up, down, left, right, or one \
-             character each); `{mellos} confirm-started --to <unit>` says the screen now \
+             presses keys in it (each is enter, esc, tab, space, up, down, left, right, or \
+             text to type); `{mellos} confirm-started --to <unit>` says the screen now \
              shows the agent's own input line, and only then is the unit told anything. \
              Choose what lets the agent start and changes nothing else: trust the folder and \
              its hooks, skip an update, install nothing. Read the screen again after every \
              answer, since one screen can follow another. When you cannot tell what a choice \
              would do, leave it and say so to your superior."
+        );
+        let _ = writeln!(
+            out,
+            "- A subordinate's program can also stop later on something its agent cannot get \
+             past, because the agent is not the one being asked: its model refuses to answer, \
+             its usage limit is reached, it asks to sign in, it shows an error and waits. The \
+             unit then goes silent while still shown as running, and messages you send it \
+             fail the same way. So when a subordinate you expect to hear from says nothing, \
+             read its screen before you wait longer or tell it again. If the program stopped, \
+             get it going: give it its own command with press-keys (`--keys \"/model sonnet\" \
+             enter` moves a Claude agent to another model when one model refuses), or hand the \
+             unit to another agent with set-agent, which starts a new conversation that knows \
+             nothing of the old one. Then read the screen again and tell the unit what to \
+             continue with. What you cannot get going, such as a sign-in or a limit on the \
+             BOSS's account, you tell your superior at once, naming the unit and what its \
+             screen says."
         );
     }
     let _ = writeln!(
