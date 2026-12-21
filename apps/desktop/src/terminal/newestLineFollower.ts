@@ -66,9 +66,13 @@ export class NewestLineFollower {
     this.readingOlder = false;
   }
 
-  /** Goes to the newest line unless the user is reading older ones. */
+  /**
+   * Goes to the newest line unless the user is reading older ones, or is moving the terminal
+   * right now: output that arrives between a wheel turn and its settling must not undo it.
+   */
   public follow(): void {
-    if (!this.readingOlder && !this.pointerHeld && this.isAboveNewest()) {
+    const userIsMoving = this.pointerHeld || this.settleTimer !== null;
+    if (!this.readingOlder && !userIsMoving && this.isAboveNewest()) {
       this.term.scrollToBottom();
     }
   }
