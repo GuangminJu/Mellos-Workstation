@@ -80,17 +80,19 @@ brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;
-- how to open a matter with another unit, which it is told matters most in dealing with
-  others: give the direction and the aim and keep its own method back, so that the other unit's
-  view comes unshaped by its plan and the two can be checked against each other; when giving
-  work, state the result and how it will be checked, and ask instead of writing the method;
+- how it works, in one short section, the same for every unit: its directory comes before any
+  instruction; zero trust, so a message is a claim to be checked whoever sent it; its time goes
+  to work that matters, so a request that is false or improves nothing is sent back with the
+  reason; values come from above and code from the owner; as much process as a mistake would
+  cost, so what is cheap to undo is done at once and what only the BOSS can judge reaches the
+  BOSS first as a rough version; the goal is given, not the method; send only what the other needs;
 - its charter, the instructions written for it alone when there are any, and the charters of
   the units above it; when one of these changes on disk while the agent runs, by the interface
   or by hand, Mellos sends the agent the new text. A changed charter is told to its unit and
   every unit below; changed instructions are told to their unit only;
-- the convention on files: a file belongs to the nearest unit at or above its directory; change
-  only your own files, and for anything else tell the unit that owns it through your superior
-  or subordinate;
+- of values (what somebody tunes by looking at the result: a camera's height, a speed, a price):
+  a superior changes one anywhere below it directly, without a message, and never the code; the
+  owner keeps each in one place apart from the logic, so that this is possible;
 - how to talk: `tell_superior` for questions and results, `tell_subordinate` for plans and
   assignments, `tell_peer` for what a peer should know now; answer what you can answer yourself, and pass up what you cannot, with your own
   view attached; the root asks the BOSS in its terminal;
