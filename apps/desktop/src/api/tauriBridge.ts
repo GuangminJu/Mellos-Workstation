@@ -132,6 +132,19 @@ export async function setPopupAlwaysOnTop(enabled: boolean): Promise<void> {
   await invoke('set_window_always_on_top', { enabled });
 }
 
+/** Opens `address` in the user's browser. */
+export async function openWebPage(address: string): Promise<Result<null, string>> {
+  if (!detectTauriRuntime()) {
+    window.open(address, '_blank', 'noopener');
+    return ok(null);
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('open_web_page', { address }).then(
+    () => ok(null),
+    (reason: unknown) => err(describeError(reason)),
+  );
+}
+
 export async function focusMainStudioWindow(
   workspaceId: string,
   nodeId?: string | null,

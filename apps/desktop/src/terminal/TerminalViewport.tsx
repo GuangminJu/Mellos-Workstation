@@ -5,6 +5,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { DaemonClient } from '../api/daemonClient';
+import { openWebPage } from '../api/tauriBridge';
 import type { PtyId } from '../domain/identifiers';
 import { t } from '../i18n/translate';
 import { KeyRecord } from './keyRecord';
@@ -12,6 +13,7 @@ import { NewestLineFollower } from './newestLineFollower';
 import { DirectPtySocket } from './ptySocket';
 import { readSmartClipboardPayload } from './clipboardPaste';
 import { decideTerminalKeyAction, SHIFT_ENTER_KEY } from './terminalInputPolicy';
+import { openLinksOnClick } from './terminalLinks';
 import type { WebglContextPool } from './webglPool';
 
 const RESIZE_DEBOUNCE_MS = 50;
@@ -89,6 +91,12 @@ export function TerminalViewport(props: TerminalViewportProps) {
     term.loadAddon(fitAddon);
     term.open(container);
     fitAddon.fit();
+
+    openLinksOnClick(term, (address) => {
+      void openWebPage(address).then((opened) => {
+        if (!opened.ok) onErrorRef.current(opened.error);
+      });
+    });
 
     const follower = new NewestLineFollower(term, container);
     terminalRef.current = term;

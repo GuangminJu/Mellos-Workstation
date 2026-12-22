@@ -3,6 +3,7 @@ mod daemon_launcher;
 #[cfg(windows)]
 mod taskbar_identity;
 mod tray;
+mod web_page;
 mod window_launch;
 
 use tauri::utils::config::Color;
@@ -10,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, Webvi
 
 use crate::daemon_config::DaemonConnectionPayload;
 use crate::daemon_launcher::{DaemonLaunchReport, DEFAULT_DAEMON_LAUNCH_TIMEOUT};
+use crate::web_page::WebAddress;
 use crate::window_launch::{
     build_popup_label, build_popup_relative_url, build_project_label, build_project_relative_url,
     is_project_label, parse_launch_args, FocusTargetEvent, LaunchIntent, NonEmptyId,
@@ -58,6 +60,12 @@ fn set_window_always_on_top(window: tauri::WebviewWindow, enabled: bool) -> Resu
     window
         .set_always_on_top(enabled)
         .map_err(|err| err.to_string())
+}
+
+/// Not async, so it runs on the main thread, where COM is set up as the shell needs it.
+#[tauri::command]
+fn open_web_page(address: String) -> Result<(), String> {
+    web_page::open(&WebAddress::parse(&address)?)
 }
 
 fn ensure_popup_window(
@@ -290,6 +298,7 @@ pub fn run() {
             read_daemon_connection,
             open_popup_window,
             set_window_always_on_top,
+            open_web_page,
             open_project_window,
             open_project_windows
         ])
