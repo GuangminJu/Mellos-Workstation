@@ -209,7 +209,6 @@ impl AgentAdapter for GenericAdapter {
                 session_token,
             ),
             starts_at_prompt: request.start_mode == SessionStartMode::ContinueLastInDir,
-            reads_brief_file: false,
         }))
     }
 }

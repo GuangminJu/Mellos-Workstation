@@ -23,6 +23,17 @@ pub enum AdapterError {
     InvalidSessionToken,
     #[error("agent '{agent}' cannot continue its last session; start it fresh")]
     ContinueUnsupported { agent: AgentKind },
+    #[error(
+        "the unit's brief ({bytes} bytes) does not fit the {files} files of {file_bytes} bytes \
+         that agent '{agent}' reads it from; shorten the unit's charter, its instructions or a \
+         charter above it"
+    )]
+    BriefTooLong {
+        agent: AgentKind,
+        bytes: usize,
+        files: usize,
+        file_bytes: usize,
+    },
 }
 
 /// Validated loopback-only daemon base URL (enforcing security baseline `127.0.0.1`).
@@ -124,8 +135,9 @@ pub struct LaunchRequest {
     pub node_id: NodeId,
     pub launch_id: NonEmptyText,
     pub working_dir: PathBuf,
-    /// The unit's session brief, written before the launch.
-    pub brief_file: PathBuf,
+    /// The folder that holds what `AgentAdapter::standing_brief` returned, written before the
+    /// launch.
+    pub brief_folder: PathBuf,
     pub daemon_url: LoopbackDaemonUrl,
     pub start_mode: SessionStartMode,
     /// Set for a unit whose Codex conversation is to stay out of the user's Codex app: the
@@ -176,9 +188,13 @@ pub struct TerminalLaunch {
     /// Whether the session opens at the input prompt, with no choice screen (folder trust,
     /// update offer) in front of it.
     pub starts_at_prompt: bool,
-    /// Whether the launch makes the agent read `LaunchRequest::brief_file` as standing
-    /// instructions by itself. When it does not, the brief has to be typed to it as a message.
-    pub reads_brief_file: bool,
+}
+
+/// A file of a unit's brief folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefFile {
+    pub name: &'static str,
+    pub text: String,
 }
 
 /// How a unit's agent is run, which decides how messages reach it.
@@ -194,6 +210,12 @@ pub trait AgentAdapter: fmt::Debug + Send + Sync {
     /// Whether the agent has a conversation in `working_dir` that a launch can continue.
     /// `launched_here_before` is what Mellos knows: it started this agent there earlier.
     fn has_conversation_to_continue(&self, working_dir: &Path, launched_here_before: bool) -> bool;
+    /// The files from which a launched program reads `brief` as standing instructions, which
+    /// a compaction of the conversation leaves in place. Without any, the brief has to be told
+    /// to the agent as a message.
+    fn standing_brief(&self, _brief: &str) -> Result<Vec<BriefFile>, AdapterError> {
+        Ok(Vec::new())
+    }
     fn plan_launch(
         &self,
         request: &LaunchRequest,

@@ -47,6 +47,7 @@ impl Orchestrator {
         &self,
         launch: &TerminalLaunch,
         emergency_stop_on: bool,
+        program_reads_brief: bool,
         opening: OpeningMessages,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
@@ -56,7 +57,7 @@ impl Orchestrator {
             .map_err(|err| err.to_string())?;
         // A message typed into a choice screen in front of the prompt answers that screen.
         let awaits_start = !launch.starts_at_prompt;
-        let first = (!launch.reads_brief_file)
+        let first = (!program_reads_brief)
             .then_some(opening.brief)
             .into_iter()
             .chain(opening.from_boss)

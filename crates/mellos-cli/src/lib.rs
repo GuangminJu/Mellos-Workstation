@@ -464,6 +464,11 @@ async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation)
             match invocation.tool_name {
                 "inbox" => println!("{}", inbox_text(&resp.result)),
                 "claude_inbox" | "program_activity" => {}
+                "compaction" => {
+                    if let Some(change) = resp.result["brief_change"].as_str() {
+                        println!("{change}");
+                    }
+                }
                 _ => print_json(&resp),
             }
             i32::from(!resp.ok)

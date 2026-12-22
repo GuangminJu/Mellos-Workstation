@@ -20,7 +20,7 @@ function decodeLanguage(raw: unknown): Result<UiLanguage | null, { path: string;
   return known ? ok(known.tag) : err({ path: 'language_setting.language', expected: 'en | zh-CN' });
 }
 
-/** Tells the daemon the BOSS's language; agents read it from the daemon when they start. */
+/** Tells the daemon the BOSS's language; agents read it in their session brief. */
 export async function saveLanguage(language: UiLanguage): Promise<Result<UiLanguage, string>> {
   const connection = await resolveDaemonConnection();
   if (!connection.ok) return err(connection.error);

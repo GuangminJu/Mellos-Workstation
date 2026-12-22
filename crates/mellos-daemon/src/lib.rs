@@ -23,6 +23,7 @@ pub mod session_lifecycle;
 pub mod subordinate_terminal;
 mod terminal_delivery;
 pub mod unit_agent;
+mod unit_brief;
 pub mod unit_codex_app_listing;
 mod unit_conversation;
 pub mod unit_creation;

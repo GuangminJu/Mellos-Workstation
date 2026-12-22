@@ -134,16 +134,10 @@ impl Orchestrator {
             "inbox" => json!({ "messages": self.collect_inbox(principal).await? }),
             "program_activity" => {
                 let input: ProgramActivityInput = parse_input(payload)?;
-                let activity = match input.is {
-                    ReportedActivity::Working => ProgramActivity::Working,
-                    ReportedActivity::AtInput => ProgramActivity::AtInput,
-                    ReportedActivity::Failed => ProgramActivity::Failed,
-                };
-                let noted = self.terminal_of(principal)?.is_some_and(|pty_id| {
-                    self.terminal_mailboxes
-                        .program_activity_reported(&pty_id, activity)
-                });
-                json!({ "noted": noted })
+                json!({ "noted": self.program_activity_reported(principal, input.is)? })
+            }
+            "compaction" => {
+                json!({ "brief_change": self.brief_change_since_launch(principal)? })
             }
             "claude_inbox" => {
                 let input: ClaudeInboxInput = parse_input(payload)?;
@@ -192,6 +186,22 @@ impl Orchestrator {
                 .get(&principal.node_id)
                 .and_then(|live| live.active_pty_id.clone()))
         })
+    }
+
+    fn program_activity_reported(
+        &self,
+        principal: &AgentPrincipal,
+        reported: ReportedActivity,
+    ) -> Result<bool, ApiError> {
+        let activity = match reported {
+            ReportedActivity::Working => ProgramActivity::Working,
+            ReportedActivity::AtInput => ProgramActivity::AtInput,
+            ReportedActivity::Failed => ProgramActivity::Failed,
+        };
+        Ok(self.terminal_of(principal)?.is_some_and(|pty_id| {
+            self.terminal_mailboxes
+                .program_activity_reported(&pty_id, activity)
+        }))
     }
 
     /// Records where the calling agent's program takes messages.

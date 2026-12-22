@@ -69,11 +69,14 @@ running configuration stays and the error is shown in the tree snapshot (`topolo
 
 ## The session brief
 
-Before each launch Mellos writes the brief to its own data folder
-(`briefs/<workspace>/<unit>.md`), outside the project. An agent whose
-program can take standing instructions from a file at launch (Claude) reads it that way, on a
-fresh and on a continued session alike. Any other agent gets the same text as its first
-message. The brief says, in this order:
+Mellos keeps the brief in its own data folder (`briefs/<workspace>/<unit>/`), outside the
+project. An agent whose program takes standing instructions from files (Claude: `BRIEF.md`; agy:
+`AGENTS.md` and `GEMINI.md`) reads it there, on a fresh and on a continued session alike, and
+keeps it when its conversation is compacted. Any other agent (Codex) gets the same text as its
+first message. When a text on disk changes, Mellos rewrites the files of the running agents: agy
+reads them again at its next turn; Claude reads them only at launch, so it is told of the change
+when its conversation has been compacted, by when the message about the change may be gone. The
+brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;

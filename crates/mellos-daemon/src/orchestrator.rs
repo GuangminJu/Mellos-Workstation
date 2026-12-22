@@ -46,6 +46,8 @@ pub struct NodeLiveState {
     pub session_id: Option<NonEmptyText>,
     /// The agent of that last launch: only the same agent can continue its conversation.
     pub session_agent: Option<AgentKind>,
+    /// The brief as it read when the running agent was launched.
+    pub brief_at_launch: Option<NonEmptyText>,
 }
 
 impl NodeLiveState {
@@ -58,6 +60,7 @@ impl NodeLiveState {
             active_pty_id: None,
             session_id: None,
             session_agent: None,
+            brief_at_launch: None,
         }
     }
 
@@ -69,6 +72,7 @@ impl NodeLiveState {
             active_pty_id: None,
             session_id: record.session_id,
             session_agent: Some(record.agent),
+            brief_at_launch: None,
         }
     }
 }
@@ -108,6 +112,9 @@ pub struct Orchestrator {
     pub(crate) config_changed: mpsc::UnboundedSender<WorkspaceId>,
     pub(crate) workspaces: Mutex<BTreeMap<WorkspaceId, WorkspaceContext>>,
     pub(crate) boss_language: Mutex<Option<BossLanguage>>,
+    /// Held from compiling briefs to having written them, so that an older one never replaces a
+    /// newer one.
+    pub(crate) writing_briefs: Mutex<()>,
     stop_requested: tokio::sync::Notify,
     /// Held while a unit's agent is started, so that two requests for the same dormant unit
     /// start one agent.
@@ -144,6 +151,7 @@ impl Orchestrator {
             config_changed: init.config_changed,
             workspaces: Mutex::new(BTreeMap::new()),
             boss_language: Mutex::new(init.boss_language),
+            writing_briefs: Mutex::new(()),
             stop_requested: tokio::sync::Notify::new(),
             starting: tokio::sync::Mutex::new(()),
         }
@@ -369,9 +377,10 @@ impl Orchestrator {
         Ok((record, sessions.list_for_workspace(workspace_id)?))
     }
 
-    /// Takes the `.mellos` files as they are on disk now, and tells each running agent of a
-    /// change to a charter it works under or to its own instructions. When the files do not load, the running
-    /// configuration stays and the tree snapshot carries the reason.
+    /// Takes the `.mellos` files as they are on disk now, brings the briefs of the running
+    /// agents up to date, and tells each running agent of a change to a charter it works under
+    /// or to its own instructions. When the files do not load, the running configuration stays
+    /// and the tree snapshot carries the reason.
     pub fn reload_workspace(&self, workspace_id: &WorkspaceId) -> Result<(), ApiError> {
         let repo_root = self.with_workspace(workspace_id, |ws| Ok(ws.repo_root.clone()))?;
         let on_disk = load_workspace_from_disk(&repo_root);
@@ -404,6 +413,7 @@ impl Orchestrator {
             self.auth.agent_tokens().revoke_node(workspace_id, &node_id);
             let _ = self.pty_registry.shutdown_session(&pty_id);
         }
+        self.bring_briefs_up_to_date(workspace_id)?;
         for (pty_id, notice) in charter_notices {
             self.terminal_mailboxes
                 .post(&pty_id, notice, MessageOrigin::Mellos);

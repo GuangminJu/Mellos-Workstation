@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +10,6 @@ use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
 use mellos_pty::protocol::{PtyExitInfo, PtyId};
 use mellos_store::workspaces::WorkspaceId;
 use serde::{Deserialize, Serialize};
@@ -21,7 +19,6 @@ use crate::agent_start::{OpeningMessages, StartedAgent};
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
-use crate::runtime_files::atomic_write_bytes;
 use crate::security::AgentPrincipal;
 use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage, TerminalDeliveryStatus};
 use crate::unit_conversation::{ConversationRecord, UnitConversation};
@@ -63,6 +60,9 @@ struct PreparedNodeLaunch {
     new_conversation_demanded: bool,
     conversation: ConversationRecord,
     emergency_brake_active: bool,
+    /// The brief, and whether the program reads it by itself or has to be told it.
+    brief: NonEmptyText,
+    program_reads_brief: bool,
     opening: OpeningMessages,
 }
 
@@ -252,6 +252,7 @@ impl Orchestrator {
             LaunchPlan::Terminal(launch) => self.start_in_terminal(
                 &launch,
                 prep.emergency_brake_active,
+                prep.program_reads_brief,
                 prep.opening,
                 on_status_change,
             ),
@@ -300,6 +301,7 @@ impl Orchestrator {
             live.active_pty_id = Some(pty_id.clone());
             live.session_id = Some(prep.launch_id.clone());
             live.session_agent = Some(prep.agent.clone());
+            live.brief_at_launch = Some(prep.brief);
             live.runtime_state = NodeRuntimeState::Working;
             self.persist_node_session(ws, node_id, now)?;
             Ok(self.node_runtime_changed_event(ws, node_id))
@@ -315,6 +317,8 @@ impl Orchestrator {
             session.watch_exit(),
             undelivered,
         );
+        // A text that changed while the program was starting reached only the units running then.
+        self.bring_briefs_up_to_date(workspace_id)?;
         if awaits_start {
             self.ask_superior_to_start(workspace_id, node_id);
         }
@@ -370,26 +374,6 @@ impl Orchestrator {
             CodexAppListing::Listed => None,
             CodexAppListing::Unlisted => Some(self.paths.data_dir.join("codex-index")),
         }
-    }
-
-    /// Keeps the unit's brief in Mellos's own data folder, outside the project.
-    fn write_brief_file(
-        &self,
-        workspace_id: &WorkspaceId,
-        node_id: &NodeId,
-        brief: &NonEmptyText,
-    ) -> Result<PathBuf, ApiError> {
-        let brief_file = self
-            .paths
-            .data_dir
-            .join("briefs")
-            .join(workspace_id.as_str())
-            .join(format!("{}.md", node_id.as_str().replace('/', "--")));
-        if fs::read(&brief_file).ok().as_deref() != Some(brief.as_str().as_bytes()) {
-            atomic_write_bytes(&brief_file, brief.as_str().as_bytes())
-                .map_err(|err| ApiError::internal(format!("cannot write the brief: {err}")))?;
-        }
-        Ok(brief_file)
     }
 
     fn prepare_launch(
@@ -454,7 +438,11 @@ impl Orchestrator {
         };
         let adapter =
             resolve_adapter(&agent, &self.custom_agents).map_err(|err| agent_unavailable(&err))?;
-        let brief_file = self.write_brief_file(workspace_id, node_id, &brief)?;
+        let brief_files = adapter
+            .standing_brief(brief.as_str())
+            .map_err(|err| agent_unavailable(&err))?;
+        let brief_folder = self.brief_folder(workspace_id, node_id);
+        let program_reads_brief = self.write_launch_brief(&brief_folder, &brief_files)?;
         let start_mode = if !req.force_fresh_session
             && adapter.has_conversation_to_continue(&working_dir, launched_here_before)
         {
@@ -474,7 +462,7 @@ impl Orchestrator {
                     node_id: node_id.clone(),
                     launch_id: launch_id.clone(),
                     working_dir: working_dir.clone(),
-                    brief_file,
+                    brief_folder,
                     daemon_url,
                     start_mode,
                     private_codex_index: self.private_codex_index(codex_app_listing),
@@ -493,6 +481,8 @@ impl Orchestrator {
             new_conversation_demanded: req.force_fresh_session,
             conversation,
             emergency_brake_active,
+            program_reads_brief,
+            brief: brief.clone(),
             opening: OpeningMessages::of(brief, req, focus_path, image_paths, now),
         })
     }
@@ -515,38 +505,6 @@ impl Orchestrator {
             .map_err(|err| ApiError::internal(format!("failed issuing MELLOS_TOKEN: {err}")))?;
         SecretEnvVar::new("MELLOS_TOKEN", &raw_token)
             .map_err(|err| ApiError::internal(format!("invalid secret env var: {err}")))
-    }
-
-    fn compile_node_session_brief(
-        &self,
-        ws: &WorkspaceContext,
-        node_id: &NodeId,
-    ) -> Result<NonEmptyText, ApiError> {
-        let superior_charters = ws
-            .config
-            .topology
-            .ancestors_of(node_id)
-            .into_iter()
-            .filter_map(|superior| {
-                let charter = ws.config.charters.get(&superior)?.clone();
-                Some((superior, charter))
-            })
-            .collect();
-        let brief = compile_session_brief(
-            &ws.config.topology,
-            &BriefInput {
-                project_name: ws.config.project.name.clone(),
-                node_id: node_id.clone(),
-                node_charter: ws.config.charters.get(node_id).cloned(),
-                node_instructions: ws.config.instructions.get(node_id).cloned(),
-                superior_charters,
-                mellos_command: format!("\"{}\"", self.mellos_bin.display()),
-                boss_language: self.boss_language(),
-            },
-        )
-        .map_err(|err| ApiError::internal(format!("session brief failed: {err}")))?;
-        NonEmptyText::parse(&brief)
-            .map_err(|err| ApiError::internal(format!("session brief is empty: {err}")))
     }
 }
 

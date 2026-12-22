@@ -1,0 +1,186 @@
+//! A unit's session brief: compiling it from the texts on disk, keeping the files its program
+//! reads it from current, and what a program that read an older one is told.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mellos_adapters::adapter::{BriefFile, resolve_adapter};
+use mellos_core::data::node::NodeId;
+use mellos_core::data::text::NonEmptyText;
+use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
+use mellos_store::workspaces::WorkspaceId;
+
+use crate::api_error::ApiError;
+use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
+use crate::runtime_files::atomic_write_bytes;
+use crate::security::AgentPrincipal;
+
+/// Makes `folder` hold `files` and nothing else: a unit whose agent was changed has those of
+/// the agent before.
+fn sync_brief_folder(folder: &Path, files: &[BriefFile]) -> std::io::Result<()> {
+    fs::create_dir_all(folder)?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if !files.iter().any(|file| entry.file_name() == file.name) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    for file in files {
+        let path = folder.join(file.name);
+        if fs::read(&path).ok().as_deref() != Some(file.text.as_bytes()) {
+            atomic_write_bytes(&path, file.text.as_bytes()).map_err(std::io::Error::other)?;
+        }
+    }
+    Ok(())
+}
+
+impl Orchestrator {
+    /// Outside the project, in Mellos's own data folder.
+    pub(crate) fn brief_folder(&self, workspace_id: &WorkspaceId, node_id: &NodeId) -> PathBuf {
+        self.paths
+            .data_dir
+            .join("briefs")
+            .join(workspace_id.as_str())
+            .join(node_id.as_str().replace('/', "--"))
+    }
+
+    pub(crate) fn compile_node_session_brief(
+        &self,
+        ws: &WorkspaceContext,
+        node_id: &NodeId,
+    ) -> Result<NonEmptyText, ApiError> {
+        let superior_charters = ws
+            .config
+            .topology
+            .ancestors_of(node_id)
+            .into_iter()
+            .filter_map(|superior| {
+                let charter = ws.config.charters.get(&superior)?.clone();
+                Some((superior, charter))
+            })
+            .collect();
+        let brief = compile_session_brief(
+            &ws.config.topology,
+            &BriefInput {
+                project_name: ws.config.project.name.clone(),
+                node_id: node_id.clone(),
+                node_charter: ws.config.charters.get(node_id).cloned(),
+                node_instructions: ws.config.instructions.get(node_id).cloned(),
+                superior_charters,
+                mellos_command: format!("\"{}\"", self.mellos_bin.display()),
+                boss_language: self.boss_language(),
+            },
+        )
+        .map_err(|err| ApiError::internal(format!("session brief failed: {err}")))?;
+        NonEmptyText::parse(&brief)
+            .map_err(|err| ApiError::internal(format!("session brief is empty: {err}")))
+    }
+
+    /// Writes the brief a unit's agent is about to be launched with. Answers whether its program
+    /// reads it from there.
+    pub(crate) fn write_launch_brief(
+        &self,
+        folder: &Path,
+        files: &[BriefFile],
+    ) -> Result<bool, ApiError> {
+        let _writing = self
+            .writing_briefs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sync_brief_folder(folder, files)
+            .map_err(|err| ApiError::internal(format!("cannot write the brief: {err}")))?;
+        Ok(!files.is_empty())
+    }
+
+    /// Makes the brief files of the running agents read as the texts on disk make them now.
+    pub(crate) fn bring_briefs_up_to_date(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<(), ApiError> {
+        let _writing = self
+            .writing_briefs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let running = self.with_workspace(workspace_id, |ws| {
+            Ok(ws
+                .nodes_runtime
+                .iter()
+                .filter(|(_, live)| live.active_pty_id.is_some())
+                .filter_map(|(unit, live)| {
+                    let agent = live.session_agent.clone()?;
+                    Some((
+                        unit.clone(),
+                        agent,
+                        self.compile_node_session_brief(ws, unit),
+                    ))
+                })
+                .collect::<Vec<_>>())
+        })?;
+        for (unit, agent, brief) in running {
+            let written = brief.map_err(|err| err.message).and_then(|brief| {
+                let files = resolve_adapter(&agent, &self.custom_agents)
+                    .and_then(|adapter| adapter.standing_brief(brief.as_str()))
+                    .map_err(|err| err.to_string())?;
+                sync_brief_folder(&self.brief_folder(workspace_id, &unit), &files)
+                    .map_err(|err| err.to_string())
+            });
+            if let Err(err) = written {
+                eprintln!("mellosd: the brief of '{unit}' stays as it was: {err}");
+            }
+        }
+        Ok(())
+    }
+
+    /// What an agent whose program reads its brief once, at launch, is told when its
+    /// conversation has been compacted: the notices of changed texts may be gone from it by
+    /// then, and the brief it still holds is the one from the launch. `None` when that brief
+    /// reads as it does now.
+    pub(crate) fn brief_change_since_launch(
+        &self,
+        principal: &AgentPrincipal,
+    ) -> Result<Option<String>, ApiError> {
+        let node_id = &principal.node_id;
+        self.with_workspace(&principal.workspace_id, |ws| {
+            let live = ws
+                .nodes_runtime
+                .get(node_id)
+                .ok_or_else(|| node_not_found(node_id))?;
+            let now = self.compile_node_session_brief(ws, node_id)?;
+            Ok((live.brief_at_launch.as_ref() != Some(&now)).then(|| {
+                format!(
+                    "Your session brief has changed since this session started; the one in your \
+                     instructions is the old one. The files in this folder are your brief as it \
+                     reads now and replace it. Read them before you go on: {}",
+                    self.brief_folder(&ws.id, node_id).display()
+                )
+            }))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_holds_the_files_of_the_present_agent_only() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = |name, text: &str| BriefFile {
+            name,
+            text: text.to_owned(),
+        };
+        let before = [file("AGENTS.md", "old"), file("GEMINI.md", "")];
+        sync_brief_folder(folder.path(), &before).expect("written");
+        sync_brief_folder(folder.path(), &[file("BRIEF.md", "new")]).expect("written");
+
+        let names: Vec<_> = fs::read_dir(folder.path())
+            .expect("folder")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, ["BRIEF.md"]);
+        assert_eq!(
+            fs::read_to_string(folder.path().join("BRIEF.md")).expect("brief"),
+            "new"
+        );
+    }
+}

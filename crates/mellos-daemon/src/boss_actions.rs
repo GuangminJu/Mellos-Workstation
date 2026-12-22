@@ -226,7 +226,7 @@ impl Orchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Records the BOSS's language. Agents read it in the brief when they start.
+    /// Records the BOSS's language, which agents read in their brief.
     pub fn set_boss_language(&self, language: BossLanguage) -> Result<(), ApiError> {
         self.paths
             .save_boss_language(language)
@@ -235,7 +235,15 @@ impl Orchestrator {
             .boss_language
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(language);
-        Ok(())
+        let open: Vec<WorkspaceId> = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        open.iter()
+            .try_for_each(|workspace_id| self.bring_briefs_up_to_date(workspace_id))
     }
 }
 

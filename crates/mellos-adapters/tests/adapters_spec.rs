@@ -19,7 +19,7 @@ fn request(start_mode: SessionStartMode) -> LaunchRequest {
         node_id: NodeId::parse("source/game-core").unwrap(),
         launch_id: NonEmptyText::parse("launch_01").unwrap(),
         working_dir: PathBuf::from("C:/Projects/AGame/Source/GameCore"),
-        brief_file: PathBuf::from("C:/Projects/AGame/Source/GameCore/.mellos/BRIEF.md"),
+        brief_folder: PathBuf::from("C:/Data/briefs/source--game-core"),
         daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
         start_mode,
         private_codex_index: None,
@@ -218,4 +218,36 @@ fn claude_names_a_directorys_conversation_folder_the_way_claude_does() {
         claude_project_folder(std::path::Path::new(r"D:\GTA7\Simulation")),
         "D--GTA7-Simulation"
     );
+}
+
+#[test]
+fn agy_and_claude_read_the_brief_from_files_and_codex_is_told_it() {
+    let brief = "# Brief\n\n- one rule\n";
+    let agy = AgyAdapter::default().standing_brief(brief).unwrap();
+    assert_eq!(agy[0].text, brief);
+    assert_eq!(agy[1].text, "");
+    assert_eq!(
+        ClaudeAdapter::default().standing_brief(brief).unwrap()[0].text,
+        brief
+    );
+    assert_eq!(
+        CodexAdapter::default().standing_brief(brief).unwrap(),
+        Vec::new()
+    );
+}
+
+#[test]
+fn a_brief_longer_than_one_agy_rule_file_is_parted_at_a_line_and_one_longer_than_two_is_refused() {
+    let line = "章程的一行\n";
+    let long = line.repeat(30_000 / line.len());
+    let files = AgyAdapter::default().standing_brief(&long).unwrap();
+    assert!(files.iter().all(|file| file.text.len() <= 24_000));
+    let rest = files[1].text.split_once("\n\n").unwrap().1;
+    assert_eq!(format!("{}{rest}", files[0].text), long);
+
+    let too_long = line.repeat(50_000 / line.len());
+    assert!(matches!(
+        AgyAdapter::default().standing_brief(&too_long),
+        Err(AdapterError::BriefTooLong { .. })
+    ));
 }

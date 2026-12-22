@@ -92,6 +92,10 @@ pub enum ToolCommand {
         #[arg(value_enum)]
         is: ReportedActivity,
     },
+    /// Run by Claude Code when it has compacted the conversation: prints, for Claude to read,
+    /// that the unit's brief has changed since the launch, and nothing when it has not.
+    #[command(hide = true)]
+    ReportCompaction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +189,10 @@ impl From<ToolCommand> for ToolInvocation {
                     "socket": std::env::var("CLAUDE_CODE_MESSAGING_SOCKET").unwrap_or_default(),
                     "token": std::env::var("CLAUDE_CODE_MESSAGING_TOKEN").unwrap_or_default(),
                 }),
+            },
+            ToolCommand::ReportCompaction => Self {
+                tool_name: "compaction",
+                payload: json!({}),
             },
             ToolCommand::GetTree => Self {
                 tool_name: "get_tree",

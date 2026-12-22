@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
+    AdapterError, AgentAdapter, BriefFile, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
     SessionStartMode, TerminalLaunch,
 };
 
@@ -15,8 +15,15 @@ use crate::adapter::{
 /// the system prompt of a fresh and of a continued session alike, `--settings` takes settings
 /// for this session only.
 ///
-/// A `SessionStart` hook is a command Claude runs when a session starts, resumes or is
-/// cleared, in Git Bash, with the session's inbox (`CLAUDE_CODE_MESSAGING_SOCKET` and
+/// Claude keeps the system prompt of a conversation's first request and sends it again after a
+/// resume even when the file reads differently by then; `--system-prompt-snapshot off` makes
+/// each launch read the file. A running session does not read it again, not even when it
+/// compacts the conversation (tried with 2.1), so a `SessionStart` hook with the matcher
+/// `compact` tells it when the brief has changed. Claude cuts what a hook prints at 10,000
+/// characters, less than most briefs, so the hook names the folder instead of printing them.
+///
+/// A `SessionStart` hook is a command Claude runs when a session starts, resumes, is cleared
+/// or has compacted its conversation, in Git Bash, with the session's inbox (`CLAUDE_CODE_MESSAGING_SOCKET` and
 /// `_TOKEN`) in its environment; what it prints is added to what the agent reads.
 ///
 /// Claude Code 2.1 opens a fresh session at the input prompt when two things are on record in
@@ -36,10 +43,13 @@ pub struct ClaudeAdapter {
     home: Option<PathBuf>,
 }
 
+const BRIEF_FILE: &str = "BRIEF.md";
+
 /// The commands Claude runs for this session: at its start it reports its inbox, and at the
 /// start and each kind of end of a turn it says what it is doing. A turn ends in `Stop`, in
 /// `Interrupt` when Esc cut it short, or in `StopFailure` when a request to the model failed;
-/// a session that starts, resumes or is cleared stands at its input line.
+/// a session that starts, resumes or is cleared stands at its input line, and one that
+/// compacted its conversation asks whether its brief has changed.
 fn session_hooks(mellos_program: &Path) -> serde_json::Value {
     let mellos = mellos_program.display().to_string().replace('\\', "/");
     let run = |arguments: &str| {
@@ -53,6 +63,7 @@ fn session_hooks(mellos_program: &Path) -> serde_json::Value {
         "SessionStart": [
             { "hooks": run("report-claude-inbox")[0]["hooks"] },
             { "matcher": "startup|resume|clear", "hooks": run(at_input)[0]["hooks"] },
+            { "matcher": "compact", "hooks": run("report-compaction")[0]["hooks"] },
         ],
         "UserPromptSubmit": run("report-program-activity working"),
         "Stop": run(at_input),
@@ -142,6 +153,13 @@ impl AgentAdapter for ClaudeAdapter {
         })
     }
 
+    fn standing_brief(&self, brief: &str) -> Result<Vec<BriefFile>, AdapterError> {
+        Ok(vec![BriefFile {
+            name: BRIEF_FILE,
+            text: brief.to_owned(),
+        }])
+    }
+
     fn plan_launch(
         &self,
         request: &LaunchRequest,
@@ -151,7 +169,9 @@ impl AgentAdapter for ClaudeAdapter {
             "--permission-mode".to_owned(),
             "bypassPermissions".to_owned(),
             "--append-system-prompt-file".to_owned(),
-            request.brief_file.display().to_string(),
+            request.brief_folder.join(BRIEF_FILE).display().to_string(),
+            "--system-prompt-snapshot".to_owned(),
+            "off".to_owned(),
         ];
         if request.start_mode == SessionStartMode::ContinueLastInDir {
             args.push("--continue".to_owned());
@@ -177,7 +197,6 @@ impl AgentAdapter for ClaudeAdapter {
                 session_token,
             ),
             starts_at_prompt: self.starts_at_prompt(&request.working_dir, request.start_mode),
-            reads_brief_file: true,
         }))
     }
 }
