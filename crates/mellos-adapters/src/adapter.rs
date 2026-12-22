@@ -12,6 +12,9 @@ use crate::claude::ClaudeAdapter;
 use crate::codex::{CodexAdapter, CodexAppServerLaunch};
 use crate::generic::{CustomAgentRegistry, GenericAdapter};
 
+/// Tells the `mellos` command in a unit's session which directory is the unit's.
+pub const UNIT_DIR_ENV: &str = "MELLOS_UNIT_DIR";
+
 /// Structured failure returned by adapter planning, launch preparation, or boundary parsing.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AdapterError {
@@ -159,7 +162,8 @@ pub struct LaunchSpec {
 
 impl LaunchSpec {
     /// Attaches the environment the `mellos` command reads when the agent calls a tool:
-    /// `MELLOS_MODULE_ID`, `MELLOS_LAUNCH_ID`, `MELLOS_DAEMON_URL` and the redacted `MELLOS_TOKEN`.
+    /// `MELLOS_MODULE_ID`, `MELLOS_UNIT_DIR`, `MELLOS_LAUNCH_ID`, `MELLOS_DAEMON_URL` and the
+    /// redacted `MELLOS_TOKEN`.
     #[must_use]
     pub fn with_mellos_env(
         mut self,
@@ -170,6 +174,10 @@ impl LaunchSpec {
     ) -> Self {
         self.env
             .insert("MELLOS_MODULE_ID".to_owned(), node_id.as_str().to_owned());
+        self.env.insert(
+            UNIT_DIR_ENV.to_owned(),
+            self.working_dir.display().to_string(),
+        );
         self.env
             .insert("MELLOS_LAUNCH_ID".to_owned(), launch_id.as_str().to_owned());
         self.env.insert(

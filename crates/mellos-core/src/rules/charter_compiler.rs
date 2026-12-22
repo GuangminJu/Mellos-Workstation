@@ -26,6 +26,9 @@ pub struct BriefInput {
     pub mellos_command: String,
     /// `None` when the BOSS has not chosen a language; the agent is then told nothing about it.
     pub boss_language: Option<BossLanguage>,
+    /// The files of the Mellos Coding cases. Empty when Mellos runs without its building
+    /// practice; the agent is then told nothing about it.
+    pub coding_case_files: Vec<String>,
 }
 
 /// Where the unit stands in the tree, which decides the parts of the brief it gets.
@@ -226,6 +229,48 @@ fn write_conventions(out: &mut String, place: Place, mellos: &str) {
     write_talking(out, place, mellos);
 }
 
+fn write_building(out: &mut String, case_files: &[String], mellos: &str) {
+    if case_files.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n## How software is built here\n\n\
+         This holds for every unit that designs, writes or reviews software, whichever agent \
+         runs it. When the work in front of you is something else, skip it.\n\n\
+         Build from the bottom up: first the parts that depend on nothing, each complete and \
+         checked, then what stands on them. A part never depends on something above it.\n\n\
+         **Mellos Coding, how code is designed.** Before you write, change or review code, read \
+         all of these files, once, and again after your conversation has been compacted:\n"
+    );
+    for file in case_files {
+        let _ = writeln!(out, "- `{file}`");
+    }
+    let _ = writeln!(
+        out,
+        "\nThey are worked cases of the design the BOSS wants. They are in C++; in another \
+         language keep the principles, not the C++ idioms. Where your code has to depart from a \
+         case, say why in a comment at that place. When your session also names Mellos Coding \
+         files somewhere else, they are the same cases: read one set.\n\n\
+         **Mellos Mapping, how a design is kept in view.** For work that spans several modules \
+         or takes more than about an hour, keep a map of the design: its parts in layers, the \
+         most basic at the bottom, and what each part stands on.\n\n\
+         - Look first at what is there: `{mellos} map read`. Continue the page of the same work; \
+         a new conversation is no reason for a new page. Different work gets a page of its own: \
+         name it with `page` in every call.\n\
+         - Before you write code, put the whole intended design on the page with `map declare`. \
+         A design that is wrong is cheapest to change there.\n\
+         - With `map update`, mark a part `in-progress` when you start it, `done` with the \
+         evidence when its check has passed, and `regressed` when it breaks. Never mark `done` \
+         what you have not checked.\n\
+         - The input of these commands is JSON, given with `--input <file>`, or with `--input -` \
+         from the standard input. `{mellos} map declare --schema` prints what `declare` takes; \
+         the same goes for `read`, `view`, `update`, `batch` and `remove`.\n\
+         - The map is kept in `.mellos/pages` of your directory. Use these commands even when \
+         your session has `mmap_` tools of its own, and open no pane or window for the map."
+    );
+}
+
 fn write_judging(out: &mut String) {
     let _ = writeln!(
         out,
@@ -368,6 +413,7 @@ pub fn compile_session_brief(
     write_exchange(&mut out);
     write_charters(&mut out, input);
     write_conventions(&mut out, place, &input.mellos_command);
+    write_building(&mut out, &input.coding_case_files, &input.mellos_command);
 
     if let Some(language) = input.boss_language {
         let _ = writeln!(out, "\n## The BOSS\n\n- {}", language.agent_instruction());

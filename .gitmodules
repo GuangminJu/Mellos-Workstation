@@ -1,0 +1,6 @@
+[submodule "practice/mellos-coding"]
+	path = practice/mellos-coding
+	url = https://github.com/GuangminJu/mellos-coding.git
+[submodule "practice/mellos-mapping"]
+	path = practice/mellos-mapping
+	url = https://github.com/GuangminJu/mellos-mapping.git

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mellos_adapters::adapter::{BriefFile, resolve_adapter};
+use mellos_adapters::building_practice::BuildingPractice;
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
@@ -59,6 +60,16 @@ impl Orchestrator {
                 Some((superior, charter))
             })
             .collect();
+        let practice = BuildingPractice::beside(&self.mellos_bin).map_err(|err| {
+            ApiError::internal(format!("cannot read the building practice: {err}"))
+        })?;
+        let coding_case_files = practice.map_or_else(Vec::new, |practice| {
+            practice
+                .case_files()
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect()
+        });
         let brief = compile_session_brief(
             &ws.config.topology,
             &BriefInput {
@@ -69,6 +80,7 @@ impl Orchestrator {
                 superior_charters,
                 mellos_command: format!("\"{}\"", self.mellos_bin.display()),
                 boss_language: self.boss_language(),
+                coding_case_files,
             },
         )
         .map_err(|err| ApiError::internal(format!("session brief failed: {err}")))?;

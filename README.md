@@ -31,7 +31,7 @@
 
 ## 构建与检查
 
-需要 Rust（edition 2024）、Node.js 与 pnpm。
+需要 Rust（edition 2024）、Git、Node.js 20.12 以上与 pnpm。
 
 ```powershell
 cargo build --workspace
@@ -100,6 +100,16 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 | `set-agent` | 换直属下级用的 Agent |
 | `read-screen` / `press-keys` / `confirm-started` | 看直属下级的屏幕、在里面按键或打字、确认它已过了启动画面 |
 | `get-tree` | 看整棵单元树 |
+| `map` | 看或改自己这个单元的设计地图（见“单元怎么写软件”） |
+
+### 单元怎么写软件
+
+凡是要设计、写或评审代码的单元，不管用哪种 Agent，启动说明里都要求它这样做：
+
+- **[Mellos Coding](https://github.com/GuangminJu/mellos-coding)：** 动手写代码前读完全部设计案例。
+- **[Mellos Mapping](https://github.com/GuangminJu/mellos-mapping)：** 跨几个模块或要做一小时以上的工作，先用 `mellos map` 画出整个设计，再从最底层做起，验证过才标成完成。地图存在这个单元的 `.mellos/pages/` 里，在单元目录运行 `mmap` 可以看（需要另外装 Mellos Mapping）。
+
+两者随 Mellos 一起安装，放在安装目录的 `practice\` 下，只给单元用，不会装进你自己的 Claude Code、Codex 或 agy。版本由仓库里的 git 子模块固定，要更新就更新子模块再重新安装。地图服务只在每次运行命令时启动，不常驻。
 
 ## 项目里的文件
 

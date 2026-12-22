@@ -1,5 +1,7 @@
 # Builds Mellos Workstation in release mode and installs it for the current user:
-# the programs side by side in one folder, plus the Explorer right-click entry.
+# the programs side by side in one folder, plus the Explorer right-click entry and the
+# "practice" folder: the Mellos Coding cases and the Mellos Mapping server the units build
+# software with, at the commits this repository pins as submodules.
 # Run again to update. No administrator rights needed.
 #
 # An update redoes only what changed: the interface is rebuilt when its sources differ from
@@ -24,6 +26,7 @@ function Invoke-Step([string]$Dir, [string]$Exe, [string[]]$Arguments) {
     }
 }
 
+Invoke-Step $repo 'git' @('submodule', 'update', '--init', '--depth', '1')
 Invoke-Step $repo 'cargo' @('build', '--release', '-p', 'mellos-cli', '-p', 'mellos-daemon')
 
 # The desktop program embeds the built interface, so a rebuilt interface also rebuilds the
@@ -87,6 +90,20 @@ foreach ($program in $changed) {
     Wait-Replaceable (Join-Path $InstallDir (Split-Path -Leaf $program))
     Copy-Item -Force -Destination $InstallDir -Path $program
 }
+
+# Prepared beside the installed one and then swapped in, so a folder that is there is complete.
+$practice = Join-Path $InstallDir 'practice'
+$prepared = "$practice.new"
+if (Test-Path $prepared) { Remove-Item -Recurse -Force $prepared }
+New-Item -ItemType Directory "$prepared\mapping" | Out-Null
+Copy-Item -Recurse "$repo\practice\mellos-mapping\dist" "$prepared\mapping\dist"
+Copy-Item "$repo\practice\mellos-mapping\package.json" "$prepared\mapping"
+Invoke-Step $repo 'node' @('scripts/bundle-cases.mjs', "$prepared\coding")
+$replaced = "$practice.old"
+if (Test-Path $replaced) { Remove-Item -Recurse -Force $replaced }
+if (Test-Path $practice) { Move-Item $practice $replaced }
+Move-Item $prepared $practice
+if (Test-Path $replaced) { Remove-Item -Recurse -Force $replaced }
 
 & "$InstallDir\mellos.exe" shell-install
 if ($LASTEXITCODE -ne 0) { throw "shell-install failed with exit code $LASTEXITCODE" }

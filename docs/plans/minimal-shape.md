@@ -62,7 +62,7 @@ the unit may write it in its own directory; a superior that wants something of a
 tells it in a message.
 
 These are all the keys there are. A key or section that is not listed here is an error naming
-the key and the file; every unit has an agent. Mellos reads no other file under `.mellos`.
+the key and the file; every unit has an agent. Mellos itself reads no other file under `.mellos`.
 
 A change to these files on disk takes effect by itself. If the changed files do not load, the
 running configuration stays and the error is shown in the tree snapshot (`topology_error`).
@@ -95,6 +95,10 @@ brief says, in this order:
   assignments, `tell_peer` for what a peer should know now; answer what you can answer yourself, and pass up what you cannot, with your own
   view attached; the root asks the BOSS in its terminal;
 - to call `report_status`, with a line on what it is doing, when that changes;
+- how software is built, for the units whose work it is: the files of the Mellos Coding cases,
+  to be read before writing code, and `mellos map`, which keeps a map of the design (Mellos
+  Mapping) in the unit's `.mellos/pages`. The same for every agent; both come with Mellos and
+  are not installed into the person's own agents. Left out when they are not installed;
 - the BOSS profile lines (language) from `BossLanguage::agent_instruction`;
 - that an emergency stop message means stop and wait for the BOSS;
 - the path of the `mellos` command.

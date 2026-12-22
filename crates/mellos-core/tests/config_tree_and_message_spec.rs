@@ -201,6 +201,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             superior_charters: vec![(id("root"), "Ship the game.".to_owned())],
             mellos_command: "\"C:/bin/mellos.exe\"".to_owned(),
             boss_language: None,
+            coding_case_files: vec!["C:/bin/practice/coding/cases.1.md".to_owned()],
         },
     )
     .unwrap();
@@ -216,6 +217,8 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
         "Your peers, the other units under your superior, are: `ui` (Unit ui) in `Source/UI`.",
         "\"C:/bin/mellos.exe\" tell-peer",
         "emergency stop",
+        "- `C:/bin/practice/coding/cases.1.md`",
+        "`\"C:/bin/mellos.exe\" map read`",
     ] {
         assert!(
             brief.contains(expected),
@@ -233,9 +236,11 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             superior_charters: Vec::new(),
             mellos_command: "mellos".to_owned(),
             boss_language: None,
+            coding_case_files: Vec::new(),
         },
     )
     .unwrap();
     assert!(root_brief.contains("Your superior is the BOSS"));
     assert!(!root_brief.contains("tell-superior"));
+    assert!(!root_brief.contains("How software is built here"));
 }

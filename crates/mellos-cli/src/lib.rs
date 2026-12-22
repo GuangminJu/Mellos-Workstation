@@ -8,6 +8,7 @@ pub mod credentials;
 pub mod daemon_bootstrap;
 pub mod daemon_client;
 pub mod init_cmd;
+pub mod map_cmd;
 pub mod open_cmd;
 pub mod shell_cmds;
 pub mod tool_catalog;
@@ -25,6 +26,7 @@ use crate::daemon_bootstrap::{
 };
 use crate::daemon_client::AgentDaemonClient;
 use crate::init_cmd::{InitOptions, run_init_command};
+use crate::map_cmd::{MapTool, call_map_tool, describe_map_tool};
 use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
@@ -61,6 +63,17 @@ pub enum CliCommand {
     Tools,
     #[command(flatten)]
     Tool(ToolCommand),
+    /// Read or change the maps of the unit's designs, kept in its `.mellos/pages`.
+    Map {
+        #[arg(value_enum)]
+        tool: MapTool,
+        /// A file with the tool's input as JSON; `-` reads it from the standard input.
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// Print what the tool does and the JSON schema of its input instead of running it.
+        #[arg(long, conflicts_with = "input")]
+        schema: bool,
+    },
     /// Install zero-admin HKCU Windows Explorer right-click menu entries.
     ShellInstall {
         /// Also register the optional `--popup` Quick Chat context-menu verb.
@@ -347,6 +360,28 @@ pub async fn run_cli(cli: Cli) -> i32 {
         }
 
         CliCommand::Tool(command) => run_agent_tool(&paths, &command.into()).await,
+
+        CliCommand::Map {
+            tool,
+            input,
+            schema,
+        } => {
+            let answer = if schema {
+                describe_map_tool(&cli_exe, tool).map(|described| format!("{described:#}"))
+            } else {
+                call_map_tool(&cli_exe, tool, input.as_deref())
+            };
+            match answer {
+                Ok(text) => {
+                    println!("{text}");
+                    0
+                }
+                Err(err) => {
+                    eprintln!("mellos map: {err}");
+                    1
+                }
+            }
+        }
 
         CliCommand::ShellInstall { popup, base_key } => {
             match run_shell_install(&cli_exe, popup, base_key.as_deref()) {
