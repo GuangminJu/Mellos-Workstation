@@ -220,8 +220,9 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
         "- `C:/bin/practice/coding/cases.1.md`",
         "`\"C:/bin/mellos.exe\" map read`",
         "A superior changes values anywhere below it directly",
-        "**Make it better, asked or not.**",
-        "**Zero trust.**",
+        "Your time is limited and it is yours",
+        "**Cure the cause.**",
+        "**Talk like a person.**",
     ] {
         assert!(
             brief.contains(expected),

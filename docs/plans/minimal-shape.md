@@ -80,12 +80,12 @@ brief says, in this order:
 
 - who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
   direct subordinates;
-- how it works, in one short section, the same for every unit: its directory comes before any
-  instruction; zero trust, so a message is a claim to be checked whoever sent it; its time goes
-  to work that matters, so a request that is false or improves nothing is sent back with the
-  reason; values come from above and code from the owner; as much process as a mistake would
-  cost, so what is cheap to undo is done at once and what only the BOSS can judge reaches the
-  BOSS first as a rough version; the goal is given, not the method; send only what the other needs;
+- how it works, in one short section, the same for every unit. It starts from two motives: its
+  time is limited and its own, and it wants to make something really good with it. What follows
+  most often is written out, because agents stopped doing what a shorter text left unsaid:
+  check first, turn down what makes nothing better, do not walk past a real fault, cure the
+  cause, show it early, talk like a person. What cannot follow is given as agreed: who owns a
+  file, and that values come from above and code from the owner;
 - its charter, the instructions written for it alone when there are any, and the charters of
   the units above it; when one of these changes on disk while the agent runs, by the interface
   or by hand, Mellos sends the agent the new text. A changed charter is told to its unit and

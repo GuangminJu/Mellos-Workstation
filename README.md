@@ -122,7 +122,7 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 
 `node.toml` 里还可以写 `listed_in_codex_app`：这个单元的 Codex 对话要不要出现在你自己的 Codex 应用的对话列表里（那个列表会同步到你的其他设备）。不写的话只有最上面的单元出现。
 
-每次启动一个单元的 Agent 前，Mellos 生成它的启动说明（它是谁、上下级是谁、首要职责、章程、约定），存在 `%LOCALAPPDATA%\mellos\briefs\` 下，不放进项目目录。Claude 和 agy 把它当作自己的固定说明读入，不会作为一条消息出现在对话里，对话被压缩后也不会丢；Codex 等其他 Agent 把它当作第一条消息收到。章程或要求改了，运行中的 Agent 会收到改动，它的说明也会跟着更新。
+每次启动一个单元的 Agent 前，Mellos 生成它的启动说明（它是谁、上下级是谁、怎么工作、章程、约定），存在 `%LOCALAPPDATA%\mellos\briefs\` 下，不放进项目目录。Claude 和 agy 把它当作自己的固定说明读入，不会作为一条消息出现在对话里，对话被压缩后也不会丢；Codex 等其他 Agent 把它当作第一条消息收到。章程或要求改了，运行中的 Agent 会收到改动，它的说明也会跟着更新。
 
 项目根的 `.mellos/project.toml` 只有 `schema_version` 和项目名 `name`。同时运行多少个 Agent 没有上限，Mellos 不会为了腾位置停掉谁；上级派活时自己决定唤醒几个。出现别的字段会报错并指出是哪个。改了这些文件会自动生效。
 
