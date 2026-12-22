@@ -59,6 +59,11 @@ const BRIEF_FILE: &str = "BRIEF.md";
 /// 32-bit number, which allows 24 days.
 const WAITER_SECONDS: u32 = 2_000_000;
 
+/// From how many tokens on Claude asks, before it continues an old conversation, whether to go
+/// on from a summary; the unit would stand at that question unseen. Not in Claude's documents;
+/// tried with 2.1.355. A unit goes on with its whole conversation.
+const RESUME_QUESTION_TOKENS: &str = "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD";
+
 /// The commands Claude runs for this session. At the start and each kind of end of a turn it
 /// says what it is doing. A turn ends in `Stop`, in
 /// `Interrupt` when Esc cut it short, or in `StopFailure` when a request to the model failed;
@@ -221,7 +226,7 @@ impl AgentAdapter for ClaudeAdapter {
             program: self.program.clone(),
             args,
             working_dir: request.working_dir.clone(),
-            env: BTreeMap::new(),
+            env: BTreeMap::from([(RESUME_QUESTION_TOKENS.to_owned(), "1000000000".to_owned())]),
             secret_env: Vec::new(),
         };
         Ok(LaunchPlan::Terminal(TerminalLaunch {
