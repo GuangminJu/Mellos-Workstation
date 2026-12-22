@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api_error::{ApiError, ApiErrorCode};
-use crate::claude_inbox::ClaudeInbox;
+use crate::collect_call::COLLECT_CALL;
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::{Orchestrator, node_not_found};
 use crate::security::AgentPrincipal;
 use crate::unit_creation::NewUnitRequest;
+use crate::waiting_messages::TurnNews;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentToolResponse {
@@ -40,9 +41,8 @@ struct UnitInput {
 }
 
 #[derive(Deserialize)]
-struct ClaudeInboxInput {
-    socket: String,
-    token: String,
+struct WaitInput {
+    turn: TurnNews,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +73,8 @@ struct ProgramActivityInput {
 enum ReportedActivity {
     Working,
     AtInput,
+    /// At its input line, because a person broke the turn off.
+    Interrupted,
     Failed,
 }
 
@@ -89,21 +91,18 @@ impl Orchestrator {
         let result = match tool_name {
             "tell_superior" => {
                 let input: TellSuperiorInput = parse_input(payload)?;
-                let message = self
-                    .tell_superior(workspace_id, caller, message_body(&input.body)?)
-                    .await?;
+                let message =
+                    self.tell_superior(workspace_id, caller, message_body(&input.body)?)?;
                 json!({ "message": message })
             }
             "tell_subordinate" => {
                 let (to, body) = addressed_message(payload)?;
-                let message = self
-                    .tell_subordinate(workspace_id, caller, &to, body)
-                    .await?;
+                let message = self.tell_subordinate(workspace_id, caller, &to, body)?;
                 json!({ "message": message })
             }
             "tell_peer" => {
                 let (to, body) = addressed_message(payload)?;
-                let message = self.tell_peer(workspace_id, caller, &to, body).await?;
+                let message = self.tell_peer(workspace_id, caller, &to, body)?;
                 json!({ "message": message })
             }
             "read_screen" => {
@@ -139,11 +138,9 @@ impl Orchestrator {
             "compaction" => {
                 json!({ "brief_change": self.brief_change_since_launch(principal)? })
             }
-            "claude_inbox" => {
-                let input: ClaudeInboxInput = parse_input(payload)?;
-                let inbox = ClaudeInbox::parse(&input.socket, &input.token)
-                    .map_err(|err| ApiError::invalid_request(err.to_string()))?;
-                json!({ "opened": self.program_inbox_opened(principal, inbox)? })
+            "wait_for_messages" => {
+                let input: WaitInput = parse_input(payload)?;
+                json!({ "call": self.wait_for_call(principal, input.turn).await? })
             }
             "create_unit" => {
                 let input: NewUnitRequest = parse_input(payload)?;
@@ -178,7 +175,6 @@ impl Orchestrator {
         })
     }
 
-    /// Hands the calling agent the messages that wait for it, as they are to be read.
     fn terminal_of(&self, principal: &AgentPrincipal) -> Result<Option<PtyId>, ApiError> {
         self.with_workspace(&principal.workspace_id, |ws| {
             Ok(ws
@@ -195,26 +191,35 @@ impl Orchestrator {
     ) -> Result<bool, ApiError> {
         let activity = match reported {
             ReportedActivity::Working => ProgramActivity::Working,
-            ReportedActivity::AtInput => ProgramActivity::AtInput,
+            ReportedActivity::AtInput | ReportedActivity::Interrupted => ProgramActivity::AtInput,
             ReportedActivity::Failed => ProgramActivity::Failed,
         };
         Ok(self.terminal_of(principal)?.is_some_and(|pty_id| {
+            if matches!(reported, ReportedActivity::Interrupted) {
+                self.terminal_mailboxes.turn_interrupted(&pty_id);
+            }
             self.terminal_mailboxes
                 .program_activity_reported(&pty_id, activity)
         }))
     }
 
-    /// Records where the calling agent's program takes messages.
-    fn program_inbox_opened(
+    /// Answers when messages wait for the calling agent, with what to tell it; `None` when a
+    /// newer command waits instead or the agent has ended.
+    async fn wait_for_call(
         &self,
         principal: &AgentPrincipal,
-        inbox: ClaudeInbox,
-    ) -> Result<bool, ApiError> {
-        Ok(self
+        turn: TurnNews,
+    ) -> Result<Option<&'static str>, ApiError> {
+        let called = self
             .terminal_of(principal)?
-            .is_some_and(|pty_id| self.terminal_mailboxes.program_inbox_opened(&pty_id, inbox)))
+            .and_then(|pty_id| self.terminal_mailboxes.wait_for_call(&pty_id, turn));
+        Ok(match called {
+            Some(called) => called.await.ok().map(|()| COLLECT_CALL),
+            None => None,
+        })
     }
 
+    /// Hands the calling agent the messages that wait for it, as they are to be read.
     async fn collect_inbox(&self, principal: &AgentPrincipal) -> Result<Vec<String>, ApiError> {
         let terminal = self.terminal_of(principal)?;
         let Some(collected) = terminal.and_then(|pty_id| self.terminal_mailboxes.collect(&pty_id))
@@ -223,6 +228,11 @@ impl Orchestrator {
         };
         // The delivery task ends with its terminal, whose agent is the caller.
         let messages = collected.await.unwrap_or_default();
+        let stored: Vec<_> = messages
+            .iter()
+            .filter_map(|message| message.stored)
+            .collect();
+        self.messages_were_read(&stored)?;
         Ok(messages
             .into_iter()
             .map(|message| message.rendered)

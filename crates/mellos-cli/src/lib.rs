@@ -29,7 +29,9 @@ use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{
     IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
 };
-use crate::tool_cmds::{ToolCommand, ToolInvocation, execute_tool_invocation, inbox_text};
+use crate::tool_cmds::{
+    ToolCommand, ToolInvocation, WAIT_FOR_MESSAGES, execute_tool_invocation, inbox_text,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "mellos", version, about = "Mellos Workstation CLI")]
@@ -450,6 +452,9 @@ pub async fn run_cli(cli: Cli) -> i32 {
     }
 }
 
+/// The exit code of a hook whose error output Claude Code gives the agent to read.
+const CLAUDE_READS_ERROR_OUTPUT: i32 = 2;
+
 async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation) -> i32 {
     let client = match load_agent_client(paths) {
         Ok(c) => c,
@@ -463,7 +468,13 @@ async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation)
             // Messages are text for the agent to read; every other answer is data.
             match invocation.tool_name {
                 "inbox" => println!("{}", inbox_text(&resp.result)),
-                "claude_inbox" | "program_activity" => {}
+                "program_activity" => {}
+                WAIT_FOR_MESSAGES => {
+                    if let Some(call) = resp.result["call"].as_str() {
+                        eprintln!("{call}");
+                        return CLAUDE_READS_ERROR_OUTPUT;
+                    }
+                }
                 "compaction" => {
                     if let Some(change) = resp.result["brief_change"].as_str() {
                         println!("{change}");

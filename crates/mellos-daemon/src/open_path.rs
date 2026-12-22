@@ -95,7 +95,7 @@ impl Orchestrator {
     }
 
     fn locate_workspace_for_abs_path(
-        &self,
+        self: &Arc<Self>,
         abs_path: &str,
     ) -> Result<Option<(WorkspaceId, RelDirPath, Option<String>)>, ApiError> {
         let probe_path = Path::new(abs_path);

@@ -8,10 +8,13 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use mellos_adapters::generic::{CustomAgentRegistry, CustomAgentSpec};
 use mellos_core::data::node::{CustomAgentName, NodeId};
+use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_daemon::id_gen::generate_prefixed_id;
 use mellos_daemon::security::{AgentPrincipal, HEADER_MELLOS_KEY};
 use mellos_daemon::server::{DaemonHandle, DaemonOptions, start_daemon};
+use mellos_store::db::StoreConnection;
+use mellos_store::sessions::{SessionRecord, SessionRepository};
 use mellos_store::workspaces::WorkspaceId;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -251,6 +254,21 @@ impl TestFixture {
             .find(|node| node["id"] == node_id)
             .unwrap_or_else(|| panic!("unit '{node_id}' is in the tree"))
             .clone()
+    }
+
+    /// The unit once its agent, started in the background, has a terminal.
+    async fn node_once_started(&self, node_id: &str) -> Value {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let node = self.node(node_id).await;
+                if !node["active_pty_id"].is_null() {
+                    return node;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("unit '{node_id}' starts"))
     }
 
     /// What the unit's terminal has shown once `needle` appears in it.
@@ -513,7 +531,7 @@ async fn a_message_reaches_the_live_terminal_of_the_adjacent_unit_only() {
     assert_eq!(event["event"]["message"]["to_node"], "source/game-core");
 
     // The recipient was dormant: it was started, and a fresh terminal waits for the BOSS.
-    let recipient = fx.node("source/game-core").await;
+    let recipient = fx.node_once_started("source/game-core").await;
     assert_eq!(recipient["runtime_state"], "Working");
     assert_eq!(recipient["awaiting_boss_key"], true);
     fx.send_json(
@@ -607,7 +625,10 @@ async fn a_message_sent_during_the_emergency_stop_waits_for_its_release() {
         )
         .await;
     assert_eq!(released["active"], false);
-    assert_eq!(fx.node("source").await["runtime_state"], "Working");
+    assert_eq!(
+        fx.node_once_started("source").await["runtime_state"],
+        "Working"
+    );
     fx.send_json(
         reqwest::Method::POST,
         "nodes/source/confirm-terminal-ready",
@@ -695,6 +716,65 @@ async fn a_reported_status_survives_a_daemon_restart() {
     assert_eq!(after["runtime_state"], "Dormant");
     assert_eq!(after["status_summary"], "waiting for the shader review");
     assert_eq!(after["status_at"], before["status_at"]);
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn units_cut_off_by_the_end_of_mellos_start_again_and_are_told() {
+    let mut fx = boot_fixture().await;
+    fx.send_json(reqwest::Method::POST, "nodes/source/wake", json!({}))
+        .await;
+    let source_token = fx.issue_agent_token("source");
+    call_agent_tool(
+        &fx,
+        &source_token,
+        "tell_subordinate",
+        json!({ "to": "source/game-core", "body": "NOT_READ_YET" }),
+    )
+    .await;
+    fx.node_once_started("source/game-core").await;
+
+    // A stop that was asked for leaves them stopped, with the message still waiting.
+    fx.shutdown_daemon().await;
+    fx.daemon = Some(start_test_daemon(&fx.data_dir).await);
+    assert_eq!(fx.node("source").await["runtime_state"], "Dormant");
+    fx.shutdown_daemon().await;
+
+    // What the store holds when the process was ended instead.
+    let store = StoreConnection::open(&fx.data_dir.join("mellos.db")).expect("store");
+    let sessions = SessionRepository::new(store.conn());
+    let workspace = WorkspaceId::parse(&fx.workspace_id).expect("ws");
+    for record in sessions.list_for_workspace(&workspace).expect("sessions") {
+        let runtime_state = if record.node_id.as_str() == "source" {
+            NodeRuntimeState::Waiting
+        } else {
+            NodeRuntimeState::Working
+        };
+        sessions
+            .upsert(&SessionRecord {
+                runtime_state,
+                ..record
+            })
+            .expect("store the state");
+    }
+    drop(store);
+    fx.daemon = Some(start_test_daemon(&fx.data_dir).await);
+
+    let mut told = BTreeMap::new();
+    for unit in ["source", "source/game-core"] {
+        fx.node_once_started(unit).await;
+        let token = fx.issue_agent_token(unit);
+        let collected = call_agent_tool(&fx, &token, "inbox", json!({})).await;
+        told.insert(unit, collected["result"]["messages"].to_string());
+    }
+    let interrupted = &told["source/game-core"];
+    let unread = interrupted
+        .find("NOT_READ_YET")
+        .expect("the unread message");
+    let cut_off = interrupted.find("was cut off").expect("the word to go on");
+    assert!(unread < cut_off, "{interrupted}");
+    assert!(!told["source"].contains("was cut off"), "it was in no turn");
 
     fx.shutdown_daemon().await;
 }

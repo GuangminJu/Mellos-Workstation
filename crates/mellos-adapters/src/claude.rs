@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, BriefFile, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
-    SessionStartMode, TerminalLaunch,
+    AdapterError, AgentAdapter, BriefFile, CallPath, LaunchPlan, LaunchRequest, LaunchSpec,
+    SecretEnvVar, SessionStartMode, TerminalLaunch,
 };
 use crate::agent_files::{folder_key, read_json};
 
@@ -24,8 +24,17 @@ use crate::agent_files::{folder_key, read_json};
 /// characters, less than most briefs, so the hook names the folder instead of printing them.
 ///
 /// A `SessionStart` hook is a command Claude runs when a session starts, resumes, is cleared
-/// or has compacted its conversation, in Git Bash, with the session's inbox (`CLAUDE_CODE_MESSAGING_SOCKET` and
-/// `_TOKEN`) in its environment; what it prints is added to what the agent reads.
+/// or has compacted its conversation, in Git Bash; what it prints is added to what the agent
+/// reads.
+///
+/// A hook with `asyncRewake` runs beside the session, and when it exits with code 2 Claude
+/// reads its error output: a session at its input line starts a turn with it, a working one has
+/// it in its next request (tried with 2.1.355, also with Esc pressed right after it). Claude ends
+/// the hooks still running when it exits.
+///
+/// Claude also has an inbox that other programs can post to with the session's own token. It is
+/// not used: of sessions started many at once, some took such a message for one of another
+/// session and held it for the person to allow (seen with 2.1.353 and 2.1.355; why is unknown).
 ///
 /// Claude Code 2.1 opens a fresh session at the input prompt when two things are on record in
 /// the person's own Claude files; otherwise it opens on a menu whose default is "No, exit":
@@ -46,11 +55,20 @@ pub struct ClaudeAdapter {
 
 const BRIEF_FILE: &str = "BRIEF.md";
 
-/// The commands Claude runs for this session: at its start it reports its inbox, and at the
-/// start and each kind of end of a turn it says what it is doing. A turn ends in `Stop`, in
+/// Claude ends a background hook after this many seconds. It keeps time in milliseconds in a
+/// 32-bit number, which allows 24 days.
+const WAITER_SECONDS: u32 = 2_000_000;
+
+/// The commands Claude runs for this session. At the start and each kind of end of a turn it
+/// says what it is doing. A turn ends in `Stop`, in
 /// `Interrupt` when Esc cut it short, or in `StopFailure` when a request to the model failed;
 /// a session that starts, resumes or is cleared stands at its input line, and one that
 /// compacted its conversation asks whether its brief has changed.
+///
+/// At each of these moments, and after the agent has read its messages, it also starts a command
+/// that waits in the background until messages wait for the agent. The newest one counts, so one
+/// is there whatever became of the last. Esc starts none: Claude ignores `asyncRewake`
+/// there, and the agent is not called before its next turn begins, which starts one.
 fn session_hooks(mellos_program: &Path) -> serde_json::Value {
     let mellos = mellos_program.display().to_string().replace('\\', "/");
     let run = |arguments: &str| {
@@ -59,17 +77,43 @@ fn session_hooks(mellos_program: &Path) -> serde_json::Value {
             "command": format!("\"{mellos}\" {arguments}"),
         }] }])
     };
+    let wait = |turn: &str| {
+        serde_json::json!({
+            "type": "command",
+            "command": format!("\"{mellos}\" wait-for-messages {turn}"),
+            "asyncRewake": true,
+            "timeout": WAITER_SECONDS,
+        })
+    };
+    let wait_after = |rule: &str| {
+        let mut waiter = wait("turn-runs");
+        waiter["if"] = rule.into();
+        waiter
+    };
     let at_input = "report-program-activity at-input";
     serde_json::json!({
         "SessionStart": [
-            { "hooks": run("report-claude-inbox")[0]["hooks"] },
+            { "hooks": [wait("turn-ended")] },
             { "matcher": "startup|resume|clear", "hooks": run(at_input)[0]["hooks"] },
             { "matcher": "compact", "hooks": run("report-compaction")[0]["hooks"] },
         ],
-        "UserPromptSubmit": run("report-program-activity working"),
-        "Stop": run(at_input),
-        "Interrupt": run(at_input),
-        "StopFailure": run("report-program-activity failed"),
+        "UserPromptSubmit": [
+            run("report-program-activity working")[0],
+            { "hooks": [wait("turn-runs")] },
+        ],
+        "PostToolUse": [{
+            "matcher": "Bash|PowerShell",
+            "hooks": [
+                wait_after("Bash(mellos inbox*)"),
+                wait_after("PowerShell(mellos inbox*)"),
+            ],
+        }],
+        "Stop": [run(at_input)[0], { "hooks": [wait("turn-ended")] }],
+        "Interrupt": run("report-program-activity interrupted"),
+        "StopFailure": [
+            run("report-program-activity failed")[0],
+            { "hooks": [wait("turn-broken-off")] },
+        ],
     })
 }
 
@@ -188,6 +232,8 @@ impl AgentAdapter for ClaudeAdapter {
                 session_token,
             ),
             starts_at_prompt: self.starts_at_prompt(&request.working_dir, request.start_mode),
+            call_path: CallPath::Waiter,
+            starts_alone: false,
         }))
     }
 }

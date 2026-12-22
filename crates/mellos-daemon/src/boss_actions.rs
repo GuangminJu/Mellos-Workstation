@@ -14,7 +14,7 @@ use crate::events::ServerEvent;
 use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, StoredScreenshot, node_not_found};
 use crate::session_lifecycle::attachment_path;
-use crate::terminal_delivery::MessageOrigin;
+use crate::waiting_messages::QueuedMessage;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BossMessageRequest {
@@ -58,7 +58,7 @@ pub struct EmergencyBrakeResponse {
 }
 
 impl Orchestrator {
-    /// Types what the BOSS said into the unit's terminal, starting its agent when needed.
+    /// Puts what the BOSS said into the unit's inbox, starting its agent when needed.
     pub async fn send_boss_message(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
@@ -87,7 +87,7 @@ impl Orchestrator {
         })?;
 
         self.ensure_node_awake(workspace_id, node_id).await?;
-        let pty_id = self.deliver_envelope_to_live_pty(
+        let pty_id = self.queue_for(
             workspace_id,
             node_id,
             &Envelope {
@@ -96,7 +96,8 @@ impl Orchestrator {
                 image_attachments,
                 created_at: now_timestamp_ms(),
             },
-        );
+            None,
+        )?;
         Ok(BossMessageResponse {
             delivered: pty_id.is_some(),
             pty_id,
@@ -155,8 +156,8 @@ impl Orchestrator {
     }
 
     /// Turning the emergency stop on tells every running agent to stop and holds the messages
-    /// between units; turning it off delivers them.
-    pub async fn set_emergency_brake(
+    /// between units; turning it off delivers them and starts the units that waited for it.
+    pub fn set_emergency_brake(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         req: &EmergencyBrakeRequest,
@@ -170,18 +171,12 @@ impl Orchestrator {
         let now = now_timestamp_ms();
 
         let live_terminals = self.with_workspace_mut(workspace_id, |ws| {
-            {
-                let conn = self
-                    .store
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                WorkspaceRepository::new(conn.conn()).update_emergency_brake(
-                    &ws.id,
-                    active,
-                    reason.as_ref(),
-                    now,
-                )?;
-            }
+            WorkspaceRepository::new(self.lock_store().conn()).update_emergency_brake(
+                &ws.id,
+                active,
+                reason.as_ref(),
+                now,
+            )?;
             ws.emergency_brake_active = active;
             ws.emergency_brake_reason.clone_from(&reason);
             Ok(ws
@@ -191,18 +186,11 @@ impl Orchestrator {
                 .collect::<Vec<PtyId>>())
         })?;
 
-        let stop_notice = Envelope {
-            sender: Sender::Mellos,
-            body: emergency_stop_notice(reason.as_ref()),
-            image_attachments: Vec::new(),
-            created_at: now,
-        }
-        .format_rendered();
+        let stop_notice = emergency_stop_notice(reason.as_ref());
         for pty_id in &live_terminals {
-            self.terminal_mailboxes.hold_unit_messages(pty_id, active);
+            self.terminal_mailboxes.emergency_stop(pty_id, active);
             if active {
-                self.terminal_mailboxes
-                    .post(pty_id, stop_notice.clone(), MessageOrigin::Mellos);
+                self.terminal_mailboxes.post(pty_id, stop_notice.clone());
             }
         }
         let _ = self.events.publish(
@@ -213,7 +201,8 @@ impl Orchestrator {
             },
         );
         if !active {
-            self.deliver_held_messages(workspace_id).await?;
+            self.want_units_with_messages_running(workspace_id)?;
+            self.start_units_that_should_run(workspace_id);
         }
         Ok(EmergencyBrakeResponse { active, reason })
     }
@@ -247,10 +236,16 @@ impl Orchestrator {
     }
 }
 
-fn emergency_stop_notice(reason: Option<&NonEmptyText>) -> NonEmptyText {
+/// What every agent that runs during the emergency stop is told.
+pub(crate) fn emergency_stop_notice(reason: Option<&NonEmptyText>) -> QueuedMessage {
     let because = reason.map_or_else(String::new, |reason| format!(": {reason}"));
-    NonEmptyText::parse(&format!(
-        "EMERGENCY STOP BY THE BOSS{because}. Stop what you are doing now and wait for the BOSS."
-    ))
-    .expect("the notice is not empty")
+    QueuedMessage::for_this_run(&Envelope {
+        sender: Sender::Mellos,
+        body: NonEmptyText::parse(&format!(
+            "EMERGENCY STOP BY THE BOSS{because}. Stop what you are doing now and wait for the BOSS."
+        ))
+        .expect("the notice is not empty"),
+        image_attachments: Vec::new(),
+        created_at: now_timestamp_ms(),
+    })
 }

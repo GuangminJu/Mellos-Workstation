@@ -1,13 +1,24 @@
 use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
-use crate::daemon_client::{AgentDaemonClient, AgentToolResponse, DaemonClientError};
+use crate::daemon_client::{
+    AgentDaemonClient, AgentToolResponse, DEFAULT_HTTP_TIMEOUT, DaemonClientError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ReportedActivity {
     Working,
     AtInput,
+    Interrupted,
     Failed,
+}
+
+/// What the turn does at the moment the wait begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TurnNews {
+    TurnRuns,
+    TurnEnded,
+    TurnBrokenOff,
 }
 
 /// The tools of a managed agent, as commands of its shell.
@@ -80,13 +91,16 @@ pub enum ToolCommand {
     },
     /// Show every unit with its superior, its subordinates and what it last reported.
     GetTree,
-    /// Run by Claude Code when a unit's session starts: tells Mellos where that session takes
-    /// messages. Prints nothing, since Claude adds what a start hook prints to what the agent
-    /// reads.
+    /// Run by Claude Code in the background: ends when messages wait for the agent, with exit
+    /// code 2 and the call to read them on the error output, which Claude passes on to the
+    /// agent. Ends with 0 when a newer one waits instead.
     #[command(hide = true)]
-    ReportClaudeInbox,
+    WaitForMessages {
+        #[arg(value_enum)]
+        turn: TurnNews,
+    },
     /// Run by the unit's program when a turn starts or ends: tells Mellos what the program is
-    /// doing. Prints nothing, for the same reason.
+    /// doing. Prints nothing, since Claude adds what a hook prints to what the agent reads.
     #[command(hide = true)]
     ReportProgramActivity {
         #[arg(value_enum)]
@@ -97,6 +111,9 @@ pub enum ToolCommand {
     #[command(hide = true)]
     ReportCompaction,
 }
+
+/// The one tool whose answer may take as long as the session lasts.
+pub const WAIT_FOR_MESSAGES: &str = "wait_for_messages";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolInvocation {
@@ -161,6 +178,7 @@ impl From<ToolCommand> for ToolInvocation {
                     "is": match is {
                         ReportedActivity::Working => "working",
                         ReportedActivity::AtInput => "at_input",
+                        ReportedActivity::Interrupted => "interrupted",
                         ReportedActivity::Failed => "failed",
                     },
                 }),
@@ -183,11 +201,14 @@ impl From<ToolCommand> for ToolInvocation {
                 tool_name: "set_agent",
                 payload: json!({ "to": to, "agent": agent }),
             },
-            ToolCommand::ReportClaudeInbox => Self {
-                tool_name: "claude_inbox",
+            ToolCommand::WaitForMessages { turn } => Self {
+                tool_name: WAIT_FOR_MESSAGES,
                 payload: json!({
-                    "socket": std::env::var("CLAUDE_CODE_MESSAGING_SOCKET").unwrap_or_default(),
-                    "token": std::env::var("CLAUDE_CODE_MESSAGING_TOKEN").unwrap_or_default(),
+                    "turn": match turn {
+                        TurnNews::TurnRuns => "runs",
+                        TurnNews::TurnEnded => "ended",
+                        TurnNews::TurnBrokenOff => "broken_off",
+                    },
                 }),
             },
             ToolCommand::ReportCompaction => Self {
@@ -206,7 +227,8 @@ pub async fn execute_tool_invocation(
     client: &AgentDaemonClient,
     invocation: &ToolInvocation,
 ) -> Result<AgentToolResponse, DaemonClientError> {
+    let answer_within = (invocation.tool_name != WAIT_FOR_MESSAGES).then_some(DEFAULT_HTTP_TIMEOUT);
     client
-        .call_tool(invocation.tool_name, &invocation.payload)
+        .call_tool(invocation.tool_name, &invocation.payload, answer_within)
         .await
 }

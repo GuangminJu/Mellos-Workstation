@@ -81,23 +81,32 @@ impl<'conn> SessionRepository<'conn> {
         Ok(out)
     }
 
-    /// No agent process outlives the daemon, so a session stored as running when the daemon
-    /// starts is one whose process is gone.
-    pub fn mark_running_sessions_dormant(
+    /// Stores that a unit no longer in the project does not run.
+    pub fn mark_dormant(
         &self,
         workspace_id: &WorkspaceId,
-        at: TimestampMs,
-    ) -> Result<usize, StoreError> {
+        node_id: &NodeId,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET runtime_state = ?1 WHERE workspace_id = ?2 AND node_id = ?3",
+            params![
+                NodeRuntimeState::Dormant.as_str(),
+                workspace_id.as_str(),
+                node_id.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stores that no unit of any project runs.
+    pub fn mark_running_dormant(&self, at: TimestampMs) -> Result<usize, StoreError> {
         let affected = self.conn.execute(
-            "UPDATE sessions
-             SET runtime_state = ?1, updated_at_ms = ?2
-             WHERE workspace_id = ?3 AND runtime_state IN (?4, ?5)",
+            "UPDATE sessions SET runtime_state = ?1, updated_at_ms = ?2
+             WHERE runtime_state NOT IN (?1, ?3)",
             params![
                 NodeRuntimeState::Dormant.as_str(),
                 StoreError::encode_timestamp(at, "sessions", "updated_at_ms")?,
-                workspace_id.as_str(),
-                NodeRuntimeState::Working.as_str(),
-                NodeRuntimeState::Waiting.as_str(),
+                NodeRuntimeState::Crashed.as_str(),
             ],
         )?;
         Ok(affected)

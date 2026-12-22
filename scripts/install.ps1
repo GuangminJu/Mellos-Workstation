@@ -5,7 +5,8 @@
 # An update redoes only what changed: the interface is rebuilt when its sources differ from
 # the ones the last build was made from, and a program is replaced, and stopped for it, only
 # when the built file differs from the installed one. The daemon holds the agent sessions, so
-# an update that leaves the daemon as it is leaves every agent running.
+# an update that leaves the daemon as it is leaves every agent running. One that replaces it
+# starts it again, and the daemon starts the units that were running.
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Mellos Workstation')
 )
@@ -57,7 +58,7 @@ $changed = @($programs | Where-Object {
 
 # Windows refuses to overwrite a running program. The command-line program and the Explorer
 # entry's opener run only for a moment at a time; the other two stay up and are stopped. Stopping the daemon ends its agent
-# sessions.
+# sessions; it is ended rather than asked to stop, because units it was asked to stop stay stopped.
 $stopped = @($changed | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } |
     Where-Object { $_ -notin 'mellos', 'mellos-open' } |
     ForEach-Object { Get-Process $_ -ErrorAction SilentlyContinue })
@@ -89,6 +90,11 @@ foreach ($program in $changed) {
 
 & "$InstallDir\mellos.exe" shell-install
 if ($LASTEXITCODE -ne 0) { throw "shell-install failed with exit code $LASTEXITCODE" }
+
+if ($stopped | Where-Object ProcessName -EQ 'mellosd') {
+    & "$InstallDir\mellos.exe" daemon start
+    if ($LASTEXITCODE -ne 0) { throw "daemon start failed with exit code $LASTEXITCODE" }
+}
 
 $names = ($changed | ForEach-Object { Split-Path -Leaf $_ }) -join ', '
 Write-Host "Installed to $InstallDir. Replaced: $(if ($names) { $names } else { 'nothing, all were current' })"

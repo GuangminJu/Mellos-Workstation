@@ -6,7 +6,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
+    AdapterError, AgentAdapter, CallPath, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
     SessionStartMode, TerminalLaunch,
 };
 
@@ -209,6 +209,8 @@ impl AgentAdapter for GenericAdapter {
                 session_token,
             ),
             starts_at_prompt: request.start_mode == SessionStartMode::ContinueLastInDir,
+            call_path: CallPath::Typed { loading: None },
+            starts_alone: false,
         }))
     }
 }

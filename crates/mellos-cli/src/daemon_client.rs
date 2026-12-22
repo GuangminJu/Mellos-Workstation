@@ -180,9 +180,12 @@ struct ErrorBodyInner {
     details: Option<serde_json::Value>,
 }
 
-fn build_http_client(timeout: Duration) -> Result<reqwest::Client, DaemonClientError> {
-    reqwest::Client::builder()
-        .timeout(timeout)
+fn build_http_client() -> Result<reqwest::Client, DaemonClientError> {
+    http_client(reqwest::Client::builder().timeout(DEFAULT_HTTP_TIMEOUT))
+}
+
+fn http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, DaemonClientError> {
+    builder
         .no_proxy()
         .build()
         .map_err(|err| DaemonClientError::HttpClientBuild {
@@ -241,7 +244,7 @@ impl BossDaemonClient {
         Ok(Self {
             base_url,
             key,
-            http: build_http_client(DEFAULT_HTTP_TIMEOUT)?,
+            http: build_http_client()?,
         })
     }
 
@@ -358,7 +361,7 @@ impl AgentDaemonClient {
         Ok(Self {
             base_url,
             token,
-            http: build_http_client(DEFAULT_HTTP_TIMEOUT)?,
+            http: http_client(reqwest::Client::builder())?,
         })
     }
 
@@ -380,17 +383,23 @@ impl AgentDaemonClient {
         Self::new(base_url, token)
     }
 
+    /// Calls the tool; without `answer_within` it waits for the answer as long as it takes.
     pub async fn call_tool(
         &self,
         tool_name: &str,
         arguments: &serde_json::Value,
+        answer_within: Option<Duration>,
     ) -> Result<AgentToolResponse, DaemonClientError> {
         let url = format!("{}/api/v1/agent/tool/{tool_name}", self.base_url.as_str());
-        let resp = self
+        let mut request = self
             .http
             .post(&url)
             .header(AUTHORIZATION, self.token.bearer_header_value()?)
-            .json(arguments)
+            .json(arguments);
+        if let Some(limit) = answer_within {
+            request = request.timeout(limit);
+        }
+        let resp = request
             .send()
             .await
             .map_err(|err| DaemonClientError::Transport {

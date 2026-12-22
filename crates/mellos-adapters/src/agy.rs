@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, BriefFile, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
-    SessionStartMode, TerminalLaunch,
+    AdapterError, AgentAdapter, BriefFile, CallPath, LaunchPlan, LaunchRequest, LaunchSpec,
+    SecretEnvVar, SessionStartMode, TerminalLaunch,
 };
 use crate::agent_files::{folder_key, read_json};
 
@@ -27,6 +27,12 @@ use crate::agent_files::{folder_key, read_json};
 /// `agy` reads `AGENTS.md` and `GEMINI.md` of every workspace folder as standing rules, at the
 /// start of each turn, and a compaction leaves them in place (tried with 1.6.2); a folder given
 /// with `--add-dir` is a workspace folder for this session.
+///
+/// `agy` 1.6.2 reads `~/.gemini/antigravity-cli/cache/onboarding.json` once at its start and
+/// replaces the file right after it has signed in, before it first reports itself idle. One
+/// that reads while another replaces is refused the file and stops at the guide for first use,
+/// so its starts must not overlap. It reports itself idle before the conversation it resumes
+/// is loaded, and while it loads, Enter empties the input line and nothing is sent.
 #[derive(Debug, Clone)]
 pub struct AgyAdapter {
     program: PathBuf,
@@ -36,6 +42,9 @@ pub struct AgyAdapter {
 /// `agy` reports whether it is idle, working or stopped on a question (OSC 7501) only to a
 /// terminal that answers its support check, or when this is `on` (1.4.0 and later).
 const STATUS_REPORTS: &str = "AGY_CLI_OSC7501";
+
+/// `agy` writes "Loading conversation..." letter by letter.
+const LOADING: &str = "Loading conv";
 
 const RULE_FILES: [&str; 2] = ["AGENTS.md", "GEMINI.md"];
 /// `agy` cuts a longer rule file off.
@@ -156,6 +165,10 @@ impl AgentAdapter for AgyAdapter {
                 session_token,
             ),
             starts_at_prompt: true,
+            call_path: CallPath::Typed {
+                loading: Some(LOADING),
+            },
+            starts_alone: true,
         }))
     }
 }

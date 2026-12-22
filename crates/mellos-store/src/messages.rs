@@ -6,14 +6,7 @@ use rusqlite::{Connection, Row, params};
 use crate::error::StoreError;
 use crate::workspaces::WorkspaceId;
 
-/// Whether a stored message has reached its recipient's terminal queue, or waits for the
-/// emergency stop to be released.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MessageDelivery {
-    Delivered,
-    Held,
-}
-
+/// Every message between units, as a history.
 #[derive(Debug)]
 pub struct MessageRepository<'conn> {
     conn: &'conn Connection,
@@ -27,16 +20,11 @@ impl<'conn> MessageRepository<'conn> {
         Self { conn }
     }
 
-    pub fn insert(
-        &self,
-        workspace_id: &WorkspaceId,
-        message: &Message,
-        delivery: MessageDelivery,
-    ) -> Result<(), StoreError> {
+    pub fn insert(&self, workspace_id: &WorkspaceId, message: &Message) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO messages (
-                id, workspace_id, from_node, to_node, direction, body, created_at_ms, held
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                id, workspace_id, from_node, to_node, direction, body, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 message.id().as_str(),
                 workspace_id.as_str(),
@@ -45,7 +33,6 @@ impl<'conn> MessageRepository<'conn> {
                 message.direction().as_str(),
                 message.body().as_str(),
                 StoreError::encode_timestamp(message.created_at(), "messages", "created_at_ms")?,
-                i64::from(delivery == MessageDelivery::Held),
             ],
         )?;
         Ok(())
@@ -70,23 +57,6 @@ impl<'conn> MessageRepository<'conn> {
         )?;
         collect(rows)
     }
-
-    /// Returns the held messages oldest first and marks them delivered.
-    pub fn release_held(&self, workspace_id: &WorkspaceId) -> Result<Vec<Message>, StoreError> {
-        let mut stmt = self.conn.prepare(&format!(
-            "UPDATE messages SET held = 0
-             WHERE workspace_id = ?1 AND held = 1
-             RETURNING seq, {MESSAGE_COLUMNS}"
-        ))?;
-        let rows = stmt.query_map([workspace_id.as_str()], |row| {
-            let seq: i64 = row.get(0)?;
-            let message = parse_message_columns(row, 1)?;
-            Ok(message.map(|message| (seq, message)))
-        })?;
-        let mut released = collect(rows)?;
-        released.sort_by_key(|(seq, _)| *seq);
-        Ok(released.into_iter().map(|(_, message)| message).collect())
-    }
 }
 
 fn collect<T>(
@@ -108,19 +78,12 @@ fn corrupt(column: &'static str, detail: &dyn std::fmt::Display) -> StoreError {
 }
 
 fn parse_message_row(row: &Row<'_>) -> rusqlite::Result<Result<Message, StoreError>> {
-    parse_message_columns(row, 0)
-}
-
-fn parse_message_columns(
-    row: &Row<'_>,
-    first: usize,
-) -> rusqlite::Result<Result<Message, StoreError>> {
-    let raw_id: String = row.get(first)?;
-    let raw_from: String = row.get(first + 1)?;
-    let raw_to: String = row.get(first + 2)?;
-    let raw_direction: String = row.get(first + 3)?;
-    let raw_body: String = row.get(first + 4)?;
-    let created_ms: i64 = row.get(first + 5)?;
+    let raw_id: String = row.get(0)?;
+    let raw_from: String = row.get(1)?;
+    let raw_to: String = row.get(2)?;
+    let raw_direction: String = row.get(3)?;
+    let raw_body: String = row.get(4)?;
+    let created_ms: i64 = row.get(5)?;
 
     let parsed = (|| -> Result<Message, StoreError> {
         let content = MessageContent {

@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_core::data::identity::{Envelope, Sender};
@@ -26,8 +27,11 @@ use crate::events::{EventHub, ServerEvent};
 use crate::id_gen::{now_timestamp_ms, workspace_id_for_root};
 use crate::runtime_files::RuntimePaths;
 use crate::security::DaemonAuth;
-use crate::terminal_delivery::{MessageOrigin, TerminalMailboxes};
+use crate::start_order::StartOrder;
+use crate::terminal_delivery::TerminalMailboxes;
+use crate::unit_restart::{note_units_cut_off, units_to_start};
 use crate::unit_text_change::{changed_texts, charter_change_notice, instructions_change_notice};
+use crate::waiting_messages::QueuedMessage;
 use crate::workspace_loader::{LoadedWorkspaceConfig, load_workspace_from_disk};
 
 #[derive(Debug, Clone)]
@@ -64,9 +68,14 @@ impl NodeLiveState {
         }
     }
 
+    /// The unit as it is when Mellos has just started: no agent runs, whatever the record says.
     fn from_stored(record: SessionRecord) -> Self {
         Self {
-            runtime_state: record.runtime_state,
+            runtime_state: if record.runtime_state.is_running() {
+                NodeRuntimeState::Dormant
+            } else {
+                record.runtime_state
+            },
             status_summary: record.status_summary,
             status_at: record.status_at,
             active_pty_id: None,
@@ -88,6 +97,8 @@ pub struct WorkspaceContext {
     pub emergency_brake_active: bool,
     pub emergency_brake_reason: Option<NonEmptyText>,
     pub nodes_runtime: BTreeMap<NodeId, NodeLiveState>,
+    /// The units that are to run and have not been started yet, in the order to start them.
+    pub to_start: VecDeque<NodeId>,
     pub attachments: BTreeMap<String, StoredScreenshot>,
     /// `None` when the repository could not be watched; its config then changes only on reopen.
     pub watcher: Option<ConfigWatcherHandle>,
@@ -116,9 +127,13 @@ pub struct Orchestrator {
     /// newer one.
     pub(crate) writing_briefs: Mutex<()>,
     stop_requested: tokio::sync::Notify,
-    /// Held while a unit's agent is started, so that two requests for the same dormant unit
-    /// start one agent.
-    pub(crate) starting: tokio::sync::Mutex<()>,
+    /// Held while a project is opened, so that it is opened once.
+    opening: Mutex<()>,
+    /// Set, with the store locked, once Mellos has been asked to stop.
+    pub(crate) stopping: AtomicBool,
+    pub(crate) start_order: StartOrder,
+    /// Held while the conversation list of the unlisted Codex units is made.
+    pub(crate) building_codex_index: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -153,7 +168,10 @@ impl Orchestrator {
             boss_language: Mutex::new(init.boss_language),
             writing_briefs: Mutex::new(()),
             stop_requested: tokio::sync::Notify::new(),
-            starting: tokio::sync::Mutex::new(()),
+            opening: Mutex::new(()),
+            stopping: AtomicBool::new(false),
+            start_order: StartOrder::default(),
+            building_codex_index: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -222,6 +240,29 @@ impl Orchestrator {
         })
     }
 
+    /// Stores and publishes that the unit's program does something else now, or that its
+    /// mailbox changed.
+    pub(crate) fn program_status_changed(&self, workspace_id: &WorkspaceId, node_id: &NodeId) {
+        let stored = self.with_workspace(workspace_id, |ws| {
+            let started = ws
+                .nodes_runtime
+                .get(node_id)
+                .is_some_and(|live| live.active_pty_id.is_some());
+            // The start itself stores the unit's state when the terminal becomes the unit's.
+            if started {
+                self.persist_node_session(ws, node_id, now_timestamp_ms())?;
+            }
+            Ok(())
+        });
+        if let Err(err) = stored {
+            eprintln!(
+                "mellosd: the state of '{node_id}' is not stored: {}",
+                err.message
+            );
+        }
+        self.publish_node_runtime_changed(workspace_id, node_id);
+    }
+
     pub(crate) fn publish_node_runtime_changed(
         &self,
         workspace_id: &WorkspaceId,
@@ -239,14 +280,10 @@ impl Orchestrator {
     }
 
     /// Opens again every workspace the store remembers, when the daemon starts.
-    pub fn restore_persisted_workspaces(&self) -> Result<(), mellos_store::error::StoreError> {
-        let records = {
-            let conn = self
-                .store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            WorkspaceRepository::new(conn.conn()).list()?
-        };
+    pub fn restore_persisted_workspaces(
+        self: &Arc<Self>,
+    ) -> Result<(), mellos_store::error::StoreError> {
+        let records = WorkspaceRepository::new(self.lock_store().conn()).list()?;
 
         for rec in records {
             let root = rec.repo_root.as_str();
@@ -273,7 +310,11 @@ impl Orchestrator {
         guard.values().map(build_workspace_summary).collect()
     }
 
-    pub fn open_workspace(&self, raw_repo_root: &str) -> Result<OpenWorkspaceResponse, ApiError> {
+    /// Opens the project and starts again the units that Mellos left running when it last ended.
+    pub fn open_workspace(
+        self: &Arc<Self>,
+        raw_repo_root: &str,
+    ) -> Result<OpenWorkspaceResponse, ApiError> {
         let repo_root = RepoRoot::parse(raw_repo_root)
             .map_err(|err| ApiError::invalid_request(format!("invalid repo_root: {err}")))?;
         let root_path = PathBuf::from(repo_root.as_str());
@@ -284,6 +325,10 @@ impl Orchestrator {
         }
 
         let workspace_id = workspace_id_for_root(&repo_root);
+        let _opening = self
+            .opening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(summary) =
             self.with_workspace(&workspace_id, |ws| Ok(build_workspace_summary(ws)))
         {
@@ -301,6 +346,7 @@ impl Orchestrator {
         let now = now_timestamp_ms();
         let (record, sessions) =
             self.store_opened_workspace(&workspace_id, &repo_root, &loaded, now)?;
+        let to_start = units_to_start(&loaded.topology, &sessions);
         let mut nodes_runtime: BTreeMap<NodeId, NodeLiveState> = sessions
             .into_iter()
             .map(|session| (session.node_id.clone(), NodeLiveState::from_stored(session)))
@@ -329,6 +375,7 @@ impl Orchestrator {
             emergency_brake_active: record.emergency_brake_active,
             emergency_brake_reason: record.emergency_brake_reason,
             nodes_runtime,
+            to_start,
             attachments: BTreeMap::new(),
             watcher,
         };
@@ -336,12 +383,13 @@ impl Orchestrator {
         self.workspaces
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(workspace_id, ctx);
-
+            .insert(workspace_id.clone(), ctx);
+        self.start_units_that_should_run(&workspace_id);
         Ok(OpenWorkspaceResponse { workspace: summary })
     }
 
-    /// Records the workspace and returns what the store keeps of it from earlier runs.
+    /// Records the workspace and returns what the store keeps of it from earlier runs, with the
+    /// units' states as they were when Mellos last ended.
     fn store_opened_workspace(
         &self,
         workspace_id: &WorkspaceId,
@@ -349,32 +397,30 @@ impl Orchestrator {
         loaded: &LoadedWorkspaceConfig,
         now: TimestampMs,
     ) -> Result<(WorkspaceRecord, Vec<SessionRecord>), ApiError> {
-        let conn = self
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let workspaces = WorkspaceRepository::new(conn.conn());
-        let record = match workspaces.get(workspace_id)? {
-            Some(existing) => WorkspaceRecord {
-                name: loaded.project.name.clone(),
-                updated_at: now,
-                ..existing
-            },
-            None => WorkspaceRecord {
-                id: workspace_id.clone(),
-                name: loaded.project.name.clone(),
-                repo_root: repo_root.clone(),
-                emergency_brake_active: false,
-                emergency_brake_reason: None,
-                created_at: now,
-                updated_at: now,
-            },
-        };
-        workspaces.upsert(&record)?;
+        Ok(self.lock_store().atomically(|store| {
+            let workspaces = WorkspaceRepository::new(store.conn());
+            let record = match workspaces.get(workspace_id)? {
+                Some(existing) => WorkspaceRecord {
+                    name: loaded.project.name.clone(),
+                    updated_at: now,
+                    ..existing
+                },
+                None => WorkspaceRecord {
+                    id: workspace_id.clone(),
+                    name: loaded.project.name.clone(),
+                    repo_root: repo_root.clone(),
+                    emergency_brake_active: false,
+                    emergency_brake_reason: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+            };
+            workspaces.upsert(&record)?;
 
-        let sessions = SessionRepository::new(conn.conn());
-        sessions.mark_running_sessions_dormant(workspace_id, now)?;
-        Ok((record, sessions.list_for_workspace(workspace_id)?))
+            let sessions = SessionRepository::new(store.conn()).list_for_workspace(workspace_id)?;
+            note_units_cut_off(store, &sessions, now)?;
+            Ok((record, sessions))
+        })?)
     }
 
     /// Takes the `.mellos` files as they are on disk now, brings the briefs of the running
@@ -399,6 +445,10 @@ impl Orchestrator {
                         ws.config = config;
                         ws.topology_error = None;
                         let orphaned = sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime);
+                        for (removed, _) in &orphaned {
+                            SessionRepository::new(self.lock_store().conn())
+                                .mark_dormant(workspace_id, removed)?;
+                        }
                         (orphaned, text_change_notices(ws, &changed))
                     }
                     Err(err) => {
@@ -415,8 +465,7 @@ impl Orchestrator {
         }
         self.bring_briefs_up_to_date(workspace_id)?;
         for (pty_id, notice) in charter_notices {
-            self.terminal_mailboxes
-                .post(&pty_id, notice, MessageOrigin::Mellos);
+            self.terminal_mailboxes.post(&pty_id, notice);
         }
         let _ = self.events.publish(
             workspace_id.clone(),
@@ -452,6 +501,24 @@ impl Orchestrator {
         node_id: &NodeId,
         now: TimestampMs,
     ) -> Result<(), ApiError> {
+        match ws.config.topology.get(node_id) {
+            Some(node) => {
+                let shown = self.node_runtime_dto(ws, node).runtime_state;
+                self.persist_node_session_as(ws, node_id, shown, now)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Stores the unit's session with a state other than the one it shows: one whose start has
+    /// begun is to run.
+    pub(crate) fn persist_node_session_as(
+        &self,
+        ws: &WorkspaceContext,
+        node_id: &NodeId,
+        runtime_state: NodeRuntimeState,
+        now: TimestampMs,
+    ) -> Result<(), ApiError> {
         let (Some(live), Some(node)) = (
             ws.nodes_runtime.get(node_id),
             ws.config.topology.get(node_id),
@@ -466,17 +533,24 @@ impl Orchestrator {
                 .clone()
                 .unwrap_or_else(|| node.agent().clone()),
             session_id: live.session_id.clone(),
-            runtime_state: live.runtime_state,
+            runtime_state,
             status_summary: live.status_summary.clone(),
             status_at: live.status_at,
             updated_at: now,
         };
-        let conn = self
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        SessionRepository::new(conn.conn()).upsert(&record)?;
+        let store = self.lock_store();
+        if !self.stopping.load(Ordering::SeqCst) {
+            SessionRepository::new(store.conn()).upsert(&record)?;
+        }
         Ok(())
+    }
+
+    /// Whoever holds the workspaces may take the store; whoever holds the store may not take the
+    /// workspaces.
+    pub(crate) fn lock_store(&self) -> MutexGuard<'_, StoreConnection> {
+        self.store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn with_workspace<T>(
@@ -561,7 +635,10 @@ struct ChangedTexts {
 }
 
 /// What each running agent is told about the texts in `changed`, by its terminal.
-fn text_change_notices(ws: &WorkspaceContext, changed: &ChangedTexts) -> Vec<(PtyId, String)> {
+fn text_change_notices(
+    ws: &WorkspaceContext,
+    changed: &ChangedTexts,
+) -> Vec<(PtyId, QueuedMessage)> {
     let created_at = now_timestamp_ms();
     let mut notices = Vec::new();
     for (unit, live) in &ws.nodes_runtime {
@@ -578,13 +655,12 @@ fn text_change_notices(ws: &WorkspaceContext, changed: &ChangedTexts) -> Vec<(Pt
             let about_instructions =
                 instructions_change_notice(&ws.config.instructions, unit, &changed.instructions);
             for body in about_charters.into_iter().chain(about_instructions) {
-                let notice = Envelope {
+                let notice = QueuedMessage::for_this_run(&Envelope {
                     sender: Sender::Mellos,
                     body,
                     image_attachments: Vec::new(),
                     created_at,
-                }
-                .format_rendered();
+                });
                 notices.push((pty_id.clone(), notice));
             }
         }

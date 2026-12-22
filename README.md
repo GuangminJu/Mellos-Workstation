@@ -55,7 +55,7 @@ pnpm build
 .\scripts\install.ps1
 ```
 
-脚本编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它会先停掉正在运行的后台服务和桌面端。
+脚本编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它会先停掉正在运行的后台服务和桌面端，装好后重新启动后台服务，原来在运行的单元会自己回来（见“后台运行”）。
 
 ## 使用
 
@@ -83,7 +83,7 @@ mellos daemon stop          # 停掉后台服务和全部 Agent
 
 ### 消息怎么送到 Agent
 
-- **Claude：** 消息先放进这个单元的收件箱，Mellos 把一句“去取消息”直接投进 Claude 会话自己的收件口（Claude Code 的跨会话消息，需要 2.1.234 以上），Agent 运行 `mellos inbox` 取走。输入框不被占用，你正在打的字不受影响。
+- **Claude：** 消息先放进这个单元的收件箱，Mellos 用这个会话自带的后台钩子把一句“去取消息”交给 Claude（在 2.1.355 上试过），Agent 运行 `mellos inbox` 取走，不会弹出要你放行的窗口。输入框不被占用，你正在打的字不受影响。
 - **agy 和其他命令行 Agent：** 同样先进收件箱，但那句“去取消息”是 Mellos 打进终端的。
 - **Codex：** 每个 Codex 单元有 Mellos 为它启动的一个 Codex app server，消息直接作为一轮对话送进去，不经过终端输入。
 
@@ -133,6 +133,10 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 ## 后台运行
 
 关掉一个项目的窗口只关掉那一个窗口：`mellosd` 和 Agent 继续在后台工作，并且占用着项目目录（Windows 下无法移动、改名或删除）。系统托盘里的 Mellos 图标表示它还在运行，左键为每个打开的项目重新打开一个窗口，右键菜单里的“Quit and stop all agents”停掉全部并释放目录。
+
+更新、崩溃或电脑重启打断了 `mellosd` 时，下次启动它，原来在运行的单元会自己接着原来的对话启动；当时正在干活的会被告知中断过，要先检查最后一步再继续，没读到的消息还在收件箱里。用菜单或 `mellos daemon stop` 主动停掉的不会自己回来，直到你打开它们或有消息发给它们。开着紧急停止时也不会启动，解除后才启动。
+
+用 Esc 打断一个 Claude 单元后，它要等你在它的终端里说话才会继续；这期间别人发来的消息留在收件箱里。
 
 ## 信任模型
 

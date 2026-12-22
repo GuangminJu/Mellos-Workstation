@@ -17,6 +17,15 @@ pub enum Sender {
 }
 
 impl Sender {
+    /// The unit that sends; `None` for the BOSS and for Mellos.
+    #[must_use]
+    pub const fn unit(&self) -> Option<&NodeId> {
+        match self {
+            Self::Superior(unit) | Self::Subordinate(unit) | Self::Peer(unit) => Some(unit),
+            Self::Boss { .. } | Self::Mellos => None,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Boss {

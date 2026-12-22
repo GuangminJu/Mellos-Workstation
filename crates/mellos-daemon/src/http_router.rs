@@ -461,7 +461,7 @@ async fn emergency_brake_handler(
 ) -> Result<Json<Value>, ApiError> {
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
-    let resp = orch.set_emergency_brake(&ws_id, &body).await?;
+    let resp = orch.set_emergency_brake(&ws_id, &body)?;
     Ok(Json(json!(resp)))
 }
 

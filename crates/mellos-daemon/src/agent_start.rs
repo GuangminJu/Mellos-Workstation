@@ -14,65 +14,66 @@ use mellos_core::data::timestamp::TimestampMs;
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::PtySession;
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
+use mellos_store::inbox::InboxSeq;
 use sha2::{Digest, Sha256};
-use tokio::task::JoinHandle;
 
+use crate::codex_delivery::CodexPrograms;
 use crate::codex_private_index;
 use crate::codex_thread::{CodexThread, CodexThreadError, SERVER_READY_LATEST, server_address};
 use crate::id_gen::{encode_hex_lower, generate_secret_hex_256};
 use crate::orchestrator::Orchestrator;
 use crate::runtime_files::DAEMON_PRIVATE_ENV;
 use crate::session_lifecycle::WakeNodeRequest;
-use crate::terminal_delivery::{QueuedTerminalMessage, TerminalDeliveryStatus};
+use crate::terminal_delivery::{StartedTerminal, TerminalDeliveryStatus};
 use crate::unit_conversation::UnitConversation;
+use crate::waiting_messages::QueuedMessage;
 
 /// What a starting agent is told first.
 pub(crate) struct OpeningMessages {
-    brief: QueuedTerminalMessage,
+    pub brief: QueuedMessage,
     /// What the BOSS asked for when the BOSS started the agent with a prompt or from a directory.
-    from_boss: Option<QueuedTerminalMessage>,
+    pub from_boss: Option<Envelope>,
 }
 
-/// A unit's agent, started: the terminal the BOSS sees it in and the delivery of its queue.
+/// A unit's agent, started: the terminal the BOSS sees it in, with its mailbox open.
 pub(crate) struct StartedAgent {
     pub terminal: Arc<PtySession>,
     /// Nothing is typed until someone has confirmed that the program is past its start-up screens.
     pub awaits_start: bool,
-    pub undelivered: JoinHandle<Vec<QueuedTerminalMessage>>,
 }
 
 impl Orchestrator {
-    /// Runs the agent in a terminal and has its messages typed into it.
-    pub(crate) fn start_in_terminal(
+    /// Runs the agent in a terminal, once no other start stands in its way.
+    pub(crate) async fn start_in_terminal(
         &self,
         launch: &TerminalLaunch,
-        emergency_stop_on: bool,
-        program_reads_brief: bool,
-        opening: OpeningMessages,
+        brief_to_tell: Option<QueuedMessage>,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
+        let start_turn = if launch.starts_alone {
+            Some(self.start_order.alone().await)
+        } else {
+            None
+        };
         let terminal = self
             .pty_registry
             .spawn_session(&build_spawn_spec(&launch.spec, &self.mellos_bin)?)
             .map_err(|err| err.to_string())?;
         // A message typed into a choice screen in front of the prompt answers that screen.
         let awaits_start = !launch.starts_at_prompt;
-        let first = (!program_reads_brief)
-            .then_some(opening.brief)
-            .into_iter()
-            .chain(opening.from_boss)
-            .collect();
-        let undelivered = self.terminal_mailboxes.open(
-            Arc::clone(&terminal),
-            awaits_start,
-            emergency_stop_on,
-            first,
+        self.terminal_mailboxes.open(
+            StartedTerminal {
+                session: Arc::clone(&terminal),
+                call_path: launch.call_path,
+                awaits_boss_key: awaits_start,
+                start_turn,
+                first: brief_to_tell,
+            },
             on_status_change,
         );
         Ok(StartedAgent {
             terminal,
             awaits_start,
-            undelivered,
         })
     }
 
@@ -84,11 +85,12 @@ impl Orchestrator {
         &self,
         launch: CodexAppServerLaunch,
         conversation: UnitConversation,
-        emergency_stop_on: bool,
-        opening: OpeningMessages,
+        brief: QueuedMessage,
+        on_said: impl Fn(InboxSeq) + Send + Sync + 'static,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
         if let Some(index) = launch.private_index() {
+            let _building = self.building_codex_index.lock().await;
             codex_private_index::ensure_built(index, &self.mellos_bin).await?;
         }
         let token = generate_secret_hex_256().map_err(|err| err.to_string())?;
@@ -105,7 +107,7 @@ impl Orchestrator {
         let opened = async {
             let address = server_address(&server, SERVER_READY_LATEST).await?;
             let mut thread = CodexThread::open(&address, &token, conversation).await?;
-            thread.say(&opening.brief.rendered).await?;
+            thread.say(&brief.rendered).await?;
             Ok::<_, CodexThreadError>((address, thread))
         }
         .await;
@@ -126,18 +128,18 @@ impl Orchestrator {
                 return Err(reason);
             }
         };
-        let undelivered = self.terminal_mailboxes.open_for_codex_thread(
-            Arc::clone(&terminal),
-            server,
+        self.terminal_mailboxes.open_for_codex_thread(
+            CodexPrograms {
+                terminal: Arc::clone(&terminal),
+                server,
+            },
             thread,
-            emergency_stop_on,
-            opening.from_boss.into_iter().collect(),
+            on_said,
             on_status_change,
         );
         Ok(StartedAgent {
             terminal,
             awaits_start: false,
-            undelivered,
         })
     }
 }
@@ -188,10 +190,6 @@ impl OpeningMessages {
         image_paths: Vec<NonEmptyText>,
         now: TimestampMs,
     ) -> Self {
-        let queued = |envelope: &Envelope| QueuedTerminalMessage {
-            origin: (&envelope.sender).into(),
-            rendered: envelope.format_rendered(),
-        };
         let from_boss = req
             .initial_prompt
             .as_deref()
@@ -202,18 +200,16 @@ impl OpeningMessages {
                         .expect("non-empty literal")
                 })
             })
-            .map(|body| {
-                queued(&Envelope {
-                    sender: Sender::Boss {
-                        clicked_path: focus_path,
-                    },
-                    body,
-                    image_attachments: image_paths,
-                    created_at: now,
-                })
+            .map(|body| Envelope {
+                sender: Sender::Boss {
+                    clicked_path: focus_path,
+                },
+                body,
+                image_attachments: image_paths,
+                created_at: now,
             });
         Self {
-            brief: queued(&Envelope {
+            brief: QueuedMessage::for_this_run(&Envelope {
                 sender: Sender::Mellos,
                 body: brief,
                 image_attachments: Vec::new(),
@@ -249,7 +245,7 @@ mod tests {
             from_a_directory
                 .from_boss
                 .expect("a message")
-                .rendered
+                .format_rendered()
                 .contains("FROM: BOSS | PATH: Source/Combat")
         );
 
@@ -267,7 +263,7 @@ mod tests {
             with_a_prompt
                 .from_boss
                 .expect("a message")
-                .rendered
+                .format_rendered()
                 .contains("Fix the build")
         );
     }

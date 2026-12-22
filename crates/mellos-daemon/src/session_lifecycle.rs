@@ -4,7 +4,6 @@ use std::sync::Arc;
 use mellos_adapters::adapter::{
     LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
-use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
@@ -20,7 +19,7 @@ use crate::api_error::{ApiError, ApiErrorCode};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
 use crate::security::AgentPrincipal;
-use crate::terminal_delivery::{MessageOrigin, QueuedTerminalMessage, TerminalDeliveryStatus};
+use crate::terminal_delivery::TerminalDeliveryStatus;
 use crate::unit_conversation::{ConversationRecord, UnitConversation};
 use crate::workspace_loader::{node_abs_dir, node_mellos_dir};
 
@@ -59,7 +58,6 @@ struct PreparedNodeLaunch {
     start_mode: SessionStartMode,
     new_conversation_demanded: bool,
     conversation: ConversationRecord,
-    emergency_brake_active: bool,
     /// The brief, and whether the program reads it by itself or has to be told it.
     brief: NonEmptyText,
     program_reads_brief: bool,
@@ -94,7 +92,7 @@ impl Orchestrator {
         node_id: &NodeId,
         req: &WakeNodeRequest,
     ) -> Result<WakeNodeResponse, ApiError> {
-        let _starting = self.starting.lock().await;
+        let _starting = self.start_order.of_unit(workspace_id, node_id).await;
         let now = now_timestamp_ms();
         let running = self.with_workspace_mut(workspace_id, |ws| {
             let node = ws
@@ -125,7 +123,16 @@ impl Orchestrator {
         }
 
         self.stop_node_session(workspace_id, node_id, now)?;
-        self.spawn_node_pty(workspace_id, node_id, req, now).await
+        self.with_workspace(workspace_id, |ws| {
+            self.persist_node_session_as(ws, node_id, NodeRuntimeState::Waiting, now)
+        })?;
+        let started = self.spawn_node_pty(workspace_id, node_id, req, now).await;
+        if started.is_err() {
+            self.with_workspace(workspace_id, |ws| {
+                self.persist_node_session(ws, node_id, now)
+            })?;
+        }
+        started
     }
 
     /// Starts the unit's agent when it is not running, so that a message about to be addressed
@@ -138,67 +145,6 @@ impl Orchestrator {
         self.wake_node(workspace_id, node_id, &WakeNodeRequest::default())
             .await
             .map(|_| ())
-    }
-
-    /// Queues `envelope` for the unit's live agent; returns the id of its terminal, or `None`
-    /// when the unit has no live agent.
-    pub(crate) fn deliver_envelope_to_live_pty(
-        &self,
-        workspace_id: &WorkspaceId,
-        node_id: &NodeId,
-        envelope: &Envelope,
-    ) -> Option<PtyId> {
-        let pty_id = self
-            .with_workspace(workspace_id, |ws| {
-                Ok(ws
-                    .nodes_runtime
-                    .get(node_id)
-                    .and_then(|live| live.active_pty_id.clone()))
-            })
-            .ok()
-            .flatten()?;
-        self.terminal_mailboxes
-            .post(
-                &pty_id,
-                envelope.format_rendered(),
-                (&envelope.sender).into(),
-            )
-            .then_some(pty_id)
-    }
-
-    /// Tells the unit that sent `message` that `recipient`'s agent ended before reading it. What
-    /// the BOSS and Mellos said is only logged: the BOSS sees the ended terminal.
-    fn return_undelivered(
-        &self,
-        workspace_id: &WorkspaceId,
-        recipient: &NodeId,
-        message: &QueuedTerminalMessage,
-        now: TimestampMs,
-    ) {
-        let MessageOrigin::Unit(sender) = &message.origin else {
-            eprintln!("mellosd: a message to '{recipient}' was not delivered: its agent ended");
-            return;
-        };
-        let notice = Envelope {
-            sender: Sender::Mellos,
-            body: NonEmptyText::parse(&format!(
-                "Your message to unit `{recipient}` was NOT delivered: its agent ended before \
-                 reading it. Send it again when the unit can run. The message was:\n\n{}",
-                message.rendered
-            ))
-            .expect("the notice is not empty"),
-            image_attachments: Vec::new(),
-            created_at: now,
-        };
-        if self
-            .deliver_envelope_to_live_pty(workspace_id, sender, &notice)
-            .is_none()
-        {
-            eprintln!(
-                "mellosd: a message from '{sender}' to '{recipient}' was not delivered, and \
-                 '{sender}' is not running to be told"
-            );
-        }
     }
 
     /// Ends the unit's agent process, if it has one, and leaves the unit dormant.
@@ -245,17 +191,19 @@ impl Orchestrator {
             let workspace_id = workspace_id.clone();
             let node_id = node_id.clone();
             move |_: TerminalDeliveryStatus| {
-                orchestrator.publish_node_runtime_changed(&workspace_id, &node_id);
+                orchestrator.program_status_changed(&workspace_id, &node_id);
             }
         };
+        let OpeningMessages { brief, from_boss } = prep.opening;
         let started = match prep.plan {
-            LaunchPlan::Terminal(launch) => self.start_in_terminal(
-                &launch,
-                prep.emergency_brake_active,
-                prep.program_reads_brief,
-                prep.opening,
-                on_status_change,
-            ),
+            LaunchPlan::Terminal(launch) => {
+                self.start_in_terminal(
+                    &launch,
+                    (!prep.program_reads_brief).then_some(brief),
+                    on_status_change,
+                )
+                .await
+            }
             LaunchPlan::CodexAppServer(launch) => {
                 let which = prep
                     .conversation
@@ -269,8 +217,8 @@ impl Orchestrator {
                                 which,
                                 record: prep.conversation,
                             },
-                            prep.emergency_brake_active,
-                            prep.opening,
+                            brief,
+                            self.taking_read_messages_out(),
                             on_status_change,
                         )
                         .await
@@ -282,7 +230,6 @@ impl Orchestrator {
         let StartedAgent {
             terminal: session,
             awaits_start,
-            undelivered,
         } = started.map_err(|reason| {
             self.auth.agent_tokens().revoke_node(workspace_id, node_id);
             ApiError::unprocessable(
@@ -293,18 +240,28 @@ impl Orchestrator {
         })?;
         let pty_id = session.id().clone();
 
-        let runtime_event = self.with_workspace_mut(workspace_id, |ws| {
-            let live = ws
-                .nodes_runtime
-                .get_mut(node_id)
-                .ok_or_else(|| node_not_found(node_id))?;
-            live.active_pty_id = Some(pty_id.clone());
-            live.session_id = Some(prep.launch_id.clone());
-            live.session_agent = Some(prep.agent.clone());
-            live.brief_at_launch = Some(prep.brief);
-            live.runtime_state = NodeRuntimeState::Working;
-            self.persist_node_session(ws, node_id, now)?;
-            Ok(self.node_runtime_changed_event(ws, node_id))
+        let committed = self
+            .queue_opening(workspace_id, node_id, from_boss.as_ref())
+            .and_then(|()| {
+                self.with_workspace_mut(workspace_id, |ws| {
+                    let live = ws
+                        .nodes_runtime
+                        .get_mut(node_id)
+                        .ok_or_else(|| node_not_found(node_id))?;
+                    live.active_pty_id = Some(pty_id.clone());
+                    live.session_id = Some(prep.launch_id.clone());
+                    live.session_agent = Some(prep.agent.clone());
+                    live.brief_at_launch = Some(prep.brief);
+                    live.runtime_state = NodeRuntimeState::Working;
+                    self.fill_mailbox(ws, node_id, &pty_id)?;
+                    ws.to_start.retain(|unit| unit != node_id);
+                    self.persist_node_session(ws, node_id, now)?;
+                    Ok(self.node_runtime_changed_event(ws, node_id))
+                })
+            });
+        let runtime_event = committed.inspect_err(|_| {
+            self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+            let _ = session.shutdown();
         })?;
         if let Some(event) = runtime_event {
             let _ = self.events.publish(workspace_id.clone(), event);
@@ -315,7 +272,6 @@ impl Orchestrator {
             node_id.clone(),
             pty_id.clone(),
             session.watch_exit(),
-            undelivered,
         );
         // A text that changed while the program was starting reached only the units running then.
         self.bring_briefs_up_to_date(workspace_id)?;
@@ -399,7 +355,6 @@ impl Orchestrator {
             working_dir,
             conversation,
             launched_here_before,
-            emergency_brake_active,
             brief,
             image_paths,
         ) = self.with_workspace(workspace_id, |ws| {
@@ -423,7 +378,6 @@ impl Orchestrator {
                 node_abs_dir(&ws.repo_root, node.dir()),
                 ConversationRecord::of_unit(&node_mellos_dir(&ws.repo_root, node.dir())),
                 launched_here_before,
-                ws.emergency_brake_active,
                 brief,
                 image_paths,
             ))
@@ -480,7 +434,6 @@ impl Orchestrator {
             start_mode,
             new_conversation_demanded: req.force_fresh_session,
             conversation,
-            emergency_brake_active,
             program_reads_brief,
             brief: brief.clone(),
             opening: OpeningMessages::of(brief, req, focus_path, image_paths, now),
@@ -523,7 +476,6 @@ fn spawn_pty_exit_monitor(
     node_id: NodeId,
     pty_id: PtyId,
     mut exit_rx: tokio::sync::watch::Receiver<Option<PtyExitInfo>>,
-    undelivered: tokio::task::JoinHandle<Vec<QueuedTerminalMessage>>,
 ) {
     tokio::spawn(async move {
         while exit_rx.borrow().is_none() {
@@ -577,9 +529,7 @@ fn spawn_pty_exit_monitor(
                 .agent_tokens()
                 .revoke_node(&workspace_id, &node_id);
             let _ = orchestrator.events.publish(workspace_id.clone(), event);
-        }
-        for message in undelivered.await.unwrap_or_default() {
-            orchestrator.return_undelivered(&workspace_id, &node_id, &message, now);
+            orchestrator.tell_senders_agent_ended(&workspace_id, &node_id);
         }
     });
 }

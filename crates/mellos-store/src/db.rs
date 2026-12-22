@@ -41,6 +41,17 @@ impl StoreConnection {
         &self.conn
     }
 
+    /// Makes what `change` writes appear whole or not at all.
+    pub fn atomically<T>(
+        &self,
+        change: impl FnOnce(&Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = change(self)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     #[must_use]
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn

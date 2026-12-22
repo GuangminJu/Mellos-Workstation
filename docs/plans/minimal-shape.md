@@ -170,32 +170,38 @@ Every other path that existed before is gone.
 | `report_status` | `{ "summary" }` | Records, in a line, what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
-| `claude_inbox` | `{ "socket", "token" }` | Says where the calling Claude Code session takes messages. Called by the session's start hook, not by the agent. |
+| `wait_for_messages` | `{ "turn" }` | Answers when messages wait for the caller, or with nothing when a newer call waits instead. `turn` is `runs`, `ended` or `broken_off`. Called by the hooks of a Claude Code session, not by the agent. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
 
-Sending a message stores it, publishes `MessageSent`, and gives it to the recipient's agent in
-the existing envelope format, saying who it is from and which tool answers it. A recipient
-that is not running is woken first. A message is given as soon as it arrives, also while the
-recipient is working: the agent takes it into the turn it is in. Messages are given in the
-order they came.
+Sending a message stores it, puts it into the recipient's inbox, and publishes `MessageSent`.
+The recipient's agent gets it in the existing envelope format, saying who it is from and which
+tool answers it, as soon as it arrives, also while it is working: the agent takes it into the
+turn it is in. Messages are given in the order they came. A recipient that is not running is
+started in the background, and the sender is told when that fails. The inbox is stored: a message
+leaves it when the agent has read it, so it outlives the agent and Mellos itself. When an agent
+ends with messages unread, their senders are told that the messages wait until it runs again.
 
 How a message is given depends on how the agent runs (`LaunchPlan`):
 
-- In its terminal (Claude, agy, custom agents): the message waits in the agent's inbox, and
-  Mellos types one fixed line into the terminal, as a paste followed by Enter, that tells the
+- In its terminal (agy, custom agents): Mellos types one fixed line into the terminal, as a paste followed by Enter, that tells the
   agent to run `mellos inbox`, which prints what waits and takes it out. What others wrote
   never passes through the terminal's input line. One such line covers every message that
   arrives before the agent collects; the next message after that gets a new line. An agent
   that may open on a choice screen gets nothing typed until its start is confirmed (a key
-  typed by the BOSS, the Ready button, or `confirm_started`). Messages an agent never
-  collected go back to their senders when its terminal ends.
-- Claude Code, once its session has reported its inbox: the same fixed line is put into that
-  inbox and nothing is typed. Claude is started with a `SessionStart` hook, given on the
-  command line for that session only, that runs `mellos report-claude-inbox`; this passes the
-  name and token of the session's inbox pipe (Claude Code's cross-session messaging) to the
-  agent tool `claude_inbox`, which takes only a pipe named the way Claude names them. A
-  session that reports its inbox is thereby past its start-up screens. When the inbox no
-  longer takes the line, the line is typed as above until the session reports again.
+  typed by the BOSS, the Ready button, or `confirm_started`). agy shows its input line while it
+  loads the conversation it resumes and drops what is typed there, so nothing is typed while
+  the row above that line says so.
+- Claude Code: nothing is typed. Claude is started with hooks, given on the command line for
+  that session only, that run `mellos wait-for-messages` in the background when the session
+  starts, when a turn starts or ends, and after `mellos inbox`. When messages wait, the newest
+  of these commands ends with the same fixed line and exit code 2, and Claude gives the line to
+  the agent (`asyncRewake`), waking it when it is idle. An agent that ends its turn without
+  collecting is called again, three times at most until something new comes. One that a person stopped with Esc is not
+  called until a person writes in its terminal, because Claude Code has it wait for that; its
+  messages stay in the inbox. A session that runs
+  one of these commands is past its start-up screens. Claude Code's own inbox for other
+  programs is not used: it held such messages for a person to allow when many sessions started
+  at once.
 - Codex: each unit has a Codex app server of its own, started by Mellos, which holds the
   conversation; the unit's terminal runs Codex attached to that server. Mellos says a message
   to the server, into the running turn or as a new turn, so nothing is typed into the terminal
@@ -221,6 +227,12 @@ line offers. Text that arrives without a Mellos header is the BOSS typing.
 Mellos never stops an agent to make room for another; how many run is left to the units. While the emergency stop is on,
 messages between units are held and are delivered when it is released.
 
+Units come back by themselves. When Mellos ends without having been asked to (an update, a
+crash), the units that were running start again when it next opens the project, superiors first,
+each in its conversation; one that was in a turn is told that it was cut off and goes on. Units
+that were running when Mellos was asked to stop (`mellos daemon stop`, the tray) stay stopped.
+agy units start one after another, because two that start at once can break each other's start.
+
 ## Events (`/ws/events`)
 
 `TreeUpdated`, `NodeRuntimeChanged` (carrying the Node fields that changed, including
@@ -230,8 +242,8 @@ messages between units are held and are delivered when it is released.
 ## Store
 
 SQLite keeps workspaces (id, name, repo root, emergency stop), each unit's
-last session (what is needed to continue it and to show its state after a restart), and
-messages. A migration removes the tables and columns of removed features from an existing
+last session (what is needed to continue it, its state, and with it whether it is to run after a
+restart), the messages as a history, and each unit's inbox. A migration removes the tables and columns of removed features from an existing
 database and keeps the workspaces.
 
 ## Interface

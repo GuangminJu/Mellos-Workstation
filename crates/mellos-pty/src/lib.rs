@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod input_injection;
+pub mod input_line;
 pub mod job_object;
 pub mod private_modes;
 pub mod program_path;

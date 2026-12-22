@@ -5,7 +5,8 @@ use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_store::db::StoreConnection;
-use mellos_store::messages::{MessageDelivery, MessageRepository};
+use mellos_store::inbox::{InboxMessage, InboxRepository};
+use mellos_store::messages::MessageRepository;
 use mellos_store::migrations::CURRENT_SCHEMA_VERSION;
 use mellos_store::sessions::{SessionRecord, SessionRepository};
 use mellos_store::workspaces::{WorkspaceId, WorkspaceRecord, WorkspaceRepository};
@@ -97,12 +98,18 @@ fn installed_version_3_database_keeps_workspaces_and_the_newest_session_of_each_
         .collect();
     assert_eq!(
         tables,
-        ["messages", "schema_migrations", "sessions", "workspaces"]
+        [
+            "inbox",
+            "messages",
+            "schema_migrations",
+            "sessions",
+            "workspaces"
+        ]
     );
 }
 
 #[test]
-fn a_session_keeps_its_reported_status_and_is_dormant_after_a_restart() {
+fn a_session_keeps_its_state_and_its_reported_status() {
     let store = StoreConnection::open_in_memory().unwrap();
     let ws = seed_workspace(&store);
     let sessions = SessionRepository::new(store.conn());
@@ -118,37 +125,20 @@ fn a_session_keeps_its_reported_status_and_is_dormant_after_a_restart() {
     };
     sessions.upsert(&record).unwrap();
 
-    assert_eq!(
-        sessions
-            .mark_running_sessions_dormant(&ws, at(6_000))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        sessions.list_for_workspace(&ws).unwrap(),
-        [SessionRecord {
-            runtime_state: NodeRuntimeState::Dormant,
-            updated_at: at(6_000),
-            ..record
-        }]
-    );
+    assert_eq!(sessions.list_for_workspace(&ws).unwrap(), [record]);
 }
 
 #[test]
-fn messages_list_newest_first_and_held_ones_are_released_in_the_order_sent() {
+fn messages_list_newest_first() {
     let store = StoreConnection::open_in_memory().unwrap();
     let ws = seed_workspace(&store);
     let messages = MessageRepository::new(store.conn());
     let first = message("msg_1", "root", "sim", MessageDirection::Down, 10);
     let second = message("msg_2", "sim", "physics", MessageDirection::Down, 20);
     let third = message("msg_3", "sim", "root", MessageDirection::Up, 20);
-    messages
-        .insert(&ws, &first, MessageDelivery::Delivered)
-        .unwrap();
-    messages
-        .insert(&ws, &second, MessageDelivery::Held)
-        .unwrap();
-    messages.insert(&ws, &third, MessageDelivery::Held).unwrap();
+    for sent in [&first, &second, &third] {
+        messages.insert(&ws, sent).unwrap();
+    }
 
     assert_eq!(
         messages.list_recent(&ws, None, 2).unwrap(),
@@ -156,9 +146,57 @@ fn messages_list_newest_first_and_held_ones_are_released_in_the_order_sent() {
     );
     assert_eq!(
         messages.list_recent(&ws, Some(&node("root")), 50).unwrap(),
-        [third.clone(), first]
+        [third, first]
     );
+}
 
-    assert_eq!(messages.release_held(&ws).unwrap(), [second, third]);
-    assert_eq!(messages.release_held(&ws).unwrap(), []);
+#[test]
+fn a_message_waits_in_its_units_inbox_until_it_is_read() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let ws = seed_workspace(&store);
+    let inbox = InboxRepository::new(store.conn());
+    let sim = node("sim");
+    let message = |from_unit: Option<&str>, rendered: &str| InboxMessage {
+        from_unit: from_unit.map(node),
+        waits_out_stop: from_unit.is_some(),
+        rendered: rendered.to_owned(),
+    };
+    let plan = message(Some("root"), "plan");
+    let go_on = message(None, "go on");
+    let first = inbox.add(&ws, &sim, &plan).unwrap();
+    inbox.add(&ws, &sim, &go_on).unwrap();
+    inbox.add(&ws, &node("physics"), &go_on).unwrap();
+
+    let waiting: Vec<InboxMessage> = inbox
+        .list(&ws, &sim)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.message)
+        .collect();
+    assert_eq!(waiting, [plan, go_on]);
+
+    inbox.remove(&[first]).unwrap();
+    assert_eq!(inbox.list(&ws, &sim).unwrap().len(), 1);
+    assert_eq!(inbox.recipients(&ws).unwrap().len(), 2);
+}
+
+#[test]
+fn a_message_the_emergency_stop_held_in_version_5_moves_to_the_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mellos.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("fixtures/schema_v5.sql"))
+            .unwrap();
+    }
+    let store = StoreConnection::open(&path).unwrap();
+    let ws = WorkspaceId::parse("ws_gta7").unwrap();
+    let held = InboxRepository::new(store.conn())
+        .list(&ws, &node("sim"))
+        .unwrap();
+    assert_eq!(held.len(), 1);
+    let message = &held[0].message;
+    assert_eq!(message.from_unit, Some(node("root")));
+    assert!(message.waits_out_stop);
+    assert!(message.rendered.ends_with("\nstop the build"));
 }

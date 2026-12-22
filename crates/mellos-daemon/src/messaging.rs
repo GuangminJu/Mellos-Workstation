@@ -4,7 +4,7 @@ use mellos_core::data::identity::Envelope;
 use mellos_core::data::message::{Message, MessageContent, MessageError, MessageId};
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
-use mellos_store::messages::{MessageDelivery, MessageRepository};
+use mellos_store::messages::MessageRepository;
 use mellos_store::workspaces::WorkspaceId;
 use serde_json::json;
 
@@ -14,7 +14,7 @@ use crate::id_gen::{generate_prefixed_id, now_timestamp_ms};
 use crate::orchestrator::Orchestrator;
 
 impl Orchestrator {
-    pub async fn tell_superior(
+    pub fn tell_superior(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         from: &NodeId,
@@ -24,10 +24,10 @@ impl Orchestrator {
         let message = self.with_workspace(workspace_id, |ws| {
             Message::to_superior(&ws.config.topology, from, content).map_err(|err| refused(&err))
         })?;
-        self.send_message(workspace_id, message).await
+        self.send_message(workspace_id, message)
     }
 
-    pub async fn tell_subordinate(
+    pub fn tell_subordinate(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         from: &NodeId,
@@ -39,10 +39,10 @@ impl Orchestrator {
             Message::to_subordinate(&ws.config.topology, from, to, content)
                 .map_err(|err| refused(&err))
         })?;
-        self.send_message(workspace_id, message).await
+        self.send_message(workspace_id, message)
     }
 
-    pub async fn tell_peer(
+    pub fn tell_peer(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         from: &NodeId,
@@ -53,83 +53,53 @@ impl Orchestrator {
         let message = self.with_workspace(workspace_id, |ws| {
             Message::to_peer(&ws.config.topology, from, to, content).map_err(|err| refused(&err))
         })?;
-        self.send_message(workspace_id, message).await
+        self.send_message(workspace_id, message)
     }
 
-    /// Records the message and types it into the recipient's terminal, starting the recipient's
-    /// agent first when it is not running. While the emergency stop is on the message is only
-    /// recorded, and [`Self::deliver_held_messages`] types it when the stop is released.
-    async fn send_message(
+    /// Puts the message into the recipient's inbox and starts the recipient's agent, in the
+    /// background, when it does not run. While the emergency stop is on nothing is started, and
+    /// a running agent gets the message when the stop is released.
+    fn send_message(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         message: Message,
     ) -> Result<Message, ApiError> {
-        let held = self.with_workspace(workspace_id, |ws| Ok(ws.emergency_brake_active))?;
-        if !held {
-            self.ensure_node_awake(workspace_id, message.to_node())
-                .await?;
-        }
-        {
-            let conn = self
-                .store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let delivery = if held {
-                MessageDelivery::Held
-            } else {
-                MessageDelivery::Delivered
-            };
-            MessageRepository::new(conn.conn()).insert(workspace_id, &message, delivery)?;
-        }
+        let terminal = self.queue_for(
+            workspace_id,
+            message.to_node(),
+            &Envelope::from_message(&message),
+            Some(&message),
+        )?;
         let _ = self.events.publish(
             workspace_id.clone(),
             ServerEvent::MessageSent {
                 message: message.clone(),
             },
         );
-        if !held {
-            self.deliver_envelope_to_live_pty(
-                workspace_id,
-                message.to_node(),
-                &Envelope::from_message(&message),
-            );
-        }
-        Ok(message)
-    }
-
-    /// Types every message that was recorded while the emergency stop was on, oldest first.
-    pub(crate) async fn deliver_held_messages(
-        self: &Arc<Self>,
-        workspace_id: &WorkspaceId,
-    ) -> Result<(), ApiError> {
-        let released = {
-            let conn = self
-                .store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            MessageRepository::new(conn.conn()).release_held(workspace_id)?
-        };
-        for message in released {
-            match self
-                .ensure_node_awake(workspace_id, message.to_node())
-                .await
-            {
-                Ok(()) => {
-                    self.deliver_envelope_to_live_pty(
-                        workspace_id,
-                        message.to_node(),
-                        &Envelope::from_message(&message),
+        let stopped = self.with_workspace(workspace_id, |ws| Ok(ws.emergency_brake_active))?;
+        if terminal.is_none() && !stopped {
+            let orchestrator = Arc::clone(self);
+            let workspace_id = workspace_id.clone();
+            let (sender, recipient) = (message.from_node().clone(), message.to_node().clone());
+            tokio::spawn(async move {
+                if let Err(err) = orchestrator
+                    .ensure_node_awake(&workspace_id, &recipient)
+                    .await
+                {
+                    orchestrator.tell_running_agent(
+                        &workspace_id,
+                        &sender,
+                        &format!(
+                            "Unit `{recipient}` could not be started to read your message: {}. \
+                             The message waits and is read when the unit runs; your next message \
+                             to it tries again.",
+                            err.message
+                        ),
                     );
                 }
-                Err(err) => eprintln!(
-                    "mellosd: message {} to '{}' stays undelivered: {}",
-                    message.id().as_str(),
-                    message.to_node(),
-                    err.message
-                ),
-            }
+            });
         }
-        Ok(())
+        Ok(message)
     }
 
     /// The newest messages first; with `node`, only those it sent or received.
@@ -140,11 +110,13 @@ impl Orchestrator {
         limit: u32,
     ) -> Result<Vec<Message>, ApiError> {
         self.with_workspace(workspace_id, |_| Ok(()))?;
-        let conn = self
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(MessageRepository::new(conn.conn()).list_recent(workspace_id, node, limit)?)
+        Ok(
+            MessageRepository::new(self.lock_store().conn()).list_recent(
+                workspace_id,
+                node,
+                limit,
+            )?,
+        )
     }
 }
 

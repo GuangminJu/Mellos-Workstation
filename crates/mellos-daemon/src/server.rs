@@ -122,18 +122,21 @@ impl DaemonHandle {
         &self.orchestrator
     }
 
-    /// Gracefully stops the HTTP/WS server, shuts down all ConPTY sessions, and removes `daemon.json`.
+    /// Stops because someone asked for it: no unit starts again by itself. The agents end before
+    /// the server does, because it answers every open request first and their waiting commands
+    /// hold one each until then.
     pub async fn shutdown(mut self) {
+        self.orchestrator.record_requested_stop();
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
+        self.orchestrator.pty_registry().shutdown_all();
         if let Some(handle) = self.server_task.take() {
             let _ = handle.await;
         }
         if let Some(watcher) = self.watcher_task.take() {
             watcher.abort();
         }
-        self.orchestrator.pty_registry().shutdown_all();
         if self.owns_discovery_file {
             self.paths
                 .cleanup_discovery_file_if_owned(std::process::id());

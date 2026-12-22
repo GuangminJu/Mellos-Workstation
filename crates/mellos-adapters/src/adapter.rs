@@ -188,6 +188,21 @@ pub struct TerminalLaunch {
     /// Whether the session opens at the input prompt, with no choice screen (folder trust,
     /// update offer) in front of it.
     pub starts_at_prompt: bool,
+    pub call_path: CallPath,
+    /// Whether two of these programs must not start at the same time: the next one starts once
+    /// this one has reported, in its terminal output, a state other than blocked.
+    pub starts_alone: bool,
+}
+
+/// How the program in a terminal learns that messages wait for its agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPath {
+    /// A line is typed into its input line. Some programs show one that drops what is typed
+    /// while they load; `loading` then stands in the row right above it.
+    Typed { loading: Option<&'static str> },
+    /// The program keeps `mellos wait-for-messages` running in the background and reads what
+    /// that prints when it ends. Nothing is ever typed.
+    Waiter,
 }
 
 /// A file of a unit's brief folder.

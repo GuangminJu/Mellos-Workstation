@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 /// The only earlier schema that was ever installed; older development schemas are not migrated.
 const OLDEST_MIGRATABLE_VERSION: u32 = 3;
@@ -42,10 +42,29 @@ CREATE TABLE messages (
     direction TEXT NOT NULL,
     body TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL,
-    held INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 CREATE INDEX idx_messages_workspace ON messages (workspace_id, seq);";
+
+const CREATE_INBOX_SQL: &str = "
+CREATE TABLE inbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    from_unit TEXT,
+    waits_out_stop INTEGER NOT NULL,
+    rendered TEXT NOT NULL,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_inbox_node ON inbox (workspace_id, node_id, seq);";
+
+/// Up to version 5 a message held by the emergency stop was marked in the messages themselves.
+const MIGRATE_V5_HELD_MESSAGES_SQL: &str = "
+INSERT INTO inbox (workspace_id, node_id, from_unit, waits_out_stop, rendered)
+SELECT workspace_id, to_node, from_node, 1,
+       '[MELLOS] Unit `' || from_node || '` sent you this during the emergency stop:' || char(10) || body
+FROM messages WHERE held = 1 ORDER BY seq;
+ALTER TABLE messages DROP COLUMN held;";
 
 /// Version 3 kept one session row per branch; the newest row of each unit is the one to continue.
 const MIGRATE_V3_COPY_SESSIONS_SQL: &str = "
@@ -100,6 +119,7 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             tx.execute_batch(CREATE_WORKSPACES_SQL)?;
             tx.execute_batch(CREATE_SESSIONS_SQL)?;
             tx.execute_batch(CREATE_MESSAGES_SQL)?;
+            tx.execute_batch(CREATE_INBOX_SQL)?;
         }
         OLDEST_MIGRATABLE_VERSION => {
             tx.execute_batch(MIGRATE_V3_DROP_REMOVED_SQL)?;
@@ -107,9 +127,16 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             tx.execute_batch(CREATE_SESSIONS_SQL)?;
             tx.execute_batch(MIGRATE_V3_COPY_SESSIONS_SQL)?;
             tx.execute_batch(CREATE_MESSAGES_SQL)?;
+            tx.execute_batch(CREATE_INBOX_SQL)?;
             tx.execute_batch(DROP_BOSS_FAMILIARITY_SQL)?;
         }
-        4 => tx.execute_batch(DROP_BOSS_FAMILIARITY_SQL)?,
+        4 | 5 => {
+            if found == 4 {
+                tx.execute_batch(DROP_BOSS_FAMILIARITY_SQL)?;
+            }
+            tx.execute_batch(CREATE_INBOX_SQL)?;
+            tx.execute_batch(MIGRATE_V5_HELD_MESSAGES_SQL)?;
+        }
         _ => {
             return Err(StoreError::UnsupportedSchemaVersion {
                 found,

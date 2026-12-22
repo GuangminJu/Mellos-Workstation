@@ -2,61 +2,63 @@
 //! order they came; the server takes a message into the turn the agent is in. The unit's
 //! terminal only shows the conversation, so nothing waits for a screen in it.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mellos_core::data::runtime::ProgramActivity;
 
 use mellos_adapters::codex_app_server::ThreadActivity;
 use mellos_pty::session::PtySession;
+use mellos_store::inbox::InboxSeq;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
 use crate::codex_thread::{CodexThread, CodexThreadError};
 use crate::terminal_delivery::{
-    MailboxCommand, QueuedTerminalMessage, TerminalDeliveryStatus, TerminalMailboxes,
-    pop_next_eligible, sync_mailbox_status, sync_program_activity,
+    MailboxCommand, TerminalDeliveryStatus, TerminalMailboxes, sync_mailbox_status,
+    sync_program_activity,
 };
+use crate::waiting_messages::WaitingMessages;
+
+/// The two programs of a Codex unit: the terminal that shows its conversation and the app server
+/// that holds it. They end together.
+pub(crate) struct CodexPrograms {
+    pub terminal: Arc<PtySession>,
+    pub server: Arc<PtySession>,
+}
 
 impl TerminalMailboxes {
-    /// Starts the delivery task of a Codex unit whose conversation `thread` is shown in
-    /// `terminal` and held by the app server running in `server`. The task ends when either
-    /// program does and ends the other; it returns the messages it never said, of which `first`
-    /// are the oldest.
+    /// Starts the delivery task of a Codex unit whose conversation is `thread`. The task
+    /// ends when either program does and ends the other. `on_said` gets each stored message the agent has.
     pub(crate) fn open_for_codex_thread(
         self: &Arc<Self>,
-        terminal: Arc<PtySession>,
-        server: Arc<PtySession>,
+        programs: CodexPrograms,
         thread: CodexThread,
-        emergency_stop_on: bool,
-        first: Vec<QueuedTerminalMessage>,
+        on_said: impl Fn(InboxSeq) + Send + Sync + 'static,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
-    ) -> JoinHandle<Vec<QueuedTerminalMessage>> {
-        let (inbox, status) = self.register(terminal.id(), false, emergency_stop_on, first);
+    ) {
+        let (inbox, status) = self.register(programs.terminal.id(), false);
         tokio::spawn(deliver(
             Arc::clone(self),
-            terminal,
-            server,
+            programs,
             thread,
+            on_said,
             status,
             Arc::new(on_status_change),
             inbox,
-        ))
+        ));
     }
 }
 
 async fn deliver(
     mailboxes: Arc<TerminalMailboxes>,
-    terminal: Arc<PtySession>,
-    server: Arc<PtySession>,
+    CodexPrograms { terminal, server }: CodexPrograms,
     mut thread: CodexThread,
+    on_said: impl Fn(InboxSeq) + Send + Sync,
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
-) -> Vec<QueuedTerminalMessage> {
+) {
     let mut terminal_exit = terminal.watch_exit();
-    let mut pending: VecDeque<QueuedTerminalMessage> = VecDeque::new();
-    let mut unit_messages_held = false;
+    let mut waiting = WaitingMessages::default();
     // The activity a refused message was aimed at: the message is said again once the
     // thread's activity is another.
     let mut refused_in: Option<ThreadActivity> = None;
@@ -68,42 +70,43 @@ async fn deliver(
         };
         sync_program_activity(&status, on_status_change.as_ref(), activity);
         while refused_in.as_ref() != Some(thread.activity()) {
-            let Some((idx, message)) = pop_next_eligible(&mut pending, unit_messages_held) else {
+            let Some((place, message)) = waiting.take_next() else {
                 break;
             };
             let aimed_at = thread.activity().clone();
             match thread.say(&message.rendered).await {
                 Ok(()) => {
                     refused_in = None;
-                    sync_mailbox_status(&status, on_status_change.as_ref(), false, pending.len());
+                    if let Some(stored) = message.stored {
+                        on_said(stored);
+                    }
+                    sync_mailbox_status(&status, on_status_change.as_ref(), false, waiting.len());
                 }
                 Err(err @ CodexThreadError::Refused { .. }) => {
                     eprintln!(
                         "mellosd: {} keeps a message queued: {err}",
                         terminal.id().as_str()
                     );
-                    pending.insert(idx, message);
+                    waiting.put_back(place, message);
                     refused_in = Some(aimed_at);
                 }
-                Err(err) => {
-                    pending.insert(idx, message);
-                    break 'session Some(err);
-                }
+                Err(err) => break 'session Some(err),
             }
         }
         tokio::select! {
             cmd = inbox.recv() => match cmd {
                 Some(MailboxCommand::Enqueue(message)) => {
-                    pending.push_back(message);
-                    sync_mailbox_status(&status, on_status_change.as_ref(), false, pending.len());
+                    waiting.push(message);
+                    sync_mailbox_status(&status, on_status_change.as_ref(), false, waiting.len());
                 }
-                Some(MailboxCommand::HoldUnitMessages(held)) => unit_messages_held = held,
-                // Only a Claude Code session reports an inbox or its turns, and none runs
+                Some(MailboxCommand::EmergencyStop(on)) => waiting.emergency_stop(on),
+                // Only a Claude Code session waits for a call or reports its turns, and none runs
                 // here: what this unit is doing is read from its app server.
                 Some(
                     MailboxCommand::ConfirmReady
-                    | MailboxCommand::ProgramInbox(_)
-                    | MailboxCommand::ProgramActivity(_),
+                    | MailboxCommand::Wait(..)
+                    | MailboxCommand::ProgramActivity(_)
+                    | MailboxCommand::TurnInterrupted,
                 ) => {}
                 // Every message is said to the server, so none waits to be collected.
                 Some(MailboxCommand::Collect(reply)) => {
@@ -133,10 +136,4 @@ async fn deliver(
     mailboxes.close(terminal.id());
     let _ = server.shutdown();
     let _ = terminal.shutdown();
-    while let Ok(cmd) = inbox.try_recv() {
-        if let MailboxCommand::Enqueue(message) = cmd {
-            pending.push_back(message);
-        }
-    }
-    pending.into()
 }

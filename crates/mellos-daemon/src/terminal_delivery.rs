@@ -1,71 +1,40 @@
-//! The queues of messages for the live agents, and the delivery of a queue to an agent in a
-//! terminal: the messages wait until the agent collects them with `mellos inbox`, and Mellos
-//! types only one fixed line that tells the agent to do so, as soon as the terminal has
-//! bracketed paste on. So what others wrote never passes through the terminal's input line,
+//! The mailboxes of the live agents, and the delivery task of an agent in a terminal: its
+//! messages wait until the agent collects them with `mellos inbox`, and Mellos only calls it to
+//! do so (`collect_call`). So what others wrote never passes through the terminal's input line,
 //! where it would mix with what the BOSS types and depend on how the program takes a long
 //! paste. A session whose program may open on a choice screen first waits for its start to be
-//! confirmed, and messages between units wait while the emergency stop is on. A Claude Code
-//! session reports an inbox of its own when it starts; from then on that one line goes into
-//! the inbox and nothing is typed. An agent that has another way in has its queue delivered in
-//! `codex_delivery`.
+//! confirmed. An agent that has another way in has its mailbox delivered in `codex_delivery`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mellos_core::data::identity::Sender;
-use mellos_core::data::node::NodeId;
+use mellos_adapters::adapter::CallPath;
 use mellos_core::data::runtime::ProgramActivity;
-use mellos_pty::input_injection::{SUBMIT, TerminalInputState, encode_pasted_message};
+use mellos_pty::input_injection::TerminalInputState;
 use mellos_pty::program_status::ProgramState;
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 
-use crate::claude_inbox::ClaudeInbox;
-
-/// What Mellos types to an agent for which messages wait. It says everything the agent needs,
-/// because an agent whose brief is among those messages has not read the brief yet.
-const COLLECT_CALL: &str = "[MELLOS] Messages are waiting for you. Run `mellos inbox` in your shell now and act on what it prints.";
+use crate::collect_call::CollectCall;
+use crate::waiting_messages::{QueuedMessage, TurnNews, WaitingMessages};
 
 const POLL: Duration = Duration::from_millis(200);
-/// Enter is written once the program has drawn the paste and then drawn nothing for this
-/// long. On Windows Codex receives a paste as single key presses and reads an Enter that
-/// follows them within 120 ms, by its own clock, as a line break of the paste. Measured on a
-/// 5000-character message: it draws the first few characters after 0.1 s, draws nothing for
-/// the next 0.5 s while it takes the rest in, then draws the paste.
-const PASTE_LANDED: Duration = Duration::from_millis(1500);
-/// A program that is working redraws without pause, so its drawing never stops; it is given
-/// this long to take the paste in.
-const PASTE_LANDED_LATEST: Duration = Duration::from_secs(3);
+/// A program that starts alone is over its start after 0.6 s (measured with `agy` 1.6.2). One
+/// that takes this long waits for a person, as `agy` does when nobody is signed in.
+const START_LATEST: Duration = Duration::from_secs(10);
 
-/// One message queued for delivery into a hosted terminal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QueuedTerminalMessage {
-    pub rendered: String,
-    pub origin: MessageOrigin,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MessageOrigin {
-    Boss,
-    Mellos,
-    /// Another unit: waits while the emergency stop is on.
-    Unit(NodeId),
-}
-
-impl From<&Sender> for MessageOrigin {
-    fn from(sender: &Sender) -> Self {
-        match sender {
-            Sender::Boss { .. } => Self::Boss,
-            Sender::Mellos => Self::Mellos,
-            Sender::Superior(unit) | Sender::Subordinate(unit) | Sender::Peer(unit) => {
-                Self::Unit(unit.clone())
-            }
-        }
-    }
+/// A terminal whose agent has just been started.
+pub(crate) struct StartedTerminal {
+    pub session: Arc<PtySession>,
+    pub call_path: CallPath,
+    /// The program may show a start-up screen, so nothing is typed before its start is confirmed.
+    pub awaits_boss_key: bool,
+    /// Kept until the program is over its start, for one that must start alone.
+    pub start_turn: Option<OwnedMutexGuard<()>>,
+    pub first: Option<QueuedMessage>,
 }
 
 /// Live delivery readiness snapshot for a hosted terminal mailbox.
@@ -78,15 +47,17 @@ pub(crate) struct TerminalDeliveryStatus {
 }
 
 pub(crate) enum MailboxCommand {
-    Enqueue(QueuedTerminalMessage),
-    HoldUnitMessages(bool),
+    Enqueue(QueuedMessage),
+    EmergencyStop(bool),
     ConfirmReady,
     /// The agent asks for the messages that wait for it.
-    Collect(oneshot::Sender<Vec<QueuedTerminalMessage>>),
-    /// The agent's program has started and takes messages here from now on.
-    ProgramInbox(ClaudeInbox),
+    Collect(oneshot::Sender<Vec<QueuedMessage>>),
+    /// The agent's program has a command waiting that calls the agent when it is answered.
+    Wait(TurnNews, oneshot::Sender<()>),
     /// The agent's program says what it is doing.
     ProgramActivity(ProgramActivity),
+    /// A person broke the turn off.
+    TurnInterrupted,
 }
 
 struct MailboxHandle {
@@ -115,36 +86,29 @@ pub(crate) struct TerminalMailboxes {
 }
 
 impl TerminalMailboxes {
-    /// Starts the delivery task of a freshly spawned terminal, with `first` as its opening messages.
-    /// `on_status_change` fires whenever `awaiting_boss_key` or `queued_messages` transitions.
-    /// The returned task ends when the terminal does, with the messages it never typed.
+    /// Starts the delivery task of a freshly spawned terminal; it ends when the terminal does.
+    /// `on_status_change` fires whenever the mailbox's status is another.
     pub(crate) fn open(
         self: &Arc<Self>,
-        session: Arc<PtySession>,
-        awaits_boss_key: bool,
-        emergency_stop_on: bool,
-        first: Vec<QueuedTerminalMessage>,
+        started: StartedTerminal,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
-    ) -> JoinHandle<Vec<QueuedTerminalMessage>> {
-        let (rx, status) = self.register(session.id(), awaits_boss_key, emergency_stop_on, first);
+    ) {
+        let (rx, status) = self.register(started.session.id(), started.awaits_boss_key);
         tokio::spawn(deliver(
             Arc::clone(self),
-            session,
-            awaits_boss_key,
+            started,
             status,
             Arc::new(on_status_change),
             rx,
-        ))
+        ));
     }
 
-    /// Makes the queue of the terminal `pty_id`, holding `first`; whoever delivers it reads
-    /// the returned commands and keeps the returned status true.
+    /// Makes the mailbox of the terminal `pty_id`; whoever delivers it reads the returned
+    /// commands and keeps the returned status true.
     pub(crate) fn register(
         &self,
         pty_id: &PtyId,
         awaits_boss_key: bool,
-        emergency_stop_on: bool,
-        first: Vec<QueuedTerminalMessage>,
     ) -> (
         mpsc::UnboundedReceiver<MailboxCommand>,
         Arc<Mutex<TerminalDeliveryStatus>>,
@@ -152,17 +116,8 @@ impl TerminalMailboxes {
         let (tx, rx) = mpsc::unbounded_channel();
         let status = Arc::new(Mutex::new(TerminalDeliveryStatus {
             awaiting_boss_key: awaits_boss_key,
-            queued_messages: first.len(),
-            activity: None,
+            ..TerminalDeliveryStatus::default()
         }));
-        if emergency_stop_on {
-            tx.send(MailboxCommand::HoldUnitMessages(true))
-                .expect("receiver is returned below");
-        }
-        for message in first {
-            tx.send(MailboxCommand::Enqueue(message))
-                .expect("receiver is returned below");
-        }
         self.lock().insert(
             pty_id.clone(),
             MailboxHandle {
@@ -174,19 +129,12 @@ impl TerminalMailboxes {
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
-    pub(crate) fn post(&self, pty_id: &PtyId, rendered: String, origin: MessageOrigin) -> bool {
+    pub(crate) fn post(&self, pty_id: &PtyId, message: QueuedMessage) -> bool {
         let guard = self.lock();
         let Some(handle) = guard.get(pty_id) else {
             return false;
         };
-        if handle
-            .tx
-            .send(MailboxCommand::Enqueue(QueuedTerminalMessage {
-                rendered,
-                origin,
-            }))
-            .is_ok()
-        {
+        if handle.tx.send(MailboxCommand::Enqueue(message)).is_ok() {
             let mut st = handle
                 .status
                 .lock()
@@ -198,14 +146,11 @@ impl TerminalMailboxes {
         }
     }
 
-    /// Holds back (`held == true`) or releases the queued messages from other units.
-    pub(crate) fn hold_unit_messages(&self, pty_id: &PtyId, held: bool) -> bool {
-        self.lock().get(pty_id).is_some_and(|handle| {
-            handle
-                .tx
-                .send(MailboxCommand::HoldUnitMessages(held))
-                .is_ok()
-        })
+    /// Keeps the messages that would set the agent working from it while the stop is `on`.
+    pub(crate) fn emergency_stop(&self, pty_id: &PtyId, on: bool) -> bool {
+        self.lock()
+            .get(pty_id)
+            .is_some_and(|handle| handle.tx.send(MailboxCommand::EmergencyStop(on)).is_ok())
     }
 
     /// Marks a fresh terminal as ready without a keystroke in it.
@@ -221,11 +166,21 @@ impl TerminalMailboxes {
         Some(*st)
     }
 
-    /// Says where the program in `pty_id` takes messages; `false` when that terminal is gone.
-    pub(crate) fn program_inbox_opened(&self, pty_id: &PtyId, inbox: ClaudeInbox) -> bool {
+    /// Has the program in `pty_id` told when messages wait for its agent: the receiver gets its
+    /// answer then, and an error when a newer command waits instead or the terminal ends.
+    /// `None` when that terminal is gone.
+    pub(crate) fn wait_for_call(
+        &self,
+        pty_id: &PtyId,
+        news: TurnNews,
+    ) -> Option<oneshot::Receiver<()>> {
+        let (reply, called) = oneshot::channel();
         self.lock()
-            .get(pty_id)
-            .is_some_and(|handle| handle.tx.send(MailboxCommand::ProgramInbox(inbox)).is_ok())
+            .get(pty_id)?
+            .tx
+            .send(MailboxCommand::Wait(news, reply))
+            .ok()
+            .map(|()| called)
     }
 
     /// Says what the program in `pty_id` is doing; `false` when that terminal is gone.
@@ -242,12 +197,16 @@ impl TerminalMailboxes {
         })
     }
 
+    /// Says that a person broke off the turn in `pty_id`.
+    pub(crate) fn turn_interrupted(&self, pty_id: &PtyId) {
+        if let Some(handle) = self.lock().get(pty_id) {
+            let _ = handle.tx.send(MailboxCommand::TurnInterrupted);
+        }
+    }
+
     /// Asks for the messages that wait for the agent in `pty_id`, which are then its own;
     /// `None` when that terminal is gone.
-    pub(crate) fn collect(
-        &self,
-        pty_id: &PtyId,
-    ) -> Option<oneshot::Receiver<Vec<QueuedTerminalMessage>>> {
+    pub(crate) fn collect(&self, pty_id: &PtyId) -> Option<oneshot::Receiver<Vec<QueuedMessage>>> {
         let (reply, collected) = oneshot::channel();
         self.lock()
             .get(pty_id)?
@@ -279,128 +238,6 @@ impl TerminalMailboxes {
         self.handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-fn may_be_given(message: &QueuedTerminalMessage, unit_messages_held: bool) -> bool {
-    !(unit_messages_held && matches!(message.origin, MessageOrigin::Unit(_)))
-}
-
-/// Removes and returns the next message that may be given now: the oldest one, passing the
-/// messages of other units while those are held.
-pub(crate) fn pop_next_eligible(
-    pending: &mut VecDeque<QueuedTerminalMessage>,
-    unit_messages_held: bool,
-) -> Option<(usize, QueuedTerminalMessage)> {
-    let idx = pending
-        .iter()
-        .position(|message| may_be_given(message, unit_messages_held))?;
-    pending.remove(idx).map(|message| (idx, message))
-}
-
-/// The messages that wait for one agent in a terminal, and whether the agent has been told
-/// to collect them.
-#[derive(Default)]
-struct WaitingMessages {
-    pending: VecDeque<QueuedTerminalMessage>,
-    unit_messages_held: bool,
-    /// Set from the call to collect until the agent next collects: one call covers every
-    /// message that arrives in between.
-    told_to_collect: bool,
-}
-
-impl WaitingMessages {
-    fn call_due(&self) -> bool {
-        !self.told_to_collect
-            && self
-                .pending
-                .iter()
-                .any(|message| may_be_given(message, self.unit_messages_held))
-    }
-
-    /// Removes and returns every message that may be given now, oldest first.
-    fn collect(&mut self) -> Vec<QueuedTerminalMessage> {
-        self.told_to_collect = false;
-        let held = self.unit_messages_held;
-        let (given, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|message| may_be_given(message, held));
-        self.pending = kept.into();
-        given
-    }
-
-    /// Puts back, in front, messages that were collected and reached no one.
-    fn put_back(&mut self, unread: Vec<QueuedTerminalMessage>) {
-        self.pending = unread
-            .into_iter()
-            .chain(std::mem::take(&mut self.pending))
-            .collect();
-    }
-}
-
-/// How the call to collect reaches the agent: into its program's own inbox once that is
-/// known, and typed into the terminal otherwise.
-#[derive(Default)]
-struct CollectCall {
-    /// The call has been pasted and its Enter is still to be written.
-    awaits_submit: Option<Instant>,
-    program_inbox: Option<ClaudeInbox>,
-}
-
-impl CollectCall {
-    /// Takes the next step of giving the call when one is due. Fails when the terminal is gone.
-    async fn give(
-        &mut self,
-        session: &PtySession,
-        state: &mut TerminalInputState,
-        waiting: &mut WaitingMessages,
-        now: Instant,
-    ) -> Result<(), PtySessionError> {
-        if let Some(pasted_at) = self.awaits_submit {
-            let landed = state.drew_after(pasted_at)
-                && (state.accepts_message(now, PASTE_LANDED)
-                    || now.duration_since(pasted_at) >= PASTE_LANDED_LATEST);
-            if landed && written(session.write_input(SUBMIT.to_vec()))? {
-                self.awaits_submit = None;
-                state.observe_input(now);
-            }
-            return Ok(());
-        }
-        if !waiting.call_due() {
-            return Ok(());
-        }
-        if let Some(opened) = &self.program_inbox {
-            match opened.post(COLLECT_CALL).await {
-                Ok(()) => waiting.told_to_collect = true,
-                // The inbox ends with the program that opened it, and a program that starts
-                // in its place reports its own; until then the line is typed.
-                Err(err) => {
-                    eprintln!(
-                        "mellosd: {} inbox of its program is gone: {err}",
-                        session.id()
-                    );
-                    self.program_inbox = None;
-                }
-            }
-            return Ok(());
-        }
-        if state.takes_typed_message()
-            && written(session.write_input(encode_pasted_message(COLLECT_CALL)))?
-        {
-            waiting.told_to_collect = true;
-            self.awaits_submit = Some(now);
-            state.observe_input(now);
-        }
-        Ok(())
-    }
-}
-
-/// Whether the terminal took the input; a full queue takes it on a later try.
-fn written(result: Result<(), PtySessionError>) -> Result<bool, PtySessionError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(PtySessionError::WriteQueueFull) => Ok(false),
-        Err(gone) => Err(gone),
     }
 }
 
@@ -458,69 +295,142 @@ const fn reported_activity(state: ProgramState) -> ProgramActivity {
     }
 }
 
+/// Delivers one terminal's mailbox until the terminal ends.
+struct Delivery {
+    session: Arc<PtySession>,
+    state: TerminalInputState,
+    waiting: WaitingMessages,
+    call: CollectCall,
+    awaits_boss_key: bool,
+    start_turn: Option<OwnedMutexGuard<()>>,
+    status: Arc<Mutex<TerminalDeliveryStatus>>,
+    on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
+}
+
+impl Delivery {
+    fn observe_output(&mut self, bytes: &[u8]) {
+        let was = self.state.program_state();
+        self.state.observe_output(bytes, Instant::now());
+        self.call.observe_output(bytes, self.session.dimensions());
+        let Some(reported) = self.state.program_state() else {
+            return;
+        };
+        if reported != ProgramState::Blocked {
+            self.start_turn = None;
+        }
+        // A turn that ended with the call unread may have been interrupted, so only a new
+        // message makes another call.
+        if was == Some(ProgramState::Working)
+            && matches!(
+                reported,
+                ProgramState::Idle | ProgramState::Done | ProgramState::Error
+            )
+        {
+            self.waiting.observe_turn(TurnNews::BrokenOff);
+        }
+        sync_program_activity(
+            &self.status,
+            self.on_status_change.as_ref(),
+            reported_activity(reported),
+        );
+    }
+
+    fn obey(&mut self, command: MailboxCommand) {
+        match command {
+            MailboxCommand::Enqueue(message) => self.waiting.push(message),
+            MailboxCommand::EmergencyStop(on) => self.waiting.emergency_stop(on),
+            MailboxCommand::ConfirmReady => self.awaits_boss_key = false,
+            // A program that runs its own commands is past its start-up screens.
+            MailboxCommand::Wait(news, waiter) => {
+                self.waiting.observe_turn(news);
+                self.call.take_waiter(waiter);
+                self.awaits_boss_key = false;
+            }
+            MailboxCommand::ProgramActivity(activity) => {
+                sync_program_activity(&self.status, self.on_status_change.as_ref(), activity);
+            }
+            MailboxCommand::TurnInterrupted => self.waiting.observe_turn(TurnNews::Interrupted),
+            MailboxCommand::Collect(reply) => {
+                if let Err(unread) = reply.send(self.waiting.collect()) {
+                    for (place, message) in unread.into_iter().enumerate() {
+                        self.waiting.put_back(place, message);
+                    }
+                }
+            }
+        }
+        self.sync_mailbox();
+    }
+
+    fn sync_mailbox(&self) {
+        sync_mailbox_status(
+            &self.status,
+            self.on_status_change.as_ref(),
+            self.awaits_boss_key,
+            self.waiting.len(),
+        );
+    }
+
+    /// Fails when the terminal is gone.
+    fn step(&mut self) -> Result<(), PtySessionError> {
+        if let Some(input) = self.session.last_input_at() {
+            self.state.observe_input(input);
+        }
+        // Mellos types nothing while it waits, so typed input so far is the BOSS's.
+        if self.awaits_boss_key && self.session.last_typed_at().is_some() {
+            self.awaits_boss_key = false;
+            self.sync_mailbox();
+        }
+        if self.awaits_boss_key {
+            return Ok(());
+        }
+        self.call.give(
+            &self.session,
+            &mut self.state,
+            &mut self.waiting,
+            Instant::now(),
+        )
+    }
+}
+
 async fn deliver(
     mailboxes: Arc<TerminalMailboxes>,
-    session: Arc<PtySession>,
-    mut awaits_boss_key: bool,
+    started: StartedTerminal,
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
-) -> Vec<QueuedTerminalMessage> {
-    let pty_id = session.id().clone();
+) {
+    let session = started.session;
+    let started_at = Instant::now();
     let mut subscription = session.subscribe();
     let mut exit = subscription.exit.clone();
-    let mut state = TerminalInputState::new(Instant::now());
-    state.observe_output(subscription.replay_bytes(), Instant::now());
-    let sync_reported = |state: &TerminalInputState| {
-        if let Some(reported) = state.program_state() {
-            sync_program_activity(
-                &status,
-                on_status_change.as_ref(),
-                reported_activity(reported),
-            );
-        }
+    let mut delivery = Delivery {
+        session: Arc::clone(&session),
+        state: TerminalInputState::new(started_at),
+        waiting: WaitingMessages::default(),
+        call: CollectCall::by(started.call_path, session.dimensions()),
+        awaits_boss_key: started.awaits_boss_key,
+        start_turn: started.start_turn,
+        status,
+        on_status_change,
     };
-    sync_reported(&state);
-    let mut waiting = WaitingMessages::default();
-    let mut call = CollectCall::default();
+    if let Some(first) = started.first {
+        delivery.obey(MailboxCommand::Enqueue(first));
+    }
+    delivery.observe_output(subscription.replay_bytes());
     let mut tick = tokio::time::interval(POLL);
 
     loop {
         tokio::select! {
             chunk = subscription.live.recv() => match chunk {
-                Ok(chunk) => {
-                    state.observe_output(&chunk.bytes, Instant::now());
-                    sync_reported(&state);
-                }
+                Ok(chunk) => delivery.observe_output(&chunk.bytes),
                 Err(RecvError::Lagged(_)) => {
                     subscription = session.subscribe();
-                    state.observe_output(subscription.replay_bytes(), Instant::now());
-                    sync_reported(&state);
+                    delivery.observe_output(subscription.replay_bytes());
                 }
                 Err(RecvError::Closed) => break,
             },
-            cmd = inbox.recv() => match cmd {
-                Some(cmd) => {
-                    match cmd {
-                        MailboxCommand::Enqueue(message) => waiting.pending.push_back(message),
-                        MailboxCommand::HoldUnitMessages(held) => waiting.unit_messages_held = held,
-                        MailboxCommand::ConfirmReady => awaits_boss_key = false,
-                        // A program that reports its inbox is past its start-up screens.
-                        MailboxCommand::ProgramInbox(opened) => {
-                            call.program_inbox = Some(opened);
-                            awaits_boss_key = false;
-                        }
-                        MailboxCommand::ProgramActivity(activity) => {
-                            sync_program_activity(&status, on_status_change.as_ref(), activity);
-                        }
-                        MailboxCommand::Collect(reply) => {
-                            if let Err(unread) = reply.send(waiting.collect()) {
-                                waiting.put_back(unread);
-                            }
-                        }
-                    }
-                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, waiting.pending.len());
-                }
+            command = inbox.recv() => match command {
+                Some(command) => delivery.obey(command),
                 None => break,
             },
             changed = exit.changed() => {
@@ -529,117 +439,14 @@ async fn deliver(
                 }
             }
             _ = tick.tick() => {
-                let now = Instant::now();
-                if let Some(input) = session.last_input_at() {
-                    state.observe_input(input);
+                if started_at.elapsed() >= START_LATEST {
+                    delivery.start_turn = None;
                 }
-                // Mellos types nothing while it waits, so typed input so far is the BOSS's.
-                if awaits_boss_key && session.last_typed_at().is_some() {
-                    awaits_boss_key = false;
-                    sync_mailbox_status(&status, on_status_change.as_ref(), awaits_boss_key, waiting.pending.len());
-                }
-                if awaits_boss_key {
-                    continue;
-                }
-                if call.give(&session, &mut state, &mut waiting, now).await.is_err() {
+                if delivery.step().is_err() {
                     break;
                 }
             }
         }
     }
-
-    mailboxes.close(&pty_id);
-    while let Ok(cmd) = inbox.try_recv() {
-        if let MailboxCommand::Enqueue(msg) = cmd {
-            waiting.pending.push_back(msg);
-        }
-    }
-    waiting.pending.into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn message(rendered: &str, origin: MessageOrigin) -> QueuedTerminalMessage {
-        QueuedTerminalMessage {
-            rendered: rendered.to_owned(),
-            origin,
-        }
-    }
-
-    fn from_unit(rendered: &str) -> QueuedTerminalMessage {
-        message(rendered, MessageOrigin::Unit(NodeId::parse("sim").unwrap()))
-    }
-
-    fn texts(messages: &[QueuedTerminalMessage]) -> Vec<&str> {
-        messages
-            .iter()
-            .map(|message| message.rendered.as_str())
-            .collect()
-    }
-
-    #[test]
-    fn unit_messages_wait_while_held_and_keep_their_order() {
-        let mut queue = VecDeque::from([
-            from_unit("from-superior"),
-            message("stop-notice", MessageOrigin::Mellos),
-            from_unit("from-subordinate"),
-        ]);
-        let pop = |queue: &mut VecDeque<_>, held| {
-            pop_next_eligible(queue, held).map(|(_, message)| message.rendered)
-        };
-
-        assert_eq!(pop(&mut queue, true).as_deref(), Some("stop-notice"));
-        assert_eq!(pop(&mut queue, true), None);
-        assert_eq!(pop(&mut queue, false).as_deref(), Some("from-superior"));
-        assert_eq!(pop(&mut queue, false).as_deref(), Some("from-subordinate"));
-    }
-
-    #[test]
-    fn an_agent_collects_everything_that_waits_for_it_except_what_is_held() {
-        let mut waiting = WaitingMessages {
-            pending: VecDeque::from([
-                message("brief", MessageOrigin::Mellos),
-                from_unit("from-subordinate"),
-                message("boss", MessageOrigin::Boss),
-            ]),
-            unit_messages_held: true,
-            told_to_collect: false,
-        };
-
-        assert_eq!(texts(&waiting.collect()), ["brief", "boss"]);
-        assert!(!waiting.call_due());
-        waiting.unit_messages_held = false;
-        assert!(waiting.call_due());
-        assert_eq!(texts(&waiting.collect()), ["from-subordinate"]);
-        assert!(waiting.pending.is_empty());
-    }
-
-    #[test]
-    fn one_call_to_collect_covers_what_arrives_until_the_agent_collects() {
-        let mut waiting = WaitingMessages::default();
-        assert!(!waiting.call_due());
-
-        waiting.pending.push_back(from_unit("first"));
-        assert!(waiting.call_due());
-        waiting.told_to_collect = true;
-        waiting.pending.push_back(from_unit("second"));
-        assert!(!waiting.call_due());
-
-        assert_eq!(texts(&waiting.collect()), ["first", "second"]);
-        waiting.pending.push_back(from_unit("third"));
-        assert!(waiting.call_due());
-    }
-
-    #[test]
-    fn collected_messages_that_reached_no_one_are_first_again() {
-        let mut waiting = WaitingMessages::default();
-        waiting.pending.push_back(from_unit("first"));
-        let collected = waiting.collect();
-        waiting.pending.push_back(from_unit("second"));
-        waiting.put_back(collected);
-
-        assert_eq!(texts(&waiting.collect()), ["first", "second"]);
-    }
+    mailboxes.close(session.id());
 }
