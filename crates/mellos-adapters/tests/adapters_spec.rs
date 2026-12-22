@@ -5,7 +5,7 @@ use mellos_adapters::adapter::{
     AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar,
     SessionStartMode, TerminalLaunch, resolve_adapter,
 };
-use mellos_adapters::agy::AgyAdapter;
+use mellos_adapters::agy::{AgyAdapter, agy_conversation_of};
 use mellos_adapters::claude::{ClaudeAdapter, claude_project_folder, claude_trusts_folder};
 use mellos_adapters::codex::{CodexAdapter, resolve_windows_codex_command};
 use mellos_adapters::codex_app_server::{ServerAddress, ThreadId};
@@ -60,13 +60,17 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
     .unwrap();
     assert!(has(&claude, "--continue"));
 
-    let agy = launch_args(
-        &AgyAdapter::default(),
-        &request(SessionStartMode::ContinueLastInDir),
-    )
-    .unwrap();
+    let agy = launch_args(&AgyAdapter::default(), &request(SessionStartMode::Fresh)).unwrap();
     assert!(has(&agy, "--dangerously-skip-permissions"));
-    assert!(has(&agy, "--continue"));
+}
+
+#[test]
+fn agy_continues_the_conversation_of_exactly_the_units_directory() {
+    let record =
+        serde_json::json!({ "C:\\Projects\\AGame": "above", "c:\\Projects\\AGame\\Docs": "own" });
+    let of = |dir: &str| agy_conversation_of(&record, &PathBuf::from(dir));
+    assert_eq!(of("C:/Projects/AGame/Docs").as_deref(), Some("own"));
+    assert_eq!(of("C:/Projects/AGame/Source"), None);
 }
 
 #[test]

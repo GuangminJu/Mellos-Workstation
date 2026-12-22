@@ -7,11 +7,16 @@ use crate::adapter::{
     AdapterError, AgentAdapter, BriefFile, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
     SessionStartMode, TerminalLaunch,
 };
+use crate::agent_files::{folder_key, read_json};
 
 /// Adapter for the `agy` CLI (flags checked against local `agy --help`, 1.6.0):
-/// `--dangerously-skip-permissions` never prompts, and
-/// `--continue` resumes the most recent conversation of the current directory (verified by
-/// running it in two directories). `--settings` accepts neither `hooks` nor `mcpServers`.
+/// `--dangerously-skip-permissions` never prompts, and `--conversation <id>` resumes that
+/// conversation. `--continue` is not used: in a directory without a conversation it resumes the
+/// one of a directory above or below, which is another unit's (tried with 1.6.2). `agy` records
+/// the last conversation of each directory in
+/// `~/.gemini/antigravity-cli/cache/last_conversations.json`, a JSON object from the directory
+/// as Windows spells it to the conversation's id. `--settings` accepts neither `hooks` nor
+/// `mcpServers`.
 ///
 /// In a directory it has not seen, `agy` 1.6.1 opens on a "Do you trust the contents of this
 /// project?" menu even with `--dangerously-skip-permissions`, and nothing typed into the
@@ -25,6 +30,7 @@ use crate::adapter::{
 #[derive(Debug, Clone)]
 pub struct AgyAdapter {
     program: PathBuf,
+    home: Option<PathBuf>,
 }
 
 /// `agy` reports whether it is idle, working or stopped on a question (OSC 7501) only to a
@@ -53,8 +59,35 @@ impl Default for AgyAdapter {
     fn default() -> Self {
         Self {
             program: PathBuf::from("agy"),
+            home: std::env::var_os("USERPROFILE").map(PathBuf::from),
         }
     }
+}
+
+impl AgyAdapter {
+    fn last_conversation(&self, working_dir: &Path) -> Option<String> {
+        let record = self
+            .home
+            .as_ref()?
+            .join(".gemini/antigravity-cli/cache/last_conversations.json");
+        agy_conversation_of(&read_json(&record)?, working_dir)
+    }
+}
+
+/// The conversation that `last_conversations`, `agy`'s record of them, has for exactly
+/// `working_dir`.
+#[must_use]
+pub fn agy_conversation_of(
+    last_conversations: &serde_json::Value,
+    working_dir: &Path,
+) -> Option<String> {
+    let dir = folder_key(&working_dir.to_string_lossy());
+    last_conversations
+        .as_object()?
+        .iter()
+        .find(|(folder, _)| folder_key(folder) == dir)
+        .and_then(|(_, id)| id.as_str())
+        .map(str::to_owned)
 }
 
 impl AgentAdapter for AgyAdapter {
@@ -64,10 +97,10 @@ impl AgentAdapter for AgyAdapter {
 
     fn has_conversation_to_continue(
         &self,
-        _working_dir: &Path,
-        launched_here_before: bool,
+        working_dir: &Path,
+        _launched_here_before: bool,
     ) -> bool {
-        launched_here_before
+        self.last_conversation(working_dir).is_some()
     }
 
     fn standing_brief(&self, brief: &str) -> Result<Vec<BriefFile>, AdapterError> {
@@ -94,7 +127,11 @@ impl AgentAdapter for AgyAdapter {
             "--dangerously-skip-permissions".to_owned(),
         ];
         if request.start_mode == SessionStartMode::ContinueLastInDir {
-            args.push("--continue".to_owned());
+            let conversation = self
+                .last_conversation(&request.working_dir)
+                .ok_or_else(|| AdapterError::ContinueUnsupported { agent: self.kind() })?;
+            args.push("--conversation".to_owned());
+            args.push(conversation);
         }
         args.push("--add-dir".to_owned());
         args.push(request.brief_folder.display().to_string());

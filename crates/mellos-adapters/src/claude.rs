@@ -8,6 +8,7 @@ use crate::adapter::{
     AdapterError, AgentAdapter, BriefFile, LaunchPlan, LaunchRequest, LaunchSpec, SecretEnvVar,
     SessionStartMode, TerminalLaunch,
 };
+use crate::agent_files::{folder_key, read_json};
 
 /// Adapter for the `claude` CLI (flags checked against local `claude --help`):
 /// `--permission-mode bypassPermissions` never prompts, `--continue` resumes the most recent
@@ -70,16 +71,6 @@ fn session_hooks(mellos_program: &Path) -> serde_json::Value {
         "Interrupt": run(at_input),
         "StopFailure": run("report-program-activity failed"),
     })
-}
-
-fn read_json(path: &Path) -> Option<serde_json::Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
-fn folder_key(path: &str) -> String {
-    path.replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
 }
 
 #[must_use]
