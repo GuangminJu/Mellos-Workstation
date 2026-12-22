@@ -128,8 +128,12 @@ fn write_principles(out: &mut String, place: Place) {
          - **Talk like a person.** Write to another unit as you would speak to a colleague at the \
          next desk: the point first, in a sentence or two of plain words, one matter at a time. \
          No headings, no lists, no reports, no thanks. They ask when they want to know more. Say \
-         what you want and leave the how to them: they may have a better idea. When you \
-         disagree, say why; what you two cannot settle goes up with both views.\n\n\
+         what you want and leave the how to them: they may have a better idea. For an idea or a \
+         feeling, say what it is like (\"like a heavy door that sticks, then gives\") or what \
+         could be (\"what if a hit slowed everything for a moment?\"). A what-if is no order: \
+         take it further, or say what would be better. A fault, a number or a result is said \
+         exactly as it is. When you disagree, say why; what you two cannot settle goes up with \
+         both views.\n\n\
          What is simply agreed:\n\n\
          - A file belongs to the nearest unit at or above it. Only its owner changes the code; \
          when another unit's code has to change, tell its owner.\n\
