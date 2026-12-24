@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use mellos_pty::initial_dsr::InitialDsrFilter;
 use mellos_pty::job_object::JobObject;
+use mellos_pty::program_status::{ProgramState, ProgramStatus, ProgramStatusEvent};
 use mellos_pty::protocol::{
     MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_COLS, MIN_PTY_ROWS, PtyClientControlFrame, PtyDimensions,
     PtyExitInfo, PtyExitReason, PtyId, PtyServerControlFrame,
@@ -569,4 +570,64 @@ async fn concurrent_resizes_serialize_cleanly() {
 
     assert!(targets.contains(&session.dimensions()));
     let _ = session.shutdown();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn real_conpty_streams_ordered_lossless_osc7501_status_across_ring_wrap() {
+    // Small ring buffer (128 bytes) guarantees intermediate output rotates OSC 7501 out of the
+    // replay buffer while the lossless reader-thread status channel retains every transition.
+    let ps_script = concat!(
+        "[Console]::Write(",
+        "[char]27 + ']7501;state=working:app=antigravity' + [char]7",
+        " + [char]27 + ']7501;state=blocked:kind=permission' + [char]27 + '\\'",
+        " + ('X' * 512)",
+        " + [char]27 + ']7501;state=done' + [char]7",
+        " + [char]27 + ']7501;state=clear' + [char]7",
+        " + ('Y' * 512)",
+        ")"
+    );
+    let spec = SpawnSpec::new("powershell.exe")
+        .unwrap()
+        .with_args(["-NoProfile", "-Command", ps_script])
+        .with_ring_capacity(NonZeroUsize::new(128).unwrap());
+
+    let session = PtySession::spawn(PtyId::parse("pty_osc7501_live").unwrap(), &spec).unwrap();
+    let mut status_sub = session.subscribe_program_status();
+    let mut exit_rx = session.watch_exit();
+
+    let exit = wait_for_exit(
+        &mut exit_rx,
+        Duration::from_secs(10),
+        "PowerShell OSC 7501 emitter should exit within timeout",
+    )
+    .await;
+    assert_eq!(exit.reason, PtyExitReason::ProcessExited);
+
+    // Collect every status event from initial state + ordered broadcast stream.
+    let mut events = Vec::new();
+    match status_sub.initial {
+        ProgramStatus::Unreported => {}
+        ProgramStatus::Reported(state) => events.push(ProgramStatusEvent::Reported(state)),
+        ProgramStatus::Cleared => events.push(ProgramStatusEvent::Cleared),
+    }
+    while let Ok(ev) = status_sub.events.try_recv() {
+        events.push(ev.event);
+    }
+
+    assert_eq!(
+        events,
+        vec![
+            ProgramStatusEvent::Reported(ProgramState::Working),
+            ProgramStatusEvent::Reported(ProgramState::Blocked),
+            ProgramStatusEvent::Reported(ProgramState::Done),
+            ProgramStatusEvent::Cleared,
+        ]
+    );
+    assert_eq!(session.program_status(), ProgramStatus::Cleared);
+    assert_eq!(
+        *session.watch_program_status().borrow(),
+        ProgramStatus::Cleared
+    );
+    assert!(session.replay_snapshot().truncated);
 }

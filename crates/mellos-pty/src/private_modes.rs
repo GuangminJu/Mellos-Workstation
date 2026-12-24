@@ -25,6 +25,11 @@ pub struct PrivateModeScanner {
 }
 
 impl PrivateModeScanner {
+    /// Discards any partial escape sequence held across a stream discontinuity.
+    pub fn reset_unfinished(&mut self) {
+        self.unfinished.clear();
+    }
+
     /// Scans the next output chunk and invokes `on_switch` for every parsed mode switch in order.
     pub fn scan(&mut self, output: &[u8], mut on_switch: impl FnMut(ModeSwitch)) {
         let mut scan = std::mem::take(&mut self.unfinished);

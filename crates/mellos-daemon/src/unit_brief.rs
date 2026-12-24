@@ -1,6 +1,7 @@
 //! A unit's session brief: compiling it from the texts on disk, keeping the files its program
 //! reads it from current, and what a program that read an older one is told.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,18 +17,48 @@ use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
 use crate::runtime_files::atomic_write_bytes;
 use crate::security::AgentPrincipal;
 
-/// Makes `folder` hold `files` and nothing else: a unit whose agent was changed has those of
-/// the agent before.
-fn sync_brief_folder(folder: &Path, files: &[BriefFile]) -> std::io::Result<()> {
-    fs::create_dir_all(folder)?;
-    for entry in fs::read_dir(folder)? {
+fn rel_path_buf(rel_path: &str) -> PathBuf {
+    rel_path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+fn prune_stale_entries(
+    root: &Path,
+    dir: &Path,
+    expected: &BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if !files.iter().any(|file| entry.file_name() == file.name) {
-            fs::remove_file(entry.path())?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            prune_stale_entries(root, &path, expected)?;
+            if fs::read_dir(&path)?.next().is_none() {
+                fs::remove_dir(&path)?;
+            }
+        } else {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            if !expected.contains(rel) {
+                fs::remove_file(&path)?;
+            }
         }
     }
+    Ok(())
+}
+
+/// Makes `folder` hold `files` (supporting nested relative subpaths like `.agents/hooks.json`)
+/// and nothing else: a unit whose agent was changed loses stale files and empty subdirectories
+/// of the agent before.
+fn sync_brief_folder(folder: &Path, files: &[BriefFile]) -> std::io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let expected: BTreeSet<PathBuf> = files
+        .iter()
+        .map(|file| rel_path_buf(file.rel_path))
+        .collect();
+    prune_stale_entries(folder, folder, &expected)?;
     for file in files {
-        let path = folder.join(file.name);
+        let path = folder.join(rel_path_buf(file.rel_path));
         if fs::read(&path).ok().as_deref() != Some(file.text.as_bytes()) {
             atomic_write_bytes(&path, file.text.as_bytes()).map_err(std::io::Error::other)?;
         }
@@ -122,7 +153,7 @@ impl Orchestrator {
         for (unit, agent, brief) in running {
             let written = brief.map_err(|err| err.message).and_then(|brief| {
                 let files = resolve_adapter(&agent, &self.custom_agents)
-                    .and_then(|adapter| adapter.standing_brief(brief.as_str()))
+                    .and_then(|adapter| adapter.standing_brief(brief.as_str(), &self.mellos_bin))
                     .map_err(|err| err.to_string())?;
                 sync_brief_folder(&self.brief_folder(workspace_id, &unit), &files)
                     .map_err(|err| err.to_string())
@@ -234,19 +265,43 @@ mod tests {
     #[test]
     fn the_folder_holds_the_files_of_the_present_agent_only() {
         let folder = tempfile::tempdir().expect("folder");
-        let file = |name, text: &str| BriefFile {
-            name,
+        let file = |rel_path, text: &str| BriefFile {
+            rel_path,
             text: text.to_owned(),
         };
-        let before = [file("AGENTS.md", "old"), file("GEMINI.md", "")];
-        sync_brief_folder(folder.path(), &before).expect("written");
-        sync_brief_folder(folder.path(), &[file("BRIEF.md", "new")]).expect("written");
+        let agy_files = [
+            file("AGENTS.md", "old"),
+            file("GEMINI.md", ""),
+            file(".agents/hooks.json", "{\"mellos\":{}}"),
+        ];
+        sync_brief_folder(folder.path(), &agy_files).expect("written");
+        assert_eq!(
+            fs::read_to_string(folder.path().join(".agents/hooks.json")).expect("hooks"),
+            "{\"mellos\":{}}"
+        );
+
+        // Hot-reloading the charter updates AGENTS.md without disturbing .agents/hooks.json.
+        let agy_updated = [
+            file("AGENTS.md", "updated"),
+            file("GEMINI.md", ""),
+            file(".agents/hooks.json", "{\"mellos\":{}}"),
+        ];
+        sync_brief_folder(folder.path(), &agy_updated).expect("reloaded");
+        assert_eq!(
+            fs::read_to_string(folder.path().join("AGENTS.md")).expect("agents"),
+            "updated"
+        );
+        assert!(folder.path().join(".agents/hooks.json").exists());
+
+        // Switching away from agy removes nested stale files and the empty .agents directory.
+        sync_brief_folder(folder.path(), &[file("BRIEF.md", "new")]).expect("switched");
 
         let names: Vec<_> = fs::read_dir(folder.path())
             .expect("folder")
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(names, ["BRIEF.md"]);
+        assert!(!folder.path().join(".agents").exists());
         assert_eq!(
             fs::read_to_string(folder.path().join("BRIEF.md")).expect("brief"),
             "new"

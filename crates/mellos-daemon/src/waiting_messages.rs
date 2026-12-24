@@ -83,14 +83,17 @@ impl WaitingMessages {
         }
     }
 
+    pub(crate) fn has_deliverable(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|message| self.may_be_given(message))
+    }
+
     pub(crate) fn call_due(&self) -> bool {
         !self.called
             && !self.interrupted
             && self.calls_unanswered < CALLS_WITHOUT_ANSWER
-            && self
-                .pending
-                .iter()
-                .any(|message| self.may_be_given(message))
+            && self.has_deliverable()
     }
 
     pub(crate) fn record_call(&mut self) {

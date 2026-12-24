@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agy_hooks;
 pub mod credentials;
 pub mod daemon_bootstrap;
 pub mod daemon_client;
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand};
 use mellos_core::data::node::{AgentKind, AgentKindError};
 
+use crate::agy_hooks::{AgyHookEvent, run_agy_hook, run_report_agy_state};
 use crate::credentials::DaemonRuntimePaths;
 use crate::daemon_bootstrap::{
     DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status, stop_daemon,
@@ -102,6 +104,17 @@ pub enum CliCommand {
         agent: String,
         #[arg(long)]
         force: bool,
+    },
+    /// Run by `agy`'s `--settings` title command: forwards state to `mellosd` and prints a
+    /// single-line window title. Always exits 0.
+    #[command(hide = true)]
+    ReportAgyState,
+    /// Run by `agy`'s `.agents/hooks.json` (`PreInvocation` / `Stop`): polls `mellosd` for
+    /// waiting messages and prints strict camelCase hook JSON. Always exits 0.
+    #[command(hide = true)]
+    AgyHook {
+        #[arg(value_enum)]
+        event: AgyHookEvent,
     },
 }
 
@@ -277,6 +290,19 @@ fn print_json<T: serde::Serialize>(value: &T) {
 /// Executes a parsed `Cli` command and returns the process exit code.
 #[allow(clippy::too_many_lines)]
 pub async fn run_cli(cli: Cli) -> i32 {
+    // Fail-open hooks invoked by `agy` must always exit 0 even when runtime env is incomplete.
+    match cli.command {
+        CliCommand::ReportAgyState => {
+            let paths = DaemonRuntimePaths::default_for_current_user().ok();
+            return run_report_agy_state(paths.as_ref()).await;
+        }
+        CliCommand::AgyHook { event } => {
+            let paths = DaemonRuntimePaths::default_for_current_user().ok();
+            return run_agy_hook(paths.as_ref(), event).await;
+        }
+        _ => {}
+    }
+
     let paths = match DaemonRuntimePaths::default_for_current_user() {
         Ok(p) => p,
         Err(err) => {
@@ -287,6 +313,7 @@ pub async fn run_cli(cli: Cli) -> i32 {
     let cli_exe = current_cli_exe();
 
     match cli.command {
+        CliCommand::ReportAgyState | CliCommand::AgyHook { .. } => unreachable!(),
         CliCommand::Open {
             path,
             popup,

@@ -8,6 +8,7 @@ use mellos_core::data::tree::TreeTopology;
 use mellos_core::parse::node_parser::parse_node_toml;
 use mellos_core::parse::project_parser::parse_project_toml;
 
+use mellos_cli::agy_hooks::{AgyHookEvent, report_agy_state_with_client, run_agy_hook_with_client};
 use mellos_cli::credentials::{RedactedDaemonKey, RedactedSessionToken};
 use mellos_cli::daemon_client::{
     AgentDaemonClient, AgentToolResponse, BossDaemonClient, DaemonClientError, DaemonDiscovery,
@@ -465,4 +466,314 @@ fn shell_commands_install_icon_when_desktop_present_and_clean_up_on_scratch_key(
         let removed = run_shell_uninstall(Some(&scratch_base)).unwrap();
         assert_eq!(removed.removed_subkeys.len(), 4);
     }
+}
+
+#[test]
+fn agy_hook_subcommands_are_hidden_and_excluded_from_tool_catalog() {
+    let parsed_state = Cli::try_parse_from(["mellos", "report-agy-state"]).unwrap();
+    assert!(matches!(parsed_state.command, CliCommand::ReportAgyState));
+
+    let parsed_pre = Cli::try_parse_from(["mellos", "agy-hook", "pre-invocation"]).unwrap();
+    assert!(matches!(
+        parsed_pre.command,
+        CliCommand::AgyHook {
+            event: AgyHookEvent::PreInvocation
+        }
+    ));
+
+    let parsed_stop = Cli::try_parse_from(["mellos", "agy-hook", "stop"]).unwrap();
+    assert!(matches!(
+        parsed_stop.command,
+        CliCommand::AgyHook {
+            event: AgyHookEvent::Stop
+        }
+    ));
+
+    let root = Cli::command();
+    for hidden_name in ["report-agy-state", "agy-hook"] {
+        let sub = root
+            .find_subcommand(hidden_name)
+            .unwrap_or_else(|| panic!("expected hidden subcommand '{hidden_name}'"));
+        assert!(sub.is_hide_set(), "'{hidden_name}' must stay hidden");
+    }
+
+    let catalog = all_tools();
+    assert!(
+        !catalog
+            .iter()
+            .any(|t| matches!(t.name, "report_agy_state" | "agy_hook"))
+    );
+}
+
+#[tokio::test]
+async fn report_agy_state_posts_activity_and_fails_open_on_errors_or_timeout() {
+    use std::time::Duration;
+
+    let reply = json!({
+        "ok": true,
+        "tool": "program_activity",
+        "result": { "noted": true }
+    })
+    .to_string();
+    let (daemon_url, server_handle) = spawn_one_shot_http_server("200 OK", reply).await;
+    let client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&daemon_url).unwrap(),
+        RedactedSessionToken::parse("tok_agy_title_01").unwrap(),
+    )
+    .unwrap();
+
+    let title = report_agy_state_with_client(
+        Some(&client),
+        r#"{"agent_state":"tool_use","conversation_id":"conv-42","extra":true}"#,
+        Some("crates/mellos-cli"),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(title, "Mellos · crates/mellos-cli");
+
+    let captured = server_handle.await.unwrap();
+    assert!(captured.contains("POST /api/v1/agent/tool/program_activity"));
+    let body = captured.split("\r\n\r\n").nth(1).unwrap();
+    let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        sent,
+        json!({
+            "activity": "working",
+            "source": "agy_title",
+            "conversation_id": "conv-42"
+        })
+    );
+
+    // Fails open (still prints title) on HTTP 500, timeout, invalid JSON, or missing client.
+    let (err_url, err_handle) = spawn_one_shot_http_server(
+        "500 Internal Server Error",
+        r#"{"error":{"code":"INTERNAL","message":"boom"}}"#.to_owned(),
+    )
+    .await;
+    let err_client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&err_url).unwrap(),
+        RedactedSessionToken::parse("tok_agy_title_02").unwrap(),
+    )
+    .unwrap();
+    let title_on_err = report_agy_state_with_client(
+        Some(&err_client),
+        r#"{"agent_state":"idle"}"#,
+        None,
+        Duration::from_secs(2),
+    )
+    .await;
+    let _ = err_handle.await.unwrap();
+    assert_eq!(title_on_err, "Mellos");
+
+    // Slow server triggers timeout but still returns clean title.
+    let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap();
+    let slow_task = tokio::spawn(async move {
+        let (_sock, _) = slow_listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    });
+    let slow_client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&format!("http://{slow_addr}")).unwrap(),
+        RedactedSessionToken::parse("tok_agy_title_03").unwrap(),
+    )
+    .unwrap();
+    let title_on_timeout = report_agy_state_with_client(
+        Some(&slow_client),
+        r#"{"agent_state":"working"}"#,
+        Some("root"),
+        Duration::from_millis(50),
+    )
+    .await;
+    assert_eq!(title_on_timeout, "Mellos · root");
+    let _ = slow_task.await;
+
+    assert_eq!(
+        report_agy_state_with_client(None, "broken", Some("root"), Duration::from_secs(1)).await,
+        "Mellos · root"
+    );
+}
+
+#[tokio::test]
+async fn agy_hook_delivers_messages_in_camel_case_for_pre_invocation_and_stop() {
+    use std::time::Duration;
+
+    let pre_reply = json!({
+        "ok": true,
+        "tool": "agy_hook",
+        "result": { "messages": ["[MELLOS MESSAGE | FROM: crates]\n> check build"] }
+    })
+    .to_string();
+    let (pre_url, pre_handle) = spawn_one_shot_http_server("200 OK", pre_reply).await;
+    let pre_client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&pre_url).unwrap(),
+        RedactedSessionToken::parse("tok_agy_hook_01").unwrap(),
+    )
+    .unwrap();
+
+    let pre_out = run_agy_hook_with_client(
+        Some(&pre_client),
+        AgyHookEvent::PreInvocation,
+        r#"{"conversationId":"conv-77","continuationActive":true,"executionNum":2,"unknown":"ok"}"#,
+        Duration::from_secs(3),
+    )
+    .await;
+    let pre_captured = pre_handle.await.unwrap();
+    assert!(pre_captured.contains("POST /api/v1/agent/tool/agy_hook"));
+    let pre_body: serde_json::Value =
+        serde_json::from_str(pre_captured.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        pre_body,
+        json!({
+            "event": "pre_invocation",
+            "conversation_id": "conv-77",
+            "termination_reason": null,
+            "continuation_active": true,
+            "fully_idle": null
+        })
+    );
+    let pre_json: serde_json::Value = serde_json::from_str(&pre_out).unwrap();
+    let sys_msg = pre_json["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(sys_msg.contains("check build"));
+    assert!(sys_msg.contains("do not run `mellos inbox`"));
+
+    let stop_reply = json!({
+        "ok": true,
+        "tool": "agy_hook",
+        "result": { "messages": ["follow-up task"] }
+    })
+    .to_string();
+    let (stop_url, stop_handle) = spawn_one_shot_http_server("200 OK", stop_reply).await;
+    let stop_client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&stop_url).unwrap(),
+        RedactedSessionToken::parse("tok_agy_hook_02").unwrap(),
+    )
+    .unwrap();
+    let stop_out = run_agy_hook_with_client(
+        Some(&stop_client),
+        AgyHookEvent::Stop,
+        r#"{"conversationId":"conv-77","terminationReason":"end_turn","fullyIdle":true}"#,
+        Duration::from_secs(3),
+    )
+    .await;
+    let stop_captured = stop_handle.await.unwrap();
+    let stop_body: serde_json::Value =
+        serde_json::from_str(stop_captured.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        stop_body,
+        json!({
+            "event": "stop",
+            "conversation_id": "conv-77",
+            "termination_reason": "end_turn",
+            "continuation_active": null,
+            "fully_idle": true
+        })
+    );
+    let stop_json: serde_json::Value = serde_json::from_str(&stop_out).unwrap();
+    assert_eq!(stop_json["decision"], "continue");
+    assert!(
+        stop_json["reason"]
+            .as_str()
+            .unwrap()
+            .contains("follow-up task")
+    );
+}
+
+#[tokio::test]
+async fn agy_hook_fails_open_on_missing_client_invalid_json_or_http_error() {
+    use std::time::Duration;
+
+    assert_eq!(
+        run_agy_hook_with_client(None, AgyHookEvent::Stop, "{}", Duration::from_secs(1)).await,
+        "{}"
+    );
+
+    let (err_url, err_handle) = spawn_one_shot_http_server(
+        "503 Service Unavailable",
+        r#"{"error":{"code":"UNAVAILABLE","message":"busy"}}"#.to_owned(),
+    )
+    .await;
+    let err_client = AgentDaemonClient::new(
+        LoopbackDaemonUrl::parse(&err_url).unwrap(),
+        RedactedSessionToken::parse("tok_agy_hook_03").unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run_agy_hook_with_client(
+            Some(&err_client),
+            AgyHookEvent::PreInvocation,
+            "not-json",
+            Duration::from_secs(1),
+        )
+        .await,
+        "{}"
+    );
+
+    let err_out = run_agy_hook_with_client(
+        Some(&err_client),
+        AgyHookEvent::Stop,
+        r#"{"conversationId":"conv-77"}"#,
+        Duration::from_secs(2),
+    )
+    .await;
+    let _ = err_handle.await.unwrap();
+    assert_eq!(err_out, "{}");
+}
+
+#[test]
+fn agy_hidden_commands_exit_zero_end_to_end_even_when_env_or_stdin_is_broken() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_mellos");
+
+    let mut title_child = Command::new(bin)
+        .arg("report-agy-state")
+        .env_remove("MELLOS_TOKEN")
+        .env("MELLOS_MODULE_ID", "crates/mellos-cli")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    title_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"not-valid-json")
+        .unwrap();
+    let title_out = title_child.wait_with_output().unwrap();
+    assert!(
+        title_out.status.success(),
+        "report-agy-state must exit 0, got: {:?}",
+        title_out.status
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&title_out.stdout).trim(),
+        "Mellos · crates/mellos-cli"
+    );
+
+    let mut hook_child = Command::new(bin)
+        .args(["agy-hook", "pre-invocation"])
+        .env_remove("MELLOS_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    hook_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{broken")
+        .unwrap();
+    let hook_out = hook_child.wait_with_output().unwrap();
+    assert!(
+        hook_out.status.success(),
+        "agy-hook must exit 0, got: {:?}",
+        hook_out.status
+    );
+    assert_eq!(String::from_utf8_lossy(&hook_out.stdout).trim(), "{}");
 }

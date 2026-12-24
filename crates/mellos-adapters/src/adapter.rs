@@ -204,20 +204,38 @@ impl InputReadiness {
     }
 }
 
+/// How messages that arrive while the agent is already in a turn reach a typed-terminal
+/// program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidTurnDelivery {
+    /// Typed into the terminal's input line, the same way an idle session is woken.
+    Typed,
+    /// Delivered out-of-band by session hooks (e.g. `agy`'s `PreInvocation` / `Stop` hooks);
+    /// Mellos must not paste into the terminal while the program is working and uses typed
+    /// calls only to wake an idle session.
+    Hooks,
+}
+
 /// How the program in a terminal learns that messages wait for its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPath {
     /// A line is typed into its input line once `readiness` says the input line accepts text.
-    Typed { readiness: InputReadiness },
+    /// `mid_turn` states whether mid-turn messages are handled out-of-band by hooks or typed
+    /// as well.
+    Typed {
+        readiness: InputReadiness,
+        mid_turn: MidTurnDelivery,
+    },
     /// The program keeps `mellos wait-for-messages` running in the background and reads what
     /// that prints when it ends. Nothing is ever typed.
     Waiter,
 }
 
-/// A file of a unit's brief folder.
+/// A file of a unit's brief folder, located at `rel_path` (POSIX-style relative path under
+/// `brief_folder`, e.g. `"AGENTS.md"`, `"BRIEF.md"`, or `".agents/hooks.json"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BriefFile {
-    pub name: &'static str,
+    pub rel_path: &'static str,
     pub text: String,
 }
 
@@ -234,10 +252,15 @@ pub trait AgentAdapter: fmt::Debug + Send + Sync {
     /// Whether the agent has a conversation in `working_dir` that a launch can continue.
     /// `launched_here_before` is what Mellos knows: it started this agent there earlier.
     fn has_conversation_to_continue(&self, working_dir: &Path, launched_here_before: bool) -> bool;
-    /// The files from which a launched program reads `brief` as standing instructions, which
-    /// a compaction of the conversation leaves in place. Without any, the brief has to be told
-    /// to the agent as a message.
-    fn standing_brief(&self, _brief: &str) -> Result<Vec<BriefFile>, AdapterError> {
+    /// The files placed in `brief_folder` from which a launched program reads `brief` as standing
+    /// instructions and any session-scoped hooks invoking `mellos_program`. A compaction of the
+    /// conversation leaves them in place. Without any, the brief has to be told to the agent as a
+    /// message.
+    fn standing_brief(
+        &self,
+        _brief: &str,
+        _mellos_program: &Path,
+    ) -> Result<Vec<BriefFile>, AdapterError> {
         Ok(Vec::new())
     }
     fn plan_launch(

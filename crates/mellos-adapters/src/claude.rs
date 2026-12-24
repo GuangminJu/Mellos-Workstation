@@ -224,9 +224,13 @@ impl AgentAdapter for ClaudeAdapter {
         })
     }
 
-    fn standing_brief(&self, brief: &str) -> Result<Vec<BriefFile>, AdapterError> {
+    fn standing_brief(
+        &self,
+        brief: &str,
+        _mellos_program: &Path,
+    ) -> Result<Vec<BriefFile>, AdapterError> {
         Ok(vec![BriefFile {
-            name: BRIEF_FILE,
+            rel_path: BRIEF_FILE,
             text: brief.to_owned(),
         }])
     }

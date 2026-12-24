@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::adapter::{
     AdapterError, AgentAdapter, CallPath, InputReadiness, LaunchPlan, LaunchRequest, LaunchSpec,
-    SecretEnvVar, SessionStartMode, TerminalLaunch,
+    MidTurnDelivery, SecretEnvVar, SessionStartMode, TerminalLaunch,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -211,6 +211,7 @@ impl AgentAdapter for GenericAdapter {
             starts_at_prompt: request.start_mode == SessionStartMode::ContinueLastInDir,
             call_path: CallPath::Typed {
                 readiness: InputReadiness::Immediate,
+                mid_turn: MidTurnDelivery::Typed,
             },
             starts_alone: false,
         }))

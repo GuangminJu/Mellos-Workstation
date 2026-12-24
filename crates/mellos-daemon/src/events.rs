@@ -92,13 +92,17 @@ impl EventHub {
         }
     }
 
-    pub fn publish(&self, workspace_id: WorkspaceId, event: ServerEvent) -> EventEnvelope {
-        let envelope = EventEnvelope {
+    pub fn make_envelope(&self, workspace_id: WorkspaceId, event: ServerEvent) -> EventEnvelope {
+        EventEnvelope {
             seq: self.seq.fetch_add(1, Ordering::Relaxed),
             timestamp: now_timestamp_ms(),
             workspace_id,
             event,
-        };
+        }
+    }
+
+    pub fn publish(&self, workspace_id: WorkspaceId, event: ServerEvent) -> EventEnvelope {
+        let envelope = self.make_envelope(workspace_id, event);
         let _ = self.tx.send(envelope.clone());
         envelope
     }

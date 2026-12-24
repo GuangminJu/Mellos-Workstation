@@ -1008,6 +1008,345 @@ async fn daemon_shutdown_reclaims_auxiliary_child_processes() {
     );
 }
 
+async fn wait_for_node_state(fx: &TestFixture, node_id: &str, expected: &str) {
+    wait_for_tree(fx, |tree| {
+        tree["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|unit| unit["id"] == node_id && unit["runtime_state"] == expected)
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_dual_channel_title_and_conversation_persistence() {
+    let mut fx = boot_fixture().await;
+    fx.send_json(
+        reqwest::Method::POST,
+        "nodes/source%2Fgame-core/wake",
+        json!({}),
+    )
+    .await;
+    let token = fx.issue_agent_token("source/game-core");
+
+    // 1. agy_title Working + conversation_id persisted to .mellos/agy-conversation.
+    call_agent_tool(
+        &fx,
+        &token,
+        "program_activity",
+        json!({ "activity": "working", "source": "agy_title", "conversation_id": "conv-e2e-1" }),
+    )
+    .await;
+    let conv_path = fx.repo_dir.join("Source/GameCore/.mellos/agy-conversation");
+    assert_eq!(
+        fs::read_to_string(&conv_path).expect("read agy-conversation"),
+        "conv-e2e-1"
+    );
+
+    // 2. agy_title AtInput -> Waiting, and idempotent wake returns real Waiting (not Working).
+    call_agent_tool(
+        &fx,
+        &token,
+        "program_activity",
+        json!({ "activity": "at_input", "source": "agy_title" }),
+    )
+    .await;
+    wait_for_node_state(&fx, "source/game-core", "Waiting").await;
+    let wake_again = fx
+        .send_json(
+            reqwest::Method::POST,
+            "nodes/source%2Fgame-core/wake",
+            json!({}),
+        )
+        .await;
+    assert_eq!(wake_again["runtime_state"], "Waiting");
+
+    // 3. agy_title Blocked -> Blocked.
+    call_agent_tool(
+        &fx,
+        &token,
+        "program_activity",
+        json!({ "activity": "blocked", "source": "agy_title" }),
+    )
+    .await;
+    wait_for_node_state(&fx, "source/game-core", "Blocked").await;
+
+    // 4. Stop(ERROR) latches Failed so a subsequent stray agy_title idle does NOT wipe it out.
+    let stop_err = call_agent_tool(
+        &fx,
+        &token,
+        "agy_hook",
+        json!({
+            "event": "stop",
+            "conversation_id": "conv-e2e-2",
+            "termination_reason": "ERROR",
+            "continuation_active": false,
+            "fully_idle": true
+        }),
+    )
+    .await;
+    assert_eq!(stop_err["result"]["messages"], json!([]));
+    assert_eq!(
+        fs::read_to_string(&conv_path).expect("read updated agy-conversation"),
+        "conv-e2e-2"
+    );
+    assert_eq!(fx.node("source/game-core").await["runtime_state"], "Failed");
+
+    call_agent_tool(
+        &fx,
+        &token,
+        "program_activity",
+        json!({ "activity": "at_input", "source": "agy_title" }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fx.node("source/game-core").await["runtime_state"], "Failed");
+
+    // 5. Next PreInvocation clears the Failed latch, and Stop(USER_CANCELED) moves to Waiting.
+    let _ = call_agent_tool(
+        &fx,
+        &token,
+        "agy_hook",
+        json!({ "event": "pre_invocation" }),
+    )
+    .await;
+    assert_eq!(
+        fx.node("source/game-core").await["runtime_state"],
+        "Working"
+    );
+
+    let stop_cancel = call_agent_tool(
+        &fx,
+        &token,
+        "agy_hook",
+        json!({ "event": "stop", "termination_reason": "USER_CANCELED" }),
+    )
+    .await;
+    assert_eq!(stop_cancel["result"]["messages"], json!([]));
+    assert_eq!(
+        fx.node("source/game-core").await["runtime_state"],
+        "Waiting"
+    );
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn agy_hook_pre_invocation_and_stop_deliver_inbox_respecting_emergency_stop() {
+    let mut fx = boot_fixture().await;
+    fx.send_json(
+        reqwest::Method::POST,
+        "nodes/source%2Fgame-core/wake",
+        json!({}),
+    )
+    .await;
+    fx.send_json(
+        reqwest::Method::POST,
+        "nodes/source%2Fgame-core/confirm-terminal-ready",
+        json!({}),
+    )
+    .await;
+    let game_core_token = fx.issue_agent_token("source/game-core");
+    let source_token = fx.issue_agent_token("source");
+    let _ = call_agent_tool(&fx, &game_core_token, "inbox", json!({})).await;
+
+    // 1. PreInvocation atomically collects inbox messages and transitions to Working.
+    call_agent_tool(
+        &fx,
+        &source_token,
+        "tell_subordinate",
+        json!({ "to": "source/game-core", "body": "HOOK_PRE_INVOCATION_BODY" }),
+    )
+    .await;
+    let pre = call_agent_tool(
+        &fx,
+        &game_core_token,
+        "agy_hook",
+        json!({ "event": "pre_invocation" }),
+    )
+    .await;
+    let pre_msgs = pre["result"]["messages"].to_string();
+    assert!(pre_msgs.contains("HOOK_PRE_INVOCATION_BODY"), "{pre_msgs}");
+    assert_eq!(
+        fx.node("source/game-core").await["runtime_state"],
+        "Working"
+    );
+    assert_eq!(
+        fx.node("source/game-core").await["queued_terminal_messages"],
+        0
+    );
+
+    // 2. During emergency stop, pre_invocation only releases the stop notice and holds inter-unit mail.
+    fx.send_json(
+        reqwest::Method::PUT,
+        "emergency-brake",
+        json!({ "active": true, "reason": "hold fire" }),
+    )
+    .await;
+    call_agent_tool(
+        &fx,
+        &source_token,
+        "tell_subordinate",
+        json!({ "to": "source/game-core", "body": "HELD_BY_STOP" }),
+    )
+    .await;
+    let during_stop = call_agent_tool(
+        &fx,
+        &game_core_token,
+        "agy_hook",
+        json!({ "event": "pre_invocation" }),
+    )
+    .await;
+    let stop_msgs = during_stop["result"]["messages"].to_string();
+    assert!(stop_msgs.contains("EMERGENCY STOP"), "{stop_msgs}");
+    assert!(!stop_msgs.contains("HELD_BY_STOP"), "{stop_msgs}");
+
+    // 3. Releasing stop lets Stop(NO_TOOL_CALL) collect the held message and keep Working.
+    fx.send_json(
+        reqwest::Method::PUT,
+        "emergency-brake",
+        json!({ "active": false, "reason": null }),
+    )
+    .await;
+    let stop_continue = call_agent_tool(
+        &fx,
+        &game_core_token,
+        "agy_hook",
+        json!({
+            "event": "stop",
+            "termination_reason": "NO_TOOL_CALL",
+            "continuation_active": false,
+            "fully_idle": true
+        }),
+    )
+    .await;
+    assert!(
+        stop_continue["result"]["messages"]
+            .to_string()
+            .contains("HELD_BY_STOP")
+    );
+    assert_eq!(
+        fx.node("source/game-core").await["runtime_state"],
+        "Working"
+    );
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn ws_events_lag_resyncs_client_with_tree_updated() {
+    use mellos_daemon::events::ServerEvent;
+
+    let mut fx = boot_fixture().await;
+    let ticket = fx.fetch_ws_ticket().await;
+    let (mut events, _) = connect_async(format!(
+        "{}/ws/events?ticket={ticket}&workspace_id={}",
+        fx.ws_base_url(),
+        fx.workspace_id
+    ))
+    .await
+    .expect("connect ws/events");
+
+    let ws_id = WorkspaceId::parse(&fx.workspace_id).expect("ws id");
+    let hub = fx
+        .daemon
+        .as_ref()
+        .expect("daemon")
+        .orchestrator()
+        .events()
+        .clone();
+    // Flood beyond EventHub's 512 capacity before the socket reads so RecvError::Lagged triggers.
+    for _ in 0..600 {
+        let _ = hub.publish(
+            ws_id.clone(),
+            ServerEvent::EmergencyBrakeChanged {
+                active: false,
+                reason: None,
+            },
+        );
+    }
+
+    let resync = wait_for_ws_event_type(&mut events, "TreeUpdated").await;
+    assert!(
+        resync["event"]["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.len() >= 4),
+        "lagged client must receive a TreeUpdated resync snapshot: {resync}"
+    );
+    let _ = events.close(None).await;
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn unit_exit_from_waiting_does_not_bounce_through_working() {
+    let mut fx = boot_fixture().await;
+    let wake = fx
+        .send_json(
+            reqwest::Method::POST,
+            "nodes/source%2Fgame-core/wake",
+            json!({}),
+        )
+        .await;
+    let pty_id = mellos_pty::protocol::PtyId::parse(wake["pty_id"].as_str().expect("pty_id"))
+        .expect("valid pty_id");
+
+    let token = fx.issue_agent_token("source/game-core");
+    call_agent_tool(&fx, &token, "program_activity", json!({ "is": "at_input" })).await;
+    wait_for_tree(&fx, |tree| {
+        tree["nodes"].as_array().is_some_and(|n| {
+            n.iter()
+                .any(|u| u["id"] == "source/game-core" && u["runtime_state"] == "Waiting")
+        })
+    })
+    .await;
+
+    let ticket = fx.fetch_ws_ticket().await;
+    let (mut events, _) = connect_async(format!("{}/ws/events?ticket={ticket}", fx.ws_base_url()))
+        .await
+        .expect("connect ws/events");
+
+    // Shut down the PTY session directly so the exit monitor transitions it out of Waiting.
+    let _ = fx
+        .daemon
+        .as_ref()
+        .expect("daemon")
+        .orchestrator()
+        .pty_registry()
+        .shutdown_session(&pty_id);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_terminal_exit = false;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(WsMessage::Text(text)))) =
+            timeout(Duration::from_millis(500), events.next()).await
+        {
+            let v: Value = serde_json::from_str(&text).expect("json");
+            if v["event"]["type"] == "NodeRuntimeChanged"
+                && v["event"]["node_id"] == "source/game-core"
+            {
+                let state = v["event"]["runtime_state"].as_str().unwrap_or("");
+                assert_ne!(
+                    state, "Working",
+                    "exiting unit must never transiently bounce back to Working: {v}"
+                );
+                if matches!(state, "Dormant" | "Crashed") {
+                    saw_terminal_exit = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_terminal_exit,
+        "unit should transition to Dormant/Crashed"
+    );
+    let _ = events.close(None).await;
+
+    fx.shutdown_daemon().await;
+}
+
 async fn wait_for_tree(fx: &TestFixture, reached: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {

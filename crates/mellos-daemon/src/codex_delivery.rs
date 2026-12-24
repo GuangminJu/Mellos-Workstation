@@ -49,7 +49,6 @@ impl TerminalMailboxes {
     ) {
         let (inbox, status) = self.register(programs.terminal.id(), false);
         tokio::spawn(deliver(
-            Arc::clone(self),
             programs,
             thread,
             on_said,
@@ -61,7 +60,6 @@ impl TerminalMailboxes {
 }
 
 async fn deliver(
-    mailboxes: Arc<TerminalMailboxes>,
     CodexPrograms {
         terminal,
         server,
@@ -116,16 +114,14 @@ async fn deliver(
                     sync_mailbox_status(&status, on_status_change.as_ref(), false, waiting.len());
                 }
                 Some(MailboxCommand::EmergencyStop(on)) => waiting.emergency_stop(on),
-                // Only a Claude Code session waits for a call or reports its turns, and none runs
-                // here: what this unit is doing is read from its app server.
+                // Only Claude Code or agy hooks wait for a call or report out-of-band activity;
+                // what a Codex unit is doing is read from its app server.
                 Some(
                     MailboxCommand::ConfirmReady
                     | MailboxCommand::Wait(..)
-                    | MailboxCommand::ProgramActivity(_)
-                    | MailboxCommand::TurnInterrupted,
+                    | MailboxCommand::ProgramActivity { .. },
                 ) => {}
-                // Every message is said to the server, so none waits to be collected.
-                Some(MailboxCommand::Collect(reply)) => {
+                Some(MailboxCommand::AgyHook { reply, .. } | MailboxCommand::Collect(reply)) => {
                     let _ = reply.send(Vec::new());
                 }
                 None => break None,
@@ -149,7 +145,6 @@ async fn deliver(
         );
     }
 
-    mailboxes.close(terminal.id());
     if auxiliary_ptys.shutdown_session(server.id()).is_err() {
         let _ = server.shutdown();
     }

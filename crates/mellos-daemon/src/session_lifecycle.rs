@@ -118,12 +118,15 @@ impl Orchestrator {
                         .get(pty_id)
                         .is_some_and(|session| session.is_alive())
             });
+            let session_id = live.session_id.clone();
+            let agent = node.agent().clone();
+            let runtime_state = self.node_runtime_dto(ws, node).runtime_state;
             Ok(alive_pty.map(|pty_id| WakeNodeResponse {
                 node_id: node_id.clone(),
                 pty_id,
-                session_id: live.session_id.clone(),
-                agent: node.agent().clone(),
-                runtime_state: live.runtime_state,
+                session_id,
+                agent,
+                runtime_state,
             }))
         })?;
         if let Some(running) = running {
@@ -178,6 +181,7 @@ impl Orchestrator {
         })?;
         if let Some((pty_id, event)) = stopped {
             self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+            self.terminal_mailboxes.close(&pty_id);
             let _ = self.pty_registry.shutdown_session(&pty_id);
             if let Some(event) = event {
                 let _ = self.events.publish(workspace_id.clone(), event);
@@ -247,30 +251,22 @@ impl Orchestrator {
             )
         })?;
         let pty_id = session.id().clone();
-
-        let committed = self
-            .queue_opening(workspace_id, node_id, from_boss.as_ref())
-            .and_then(|()| {
-                self.with_workspace_mut(workspace_id, |ws| {
-                    let live = ws
-                        .nodes_runtime
-                        .get_mut(node_id)
-                        .ok_or_else(|| node_not_found(node_id))?;
-                    live.active_pty_id = Some(pty_id.clone());
-                    live.session_id = Some(prep.launch_id.clone());
-                    live.session_agent = Some(prep.agent.clone());
-                    live.brief_at_launch = Some(prep.brief);
-                    live.runtime_state = NodeRuntimeState::Working;
-                    self.fill_mailbox(ws, node_id, &pty_id)?;
-                    ws.to_start.retain(|unit| unit != node_id);
-                    self.persist_node_session(ws, node_id, now)?;
-                    Ok(self.node_runtime_changed_event(ws, node_id))
-                })
-            });
-        let runtime_event = committed.inspect_err(|_| {
-            self.auth.agent_tokens().revoke_node(workspace_id, node_id);
-            let _ = session.shutdown();
-        })?;
+        let (runtime_event, runtime_state) = self
+            .commit_spawned_session(
+                workspace_id,
+                node_id,
+                &pty_id,
+                &prep.launch_id,
+                &prep.agent,
+                prep.brief,
+                from_boss.as_ref(),
+                now,
+            )
+            .inspect_err(|_| {
+                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+                self.terminal_mailboxes.close(&pty_id);
+                let _ = session.shutdown();
+            })?;
         if let Some(event) = runtime_event {
             let _ = self.events.publish(workspace_id.clone(), event);
         }
@@ -292,7 +288,44 @@ impl Orchestrator {
             pty_id,
             session_id: Some(prep.launch_id),
             agent: prep.agent,
-            runtime_state: NodeRuntimeState::Working,
+            runtime_state,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_spawned_session(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        pty_id: &PtyId,
+        launch_id: &NonEmptyText,
+        agent: &AgentKind,
+        brief: NonEmptyText,
+        from_boss: Option<&mellos_core::data::identity::Envelope>,
+        now: TimestampMs,
+    ) -> Result<(Option<crate::events::ServerEvent>, NodeRuntimeState), ApiError> {
+        self.queue_opening(workspace_id, node_id, from_boss)?;
+        self.with_workspace_mut(workspace_id, |ws| {
+            let live = ws
+                .nodes_runtime
+                .get_mut(node_id)
+                .ok_or_else(|| node_not_found(node_id))?;
+            live.active_pty_id = Some(pty_id.clone());
+            live.session_id = Some(launch_id.clone());
+            live.session_agent = Some(agent.clone());
+            live.brief_at_launch = Some(brief);
+            live.runtime_state = NodeRuntimeState::Working;
+            self.fill_mailbox(ws, node_id, pty_id)?;
+            ws.to_start.retain(|unit| unit != node_id);
+            self.persist_node_session(ws, node_id, now)?;
+            let runtime_state = ws
+                .config
+                .topology
+                .get(node_id)
+                .map_or(NodeRuntimeState::Working, |node| {
+                    self.node_runtime_dto(ws, node).runtime_state
+                });
+            Ok((self.node_runtime_changed_event(ws, node_id), runtime_state))
         })
     }
 
@@ -401,7 +434,7 @@ impl Orchestrator {
         let adapter =
             resolve_adapter(&agent, &self.custom_agents).map_err(|err| agent_unavailable(&err))?;
         let brief_files = adapter
-            .standing_brief(brief.as_str())
+            .standing_brief(brief.as_str(), &self.mellos_bin)
             .map_err(|err| agent_unavailable(&err))?;
         let brief_folder = self.brief_folder(workspace_id, node_id);
         let program_reads_brief = self.write_launch_brief(&brief_folder, &brief_files)?;
@@ -530,6 +563,10 @@ fn spawn_pty_exit_monitor(
             })
             .ok()
             .flatten();
+
+        // Close the mailbox entry only AFTER `live.active_pty_id` has been cleared under the
+        // workspace lock, so no reader ever observes `(Working, None)` during process exit.
+        orchestrator.terminal_mailboxes.close(&pty_id);
 
         if let Some(event) = event {
             orchestrator

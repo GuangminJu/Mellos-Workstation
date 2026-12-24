@@ -11,6 +11,7 @@ pub const NODE_TOML_FILE_NAME: &str = "node.toml";
 pub const CHARTER_FILE_NAME: &str = "CHARTER.md";
 pub const INSTRUCTIONS_FILE_NAME: &str = "INSTRUCTIONS.md";
 pub const CODEX_THREAD_FILE_NAME: &str = "codex-thread";
+pub const AGY_CONVERSATION_FILE_NAME: &str = "agy-conversation";
 
 const ROOT_UNIT_MISSION: &str = "Own the whole project: split it into units, give each unit its mission, and answer to the BOSS.";
 

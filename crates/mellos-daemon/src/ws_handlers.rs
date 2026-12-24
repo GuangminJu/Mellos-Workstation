@@ -13,7 +13,7 @@ use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::api_error::{ApiError, ApiErrorCode};
-use crate::events::{EventsWsClientFrame, EventsWsServerFrame};
+use crate::events::{EventsWsClientFrame, EventsWsServerFrame, ServerEvent};
 use crate::orchestrator::Orchestrator;
 
 const REPLAY_CHUNK_SIZE: usize = 64 * 1024;
@@ -92,7 +92,14 @@ async fn drive_events_socket(
                             break;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        if send_tree_resync(&mut sink, &orch, filter_ws.as_ref())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -121,6 +128,39 @@ async fn drive_events_socket(
             }
         }
     }
+}
+
+async fn send_tree_resync(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    orch: &Orchestrator,
+    filter_ws: Option<&WorkspaceId>,
+) -> Result<(), axum::Error> {
+    let workspace_ids: Vec<WorkspaceId> = match filter_ws {
+        Some(ws_id) => vec![ws_id.clone()],
+        None => orch
+            .list_workspaces()
+            .into_iter()
+            .map(|summary| summary.id)
+            .collect(),
+    };
+    for ws_id in workspace_ids {
+        let Ok(snapshot) = orch.get_tree_snapshot(&ws_id) else {
+            continue;
+        };
+        let envelope = orch.events().make_envelope(
+            ws_id,
+            ServerEvent::TreeUpdated {
+                nodes: snapshot.nodes,
+                unmanaged_dirs: snapshot.unmanaged_dirs,
+                topology_error: snapshot.topology_error,
+            },
+        );
+        let frame = EventsWsServerFrame::Envelope(Box::new(envelope));
+        if let Ok(text) = serde_json::to_string(&frame) {
+            sink.send(Message::Text(text.into())).await?;
+        }
+    }
+    Ok(())
 }
 
 /// `GET /ws/pty/{pty_id}` — Direct binary PTY stream.

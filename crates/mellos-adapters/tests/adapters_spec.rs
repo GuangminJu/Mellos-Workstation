@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mellos_adapters::adapter::{
-    AdapterError, AgentAdapter, CallPath, InputReadiness, LaunchPlan, LaunchRequest, SecretEnvVar,
-    SessionStartMode, TerminalLaunch, resolve_adapter,
+    AdapterError, AgentAdapter, CallPath, InputReadiness, LaunchPlan, LaunchRequest,
+    MidTurnDelivery, SecretEnvVar, SessionStartMode, TerminalLaunch, resolve_adapter,
 };
 use mellos_adapters::agy::{AgyAdapter, agy_conversation_of, is_input_line_ready};
 use mellos_adapters::claude::{ClaudeAdapter, claude_project_folder, claude_trusts_folder};
@@ -13,6 +13,7 @@ use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
 use mellos_core::data::daemon_location::{InvalidDaemonUrl, LoopbackDaemonUrl, UNIT_DIR_ENV};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::rules::unit_files::{AGY_CONVERSATION_FILE_NAME, MELLOS_DIR_NAME};
 use tempfile::TempDir;
 
 fn request(start_mode: SessionStartMode) -> LaunchRequest {
@@ -109,7 +110,9 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
     assert!(resumed.starts_at_prompt);
 
     let agy = AgyAdapter::new(PathBuf::from("agy"), None);
-    let agy_fresh = launch_terminal(&agy, &request(SessionStartMode::Fresh)).unwrap();
+    let mut agy_req = request(SessionStartMode::Fresh);
+    agy_req.mellos_program = PathBuf::from("C:/Program Files/Mellos Workstation/mellos.exe");
+    let agy_fresh = launch_terminal(&agy, &agy_req).unwrap();
     assert!(has(&agy_fresh.spec.args, "--no-server"));
     assert!(has(&agy_fresh.spec.args, "--dangerously-skip-permissions"));
     assert_eq!(
@@ -126,6 +129,17 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
         ])
     );
     assert_eq!(
+        settings["title"],
+        serde_json::json!({
+            "type": "command",
+            "command": r#""C:\Program Files\Mellos Workstation\mellos.exe" report-agy-state"#
+        })
+    );
+    assert!(
+        settings.get("queuedMessages").is_none(),
+        "AgyAdapter must not override the user's queuedMessages preference"
+    );
+    assert_eq!(
         agy_fresh
             .spec
             .env
@@ -133,12 +147,29 @@ fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory(
             .map(String::as_str),
         Some("on")
     );
+    assert_eq!(
+        agy_fresh
+            .spec
+            .env
+            .get("AGY_CLI_OSC7501_MESSAGES")
+            .map(String::as_str),
+        Some("brief")
+    );
+    assert_eq!(
+        agy_fresh
+            .spec
+            .env
+            .get("AGY_CLI_DISABLE_AUTO_UPDATE")
+            .map(String::as_str),
+        Some("1")
+    );
     assert!(agy_fresh.starts_at_prompt);
-    assert!(agy_fresh.starts_alone);
+    assert!(!agy_fresh.starts_alone);
     assert_eq!(
         agy_fresh.call_path,
         CallPath::Typed {
             readiness: InputReadiness::AgyInputLine,
+            mid_turn: MidTurnDelivery::Hooks,
         }
     );
 }
@@ -180,6 +211,57 @@ fn agy_continues_the_conversation_of_exactly_the_units_directory() {
         Err(AdapterError::ContinueUnsupported {
             agent: AgentKind::Agy,
         })
+    );
+}
+
+#[test]
+fn agy_prefers_recorded_unit_conversation_file_and_falls_back_when_missing_or_blank() {
+    let tmp = TempDir::new().unwrap();
+    let unit_dir = tmp.path().join("unit");
+    let home = tmp.path().join("home");
+    let mellos_dir = unit_dir.join(MELLOS_DIR_NAME);
+    let cache_dir = home.join(".gemini/antigravity-cli/cache");
+    fs::create_dir_all(&mellos_dir).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::write(
+        cache_dir.join("last_conversations.json"),
+        serde_json::json!({
+            unit_dir.display().to_string(): "cache-conv-fallback"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let adapter = AgyAdapter::with_home(home);
+    let mut req = request(SessionStartMode::ContinueLastInDir);
+    req.working_dir = unit_dir.clone();
+
+    // Missing file -> falls back to last_conversations.json.
+    assert!(adapter.has_conversation_to_continue(&unit_dir, false));
+    assert_eq!(
+        flag_value(&launch_args(&adapter, &req).unwrap(), "--conversation"),
+        "cache-conv-fallback"
+    );
+
+    // Blank/whitespace file -> falls back to last_conversations.json.
+    let recorded_path = mellos_dir.join(AGY_CONVERSATION_FILE_NAME);
+    fs::write(&recorded_path, "   \r\n\t ").unwrap();
+    assert_eq!(
+        flag_value(&launch_args(&adapter, &req).unwrap(), "--conversation"),
+        "cache-conv-fallback"
+    );
+
+    // Non-empty file -> takes priority over last_conversations.json (and works even without home).
+    fs::write(&recorded_path, "  recorded-conv-99 \r\n").unwrap();
+    assert_eq!(
+        flag_value(&launch_args(&adapter, &req).unwrap(), "--conversation"),
+        "recorded-conv-99"
+    );
+    let homeless = AgyAdapter::new(PathBuf::from("agy"), None);
+    assert!(homeless.has_conversation_to_continue(&unit_dir, false));
+    assert_eq!(
+        flag_value(&launch_args(&homeless, &req).unwrap(), "--conversation"),
+        "recorded-conv-99"
     );
 }
 
@@ -468,6 +550,7 @@ start_args = ["--run"]
         fresh.call_path,
         CallPath::Typed {
             readiness: InputReadiness::Immediate,
+            mid_turn: MidTurnDelivery::Typed,
         }
     );
     assert!(!fresh.starts_at_prompt);
@@ -535,20 +618,46 @@ fn claude_names_a_directorys_conversation_folder_the_way_claude_does() {
 #[test]
 fn agy_and_claude_read_the_brief_from_files_and_codex_is_told_it() {
     let brief = "# Brief\n\n- one rule\n";
+    let mellos_program = Path::new("C:/Program Files/Mellos Workstation/mellos.exe");
     let agy = AgyAdapter::new(PathBuf::from("agy"), None)
-        .standing_brief(brief)
+        .standing_brief(brief, mellos_program)
         .unwrap();
+    assert_eq!(agy.len(), 3);
+    assert_eq!(agy[0].rel_path, "AGENTS.md");
     assert_eq!(agy[0].text, brief);
+    assert_eq!(agy[1].rel_path, "GEMINI.md");
     assert_eq!(agy[1].text, "");
+    assert_eq!(agy[2].rel_path, ".agents/hooks.json");
+
+    let hooks: serde_json::Value = serde_json::from_str(&agy[2].text).unwrap();
     assert_eq!(
-        ClaudeAdapter::new(PathBuf::from("claude"), None)
-            .standing_brief(brief)
-            .unwrap()[0]
-            .text,
-        brief
+        hooks,
+        serde_json::json!({
+            "mellos": {
+                "PreInvocation": [{
+                    "type": "command",
+                    "command": r#""C:\Program Files\Mellos Workstation\mellos.exe" agy-hook pre-invocation"#,
+                    "timeout": 5
+                }],
+                "Stop": [{
+                    "type": "command",
+                    "command": r#""C:\Program Files\Mellos Workstation\mellos.exe" agy-hook stop"#,
+                    "timeout": 5
+                }]
+            }
+        })
     );
+
+    let claude = ClaudeAdapter::new(PathBuf::from("claude"), None)
+        .standing_brief(brief, mellos_program)
+        .unwrap();
+    assert_eq!(claude.len(), 1);
+    assert_eq!(claude[0].rel_path, "BRIEF.md");
+    assert_eq!(claude[0].text, brief);
     assert_eq!(
-        CodexAdapter::default().standing_brief(brief).unwrap(),
+        CodexAdapter::default()
+            .standing_brief(brief, mellos_program)
+            .unwrap(),
         Vec::new()
     );
 }
@@ -556,16 +665,19 @@ fn agy_and_claude_read_the_brief_from_files_and_codex_is_told_it() {
 #[test]
 fn a_brief_longer_than_one_agy_rule_file_is_parted_at_a_line_and_one_longer_than_two_is_refused() {
     let agy = AgyAdapter::new(PathBuf::from("agy"), None);
+    let mellos_program = Path::new("C:/Program Files/Mellos/mellos.exe");
     let line = "章程的一行\n";
     let long = line.repeat(30_000 / line.len());
-    let files = agy.standing_brief(&long).unwrap();
-    assert!(files.iter().all(|file| file.text.len() <= 24_000));
+    let files = agy.standing_brief(&long, mellos_program).unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files[..2].iter().all(|file| file.text.len() <= 24_000));
     let rest = files[1].text.split_once("\n\n").unwrap().1;
     assert_eq!(format!("{}{rest}", files[0].text), long);
+    assert_eq!(files[2].rel_path, ".agents/hooks.json");
 
     let too_long = line.repeat(50_000 / line.len());
     assert!(matches!(
-        agy.standing_brief(&too_long),
+        agy.standing_brief(&too_long, mellos_program),
         Err(AdapterError::BriefTooLong { .. })
     ));
 }

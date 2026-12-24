@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 use crate::private_modes::{BRACKETED_PASTE_MODE, PrivateModeScanner};
-use crate::program_status::{ProgramState, ProgramStatusReader};
+use crate::program_status::ProgramStatus;
 
 const PASTE_BEGIN: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -20,14 +20,16 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 /// Enter, which submits what is in the program's input box.
 pub const SUBMIT: &[u8] = b"\r";
 
-/// What the injector has learned about a terminal from its output and its keyboard input.
+/// What the injector has learned about a terminal's paste mode and input/output activity.
+///
+/// Program status (`OSC 7501`) is tracked losslessly by `PtySession` and passed in explicitly
+/// to [`Self::takes_typed_message`] rather than re-parsed from potentially lagged output chunks.
 #[derive(Debug, Clone)]
 pub struct TerminalInputState {
     bracketed_paste: bool,
     last_activity: Instant,
     last_output: Option<Instant>,
     modes: PrivateModeScanner,
-    status: ProgramStatusReader,
 }
 
 impl TerminalInputState {
@@ -38,15 +40,19 @@ impl TerminalInputState {
             last_activity: now,
             last_output: None,
             modes: PrivateModeScanner::default(),
-            status: ProgramStatusReader::default(),
         }
+    }
+
+    /// Discards any partial DEC private mode sequence held across a stream discontinuity
+    /// (such as re-subscribing after broadcast lag).
+    pub fn reset_stream_boundary(&mut self) {
+        self.modes.reset_unfinished();
     }
 
     /// Records terminal output: the program is active, and may have switched paste mode.
     pub fn observe_output(&mut self, bytes: &[u8], now: Instant) {
         self.last_activity = now;
         self.last_output = Some(now);
-        self.status.observe(bytes);
         self.modes.scan(bytes, |switch| {
             if switch.mode == BRACKETED_PASTE_MODE {
                 self.bracketed_paste = switch.on;
@@ -54,18 +60,12 @@ impl TerminalInputState {
         });
     }
 
-    /// What the program last reported of itself; `None` for a program that reports nothing.
-    #[must_use]
-    pub fn program_state(&self) -> Option<ProgramState> {
-        self.status.latest()
-    }
-
     /// Whether what is typed now reaches the program's input box whole: it has enabled
-    /// bracketed paste and does not say it is stopped on a question, where the typed text
-    /// would be taken as the answer.
+    /// bracketed paste and the lossless `program_status` does not say it is stopped on a
+    /// question, where the typed text would be taken as the answer.
     #[must_use]
-    pub fn takes_typed_message(&self) -> bool {
-        self.bracketed_paste && self.status.latest() != Some(ProgramState::Blocked)
+    pub const fn takes_typed_message(&self, program_status: ProgramStatus) -> bool {
+        self.bracketed_paste && !program_status.is_blocked()
     }
 
     /// Records input written to the terminal at `at`; a message must not interleave with typing.
@@ -130,7 +130,7 @@ mod tests {
     use super::{
         PASTE_BEGIN, PASTE_END, TerminalInputState, encode_pasted_message, is_typed_input,
     };
-    use crate::program_status::ProgramState;
+    use crate::program_status::{ProgramState, ProgramStatus};
 
     #[test]
     fn pasted_text_cannot_end_its_own_paste() {
@@ -144,34 +144,40 @@ mod tests {
         let t0 = Instant::now();
         let mut state = TerminalInputState::new(t0);
         assert!(!state.bracketed_paste());
-        assert!(!state.takes_typed_message());
+        assert!(!state.takes_typed_message(ProgramStatus::Unreported));
 
         state.observe_output(b"ready\x1b[?1000;20", t0);
         assert!(!state.bracketed_paste());
         state.observe_output(b"04;1006h", t0 + Duration::from_millis(10));
         assert!(state.bracketed_paste());
-        assert!(state.takes_typed_message());
+        assert!(state.takes_typed_message(ProgramStatus::Unreported));
 
         state.observe_output(b"\x1b[?1000;2004l", t0 + Duration::from_millis(20));
         assert!(!state.bracketed_paste());
-        assert!(!state.takes_typed_message());
+        assert!(!state.takes_typed_message(ProgramStatus::Unreported));
     }
 
     #[test]
-    fn blocked_program_refuses_typed_messages_until_cleared_or_idle() {
+    fn reset_stream_boundary_prevents_partial_mode_splice_across_lag() {
         let t0 = Instant::now();
         let mut state = TerminalInputState::new(t0);
-        state.observe_output(b"\x1b[?2004h\x1b]7501;state=blocked\x07", t0);
-        assert_eq!(state.program_state(), Some(ProgramState::Blocked));
-        assert!(state.bracketed_paste());
-        assert!(!state.takes_typed_message());
+        state.observe_output(b"noise\x1b[?20", t0);
+        state.reset_stream_boundary();
+        state.observe_output(b"04h", t0 + Duration::from_millis(10));
+        assert!(!state.bracketed_paste());
+    }
 
-        state.observe_output(
-            b"\x1b]7501;state=idle\x1b\\",
-            t0 + Duration::from_millis(50),
-        );
-        assert_eq!(state.program_state(), Some(ProgramState::Idle));
-        assert!(state.takes_typed_message());
+    #[test]
+    fn takes_typed_message_gates_on_explicit_program_status() {
+        let t0 = Instant::now();
+        let mut state = TerminalInputState::new(t0);
+        state.observe_output(b"\x1b[?2004h", t0);
+
+        assert!(state.takes_typed_message(ProgramStatus::Unreported));
+        assert!(state.takes_typed_message(ProgramStatus::Cleared));
+        assert!(state.takes_typed_message(ProgramStatus::Reported(ProgramState::Idle)));
+        assert!(state.takes_typed_message(ProgramStatus::Reported(ProgramState::Working)));
+        assert!(!state.takes_typed_message(ProgramStatus::Reported(ProgramState::Blocked)));
     }
 
     #[test]

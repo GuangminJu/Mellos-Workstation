@@ -13,9 +13,13 @@ use crate::api_error::{ApiError, ApiErrorCode};
 use crate::collect_call::COLLECT_CALL;
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::{Orchestrator, node_not_found};
+use crate::program_activity_fusion::OutOfBandSource;
 use crate::security::AgentPrincipal;
+use crate::terminal_delivery::AgyHookKind;
+use crate::unit_conversation::write_agy_conversation_if_changed;
 use crate::unit_creation::NewUnitRequest;
 use crate::waiting_messages::TurnNews;
+use crate::workspace_loader::node_mellos_dir;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentToolResponse {
@@ -64,18 +68,40 @@ struct ReportStatusInput {
 
 #[derive(Deserialize)]
 struct ProgramActivityInput {
+    #[serde(alias = "activity")]
     is: ReportedActivity,
+    source: Option<String>,
+    conversation_id: Option<String>,
 }
 
-/// What a program can say of itself through a command it runs at a turn's start or end.
+/// What a program can say of itself through a command it runs at a turn's start or end, or via
+/// `agy`'s `--settings` `title` command.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReportedActivity {
     Working,
     AtInput,
+    Blocked,
     /// At its input line, because a person broke the turn off.
     Interrupted,
     Failed,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AgyHookEventInput {
+    PreInvocation,
+    Stop,
+}
+
+#[derive(Deserialize)]
+struct AgyHookInput {
+    event: AgyHookEventInput,
+    conversation_id: Option<String>,
+    termination_reason: Option<String>,
+    continuation_active: Option<bool>,
+    #[allow(dead_code)]
+    fully_idle: Option<bool>,
 }
 
 impl Orchestrator {
@@ -133,7 +159,11 @@ impl Orchestrator {
             "inbox" => json!({ "messages": self.collect_inbox(principal).await? }),
             "program_activity" => {
                 let input: ProgramActivityInput = parse_input(payload)?;
-                json!({ "noted": self.program_activity_reported(principal, input.is)? })
+                json!({ "noted": self.program_activity_reported(principal, &input)? })
+            }
+            "agy_hook" => {
+                let input: AgyHookInput = parse_input(payload)?;
+                json!({ "messages": self.handle_agy_hook(principal, input).await? })
             }
             "compaction" => {
                 json!({ "brief_change": self.brief_change_since_launch(principal)? })
@@ -184,23 +214,85 @@ impl Orchestrator {
         })
     }
 
+    fn persist_agy_conversation_if_present(
+        &self,
+        principal: &AgentPrincipal,
+        conversation_id: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let Some(conversation_id) = conversation_id.map(str::trim).filter(|id| !id.is_empty())
+        else {
+            return Ok(());
+        };
+        let mellos_dir = self.with_workspace(&principal.workspace_id, |ws| {
+            let node = ws
+                .config
+                .topology
+                .get(&principal.node_id)
+                .ok_or_else(|| node_not_found(&principal.node_id))?;
+            Ok(node_mellos_dir(&ws.repo_root, node.dir()))
+        })?;
+        write_agy_conversation_if_changed(&mellos_dir, conversation_id)
+            .map(|_| ())
+            .map_err(ApiError::internal)
+    }
+
     fn program_activity_reported(
         &self,
         principal: &AgentPrincipal,
-        reported: ReportedActivity,
+        input: &ProgramActivityInput,
     ) -> Result<bool, ApiError> {
-        let activity = match reported {
+        self.persist_agy_conversation_if_present(principal, input.conversation_id.as_deref())?;
+        let source = OutOfBandSource::parse(input.source.as_deref());
+        let activity = match input.is {
             ReportedActivity::Working => ProgramActivity::Working,
             ReportedActivity::AtInput | ReportedActivity::Interrupted => ProgramActivity::AtInput,
+            ReportedActivity::Blocked => ProgramActivity::Blocked,
             ReportedActivity::Failed => ProgramActivity::Failed,
         };
+        let interrupted = matches!(input.is, ReportedActivity::Interrupted);
         Ok(self.terminal_of(principal)?.is_some_and(|pty_id| {
-            if matches!(reported, ReportedActivity::Interrupted) {
-                self.terminal_mailboxes.turn_interrupted(&pty_id);
-            }
-            self.terminal_mailboxes
-                .program_activity_reported(&pty_id, activity)
+            self.terminal_mailboxes.program_activity_reported(
+                &pty_id,
+                source,
+                activity,
+                interrupted,
+            )
         }))
+    }
+
+    /// Handles `agy`'s `PreInvocation` and `Stop` hooks: records conversation id, updates
+    /// out-of-band state, and atomically collects deliverable inbox messages when appropriate.
+    async fn handle_agy_hook(
+        &self,
+        principal: &AgentPrincipal,
+        input: AgyHookInput,
+    ) -> Result<Vec<String>, ApiError> {
+        self.persist_agy_conversation_if_present(principal, input.conversation_id.as_deref())?;
+        let kind = match input.event {
+            AgyHookEventInput::PreInvocation => AgyHookKind::PreInvocation,
+            AgyHookEventInput::Stop => AgyHookKind::Stop,
+        };
+        let terminal = self.terminal_of(principal)?;
+        let Some(collected) = terminal.and_then(|pty_id| {
+            self.terminal_mailboxes.agy_hook(
+                &pty_id,
+                kind,
+                input.termination_reason,
+                input.continuation_active,
+            )
+        }) else {
+            return Ok(Vec::new());
+        };
+        let messages = collected.await.unwrap_or_default();
+        let stored: Vec<_> = messages
+            .iter()
+            .filter_map(|message| message.stored)
+            .collect();
+        self.messages_were_read(&stored)?;
+        Ok(messages
+            .into_iter()
+            .map(|message| message.rendered)
+            .collect())
     }
 
     /// Answers when messages wait for the calling agent, with what to tell it; `None` when a

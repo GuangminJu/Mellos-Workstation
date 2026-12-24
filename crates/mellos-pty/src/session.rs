@@ -13,6 +13,7 @@ use crate::initial_dsr::{CONPTY_DSR_REPLY, InitialDsrFilter};
 use crate::input_injection::is_typed_input;
 use crate::job_object::JobObject;
 use crate::private_modes::PrivateModeHistory;
+use crate::program_status::{ProgramStatus, ProgramStatusEvent, ProgramStatusReader};
 use crate::protocol::{
     PtyChunk, PtyDimensions, PtyExitInfo, PtyExitReason, PtyId, PtyServerControlFrame,
 };
@@ -22,6 +23,7 @@ use crate::spawn::{SpawnError, SpawnSpec, spawn_conpty};
 
 const READER_CHUNK_BYTES: usize = 8 * 1024;
 const READER_DRAIN_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const DEFAULT_STATUS_EVENT_CAPACITY: usize = 256;
 
 #[derive(Debug, Error)]
 pub enum PtySessionError {
@@ -43,22 +45,67 @@ pub enum PtySessionError {
     ThreadSpawnFailed { name: &'static str, reason: String },
 }
 
+/// One sequenced `OSC 7501` status transition observed on the lossless OS reader stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SequencedProgramStatusEvent {
+    pub seq: u64,
+    pub event: ProgramStatusEvent,
+}
+
+/// Atomic subscription to a PTY session's lossless `OSC 7501` program status channel.
+///
+/// Decoupled from both the 512 KB replay ring buffer and the raw `PtyChunk` broadcast channel,
+/// so PTY output bursts, broadcast lag, and ring wrap never drop or replay stale status reports.
+pub struct ProgramStatusSubscription {
+    /// Current status at the exact moment of subscription (reflecting all events `<= initial_seq`).
+    pub initial: ProgramStatus,
+    /// Sequence number of the last event reflected in `initial` (`0` if none yet).
+    pub initial_seq: u64,
+    /// Ordered stream of all subsequent transitions (`seq > initial_seq`).
+    pub events: broadcast::Receiver<SequencedProgramStatusEvent>,
+    /// Always-current lossless status snapshot for resync if `events` itself ever lagged.
+    pub latest: watch::Receiver<ProgramStatus>,
+}
+
+impl fmt::Debug for ProgramStatusSubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProgramStatusSubscription")
+            .field("initial", &self.initial)
+            .field("initial_seq", &self.initial_seq)
+            .finish_non_exhaustive()
+    }
+}
+
 struct OutputHub {
     ring: RingBuffer,
     modes: PrivateModeHistory,
+    program_status: ProgramStatusReader,
     broadcaster: broadcast::Sender<PtyChunk>,
+    status_tx: watch::Sender<ProgramStatus>,
+    status_events_tx: broadcast::Sender<SequencedProgramStatusEvent>,
     next_seq: u64,
+    status_seq: u64,
 }
 
 impl OutputHub {
     fn new(ring: RingBuffer, broadcast_capacity: usize) -> Self {
         let (broadcaster, _) = broadcast::channel(broadcast_capacity);
+        let (status_tx, _) = watch::channel(ProgramStatus::Unreported);
+        let (status_events_tx, _) = broadcast::channel(DEFAULT_STATUS_EVENT_CAPACITY);
         Self {
             ring,
             modes: PrivateModeHistory::default(),
+            program_status: ProgramStatusReader::default(),
             broadcaster,
+            status_tx,
+            status_events_tx,
             next_seq: 1,
+            status_seq: 0,
         }
+    }
+
+    fn watch_status(&self) -> watch::Receiver<ProgramStatus> {
+        self.status_tx.subscribe()
     }
 
     fn publish(&mut self, data: &[u8]) {
@@ -68,6 +115,22 @@ impl OutputHub {
         self.ring.push(data);
         self.modes.observe(data);
         self.modes.settle_before(self.ring.retained_from());
+        for event in self.program_status.observe(data) {
+            self.status_seq = self.status_seq.saturating_add(1);
+            let _ = self.status_events_tx.send(SequencedProgramStatusEvent {
+                seq: self.status_seq,
+                event,
+            });
+        }
+        let latest_status = self.program_status.status();
+        self.status_tx.send_if_modified(|current| {
+            if *current == latest_status {
+                false
+            } else {
+                *current = latest_status;
+                true
+            }
+        });
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         let chunk = PtyChunk {
@@ -83,6 +146,17 @@ impl OutputHub {
         let snapshot = self.snapshot();
         let live = self.broadcaster.subscribe();
         (snapshot, live)
+    }
+
+    fn subscribe_status_atomic(&self) -> ProgramStatusSubscription {
+        // Holding `OutputHub` across snapshot and subscription guarantees zero gaps and zero
+        // duplicates between `initial` (`status_seq`) and `events`.
+        ProgramStatusSubscription {
+            initial: self.program_status.status(),
+            initial_seq: self.status_seq,
+            events: self.status_events_tx.subscribe(),
+            latest: self.status_tx.subscribe(),
+        }
     }
 
     /// The retained output, aligned to a UTF-8 boundary first and led by the modes the program
@@ -202,8 +276,9 @@ impl fmt::Debug for PtySubscription {
     }
 }
 
-/// Live ConPTY session supporting multi-client fan-out, 512 KB replay, Job Object isolation,
-/// non-blocking owned input writes, and idempotent RAII shutdown.
+/// Live ConPTY session supporting multi-client fan-out, 512 KB replay, lossless OSC 7501
+/// program status tracking, Job Object isolation, non-blocking owned input writes, and
+/// idempotent RAII shutdown.
 pub struct PtySession {
     id: PtyId,
     child_pid: Option<u32>,
@@ -212,6 +287,7 @@ pub struct PtySession {
     output_hub: Arc<Mutex<OutputHub>>,
     gate: Arc<ShutdownGate<ActivePtyHandles>>,
     exit_rx: watch::Receiver<Option<PtyExitInfo>>,
+    status_rx: watch::Receiver<ProgramStatus>,
     shutdown_requested: Arc<AtomicBool>,
     input_timestamps: Mutex<InputTimestamps>,
 }
@@ -224,6 +300,7 @@ impl fmt::Debug for PtySession {
             .field("job_bound", &self.job_bound)
             .field("phase", &self.shutdown_phase())
             .field("dimensions", &self.dimensions())
+            .field("program_status", &self.program_status())
             .finish_non_exhaustive()
     }
 }
@@ -239,10 +316,12 @@ impl PtySession {
         #[cfg(not(windows))]
         let initial_dsr_tx: Option<mpsc::SyncSender<Vec<u8>>> = None;
 
-        let output_hub = Arc::new(Mutex::new(OutputHub::new(
+        let hub = OutputHub::new(
             RingBuffer::new(spec.ring_capacity()),
             spec.broadcast_capacity().get(),
-        )));
+        );
+        let status_rx = hub.watch_status();
+        let output_hub = Arc::new(Mutex::new(hub));
         let gate = Arc::new(ShutdownGate::new(ActivePtyHandles {
             master: spawned.master,
             writer_tx,
@@ -261,6 +340,7 @@ impl PtySession {
             output_hub: Arc::clone(&output_hub),
             gate: Arc::clone(&gate),
             exit_rx,
+            status_rx,
             shutdown_requested: Arc::clone(&shutdown_requested),
             input_timestamps: Mutex::new(InputTimestamps::default()),
         });
@@ -319,6 +399,29 @@ impl PtySession {
     /// Returns a `watch` receiver notified once the process terminates and trailing output is drained.
     pub fn watch_exit(&self) -> watch::Receiver<Option<PtyExitInfo>> {
         self.exit_rx.clone()
+    }
+
+    /// Latest `OSC 7501` status observed on the lossless reader stream.
+    #[must_use]
+    pub fn program_status(&self) -> ProgramStatus {
+        *self.status_rx.borrow()
+    }
+
+    /// Returns a `watch` receiver that tracks the latest lossless `ProgramStatus`.
+    #[must_use]
+    pub fn watch_program_status(&self) -> watch::Receiver<ProgramStatus> {
+        self.status_rx.clone()
+    }
+
+    /// Atomically captures the current lossless `ProgramStatus` and subscribes to every
+    /// subsequent `OSC 7501` status transition in order.
+    #[must_use]
+    pub fn subscribe_program_status(&self) -> ProgramStatusSubscription {
+        let hub = self
+            .output_hub
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        hub.subscribe_status_atomic()
     }
 
     /// Atomically captures the 512 KB replay snapshot and subscribes to all subsequent live chunks.
@@ -619,7 +722,10 @@ fn spawn_waiter_thread(
 mod tests {
     use std::num::NonZeroUsize;
 
-    use super::OutputHub;
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    use super::{OutputHub, SequencedProgramStatusEvent};
+    use crate::program_status::{ProgramState, ProgramStatus, ProgramStatusEvent};
     use crate::ring_buffer::RingBuffer;
 
     #[test]
@@ -637,5 +743,70 @@ mod tests {
             "\x1b[?1049h\x1b[?2004h好"
         );
         assert_eq!(snapshot.utf8_aligned_bytes(), snapshot.bytes.as_slice());
+    }
+
+    #[test]
+    fn program_status_channel_survives_pty_broadcast_lag_and_ring_wrap_without_replaying_stale_osc()
+    {
+        // Tiny 64-byte ring and 4-slot PTY broadcast force both ring wrap and broadcast lag.
+        let mut hub = OutputHub::new(RingBuffer::new(NonZeroUsize::new(64).expect("non-zero")), 4);
+        let (_, mut pty_rx) = hub.subscribe_atomic();
+        let mut status_sub = hub.subscribe_status_atomic();
+        assert_eq!(status_sub.initial, ProgramStatus::Unreported);
+        assert_eq!(status_sub.initial_seq, 0);
+
+        // Single publish containing two back-to-back transitions plus a split third report.
+        hub.publish(b"\x1b]7501;state=working\x07\x1b]7501;state=blocked\x1b\\\x1b]7501;state=do");
+
+        // Overflow PTY broadcast and wrap the 64-byte ring completely with non-OSC output after
+        // completing the split report.
+        hub.publish(b"ne\x07");
+        for _ in 0..16 {
+            hub.publish(b"0123456789abcdef0123456789abcdef");
+        }
+        hub.publish(b"\x1b]7501;state=clear\x07");
+        for _ in 0..16 {
+            hub.publish(b"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+        }
+
+        // PTY chunk receiver must have lagged, and ring replay has rotated past all OSC 7501s.
+        assert!(matches!(pty_rx.try_recv(), Err(TryRecvError::Lagged(_))));
+        let replay = hub.snapshot();
+        assert!(replay.truncated);
+        assert!(!replay.bytes.windows(7).any(|w| w == b"\x1b]7501;"));
+
+        // Yet the lossless status channel delivered every single transition in exact order.
+        let mut received = Vec::new();
+        while let Ok(ev) = status_sub.events.try_recv() {
+            received.push(ev);
+        }
+        assert_eq!(
+            received,
+            vec![
+                SequencedProgramStatusEvent {
+                    seq: 1,
+                    event: ProgramStatusEvent::Reported(ProgramState::Working),
+                },
+                SequencedProgramStatusEvent {
+                    seq: 2,
+                    event: ProgramStatusEvent::Reported(ProgramState::Blocked),
+                },
+                SequencedProgramStatusEvent {
+                    seq: 3,
+                    event: ProgramStatusEvent::Reported(ProgramState::Done),
+                },
+                SequencedProgramStatusEvent {
+                    seq: 4,
+                    event: ProgramStatusEvent::Cleared,
+                },
+            ]
+        );
+        assert_eq!(*status_sub.latest.borrow(), ProgramStatus::Cleared);
+
+        // Late subscriber after ring wrap sees exact current status and zero stale replays.
+        let mut late = hub.subscribe_status_atomic();
+        assert_eq!(late.initial, ProgramStatus::Cleared);
+        assert_eq!(late.initial_seq, 4);
+        assert!(matches!(late.events.try_recv(), Err(TryRecvError::Empty)));
     }
 }

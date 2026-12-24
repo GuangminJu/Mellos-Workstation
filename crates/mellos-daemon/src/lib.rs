@@ -16,6 +16,7 @@ pub mod id_gen;
 mod messaging;
 pub mod open_path;
 pub mod orchestrator;
+mod program_activity_fusion;
 pub mod runtime_files;
 pub mod security;
 pub mod server;

@@ -15,9 +15,9 @@ use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::parse::node_parser::parse_node_toml;
 use mellos_core::parse::project_parser::parse_project_toml;
 use mellos_core::rules::unit_files::{
-    CHARTER_FILE_NAME, CODEX_THREAD_FILE_NAME, INSTRUCTIONS_FILE_NAME, MELLOS_DIR_NAME,
-    NODE_TOML_FILE_NAME, PROJECT_TOML_FILE_NAME, UnitText, derive_node_id_from_dir,
-    is_workspace_config_file_name, new_workspace_files, unit_files,
+    AGY_CONVERSATION_FILE_NAME, CHARTER_FILE_NAME, CODEX_THREAD_FILE_NAME, INSTRUCTIONS_FILE_NAME,
+    MELLOS_DIR_NAME, NODE_TOML_FILE_NAME, PROJECT_TOML_FILE_NAME, UnitText,
+    derive_node_id_from_dir, is_workspace_config_file_name, new_workspace_files, unit_files,
 };
 use mellos_core::rules::unit_text_change::{
     changed_texts, charter_change_notice, instructions_change_notice,
@@ -94,6 +94,7 @@ fn mellos_file_contracts_and_unit_file_generators_stay_consistent() {
     assert_eq!(CHARTER_FILE_NAME, "CHARTER.md");
     assert_eq!(INSTRUCTIONS_FILE_NAME, "INSTRUCTIONS.md");
     assert_eq!(CODEX_THREAD_FILE_NAME, "codex-thread");
+    assert_eq!(AGY_CONVERSATION_FILE_NAME, "agy-conversation");
 
     assert_eq!(UnitText::Charter.file_name(), "CHARTER.md");
     assert_eq!(UnitText::Instructions.file_name(), "INSTRUCTIONS.md");
@@ -104,7 +105,8 @@ fn mellos_file_contracts_and_unit_file_generators_stay_consistent() {
     for watched in ["project.toml", "node.toml", "CHARTER.md", "INSTRUCTIONS.md"] {
         assert!(is_workspace_config_file_name(watched), "{watched}");
     }
-    assert!(!is_workspace_config_file_name("codex-thread"));
+    assert!(!is_workspace_config_file_name(CODEX_THREAD_FILE_NAME));
+    assert!(!is_workspace_config_file_name(AGY_CONVERSATION_FILE_NAME));
     assert!(!is_workspace_config_file_name("other.txt"));
 
     let name = NonEmptyText::parse("AGame").unwrap();

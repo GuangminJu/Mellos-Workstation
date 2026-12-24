@@ -1,9 +1,10 @@
 //! The mailboxes of the live agents, and the delivery task of an agent in a terminal: its
-//! messages wait until the agent collects them with `mellos inbox`, and Mellos only calls it to
-//! do so (`collect_call`). So what others wrote never passes through the terminal's input line,
-//! where it would mix with what the BOSS types and depend on how the program takes a long
-//! paste. A session whose program may open on a choice screen first waits for its start to be
-//! confirmed. An agent that has another way in has its mailbox delivered in `codex_delivery`.
+//! messages wait until the agent collects them with `mellos inbox` (or via session hooks), and
+//! Mellos only calls it to do so (`collect_call`). So what others wrote never passes through the
+//! terminal's input line, where it would mix with what the BOSS types and depend on how the
+//! program takes a long paste. A session whose program may open on a choice screen first waits
+//! for its start to be confirmed. An agent that has another way in has its mailbox delivered in
+//! `codex_delivery`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -12,19 +13,22 @@ use std::time::{Duration, Instant};
 use mellos_adapters::adapter::CallPath;
 use mellos_core::data::runtime::ProgramActivity;
 use mellos_pty::input_injection::TerminalInputState;
-use mellos_pty::program_status::ProgramState;
+use mellos_pty::program_status::{ProgramState, ProgramStatus, ProgramStatusEvent};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 
 use crate::collect_call::CollectCall;
+use crate::program_activity_fusion::{OutOfBandSource, ProgramActivityFusion};
 use crate::waiting_messages::{QueuedMessage, TurnNews, WaitingMessages};
 
 const POLL: Duration = Duration::from_millis(200);
 /// A program that starts alone is over its start after 0.6 s (measured with `agy` 1.6.2). One
 /// that takes this long waits for a person, as `agy` does when nobody is signed in.
 const START_LATEST: Duration = Duration::from_secs(10);
+/// Caps consecutive `Stop` hook forced continuations within one turn to prevent infinite loops.
+const MAX_STOP_CONTINUATIONS: u8 = 3;
 
 /// A terminal whose agent has just been started.
 pub(crate) struct StartedTerminal {
@@ -46,6 +50,13 @@ pub(crate) struct TerminalDeliveryStatus {
     pub activity: Option<ProgramActivity>,
 }
 
+/// Which `agy` hook lifecycle event is calling into the terminal's mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgyHookKind {
+    PreInvocation,
+    Stop,
+}
+
 pub(crate) enum MailboxCommand {
     Enqueue(QueuedMessage),
     EmergencyStop(bool),
@@ -54,10 +65,20 @@ pub(crate) enum MailboxCommand {
     Collect(oneshot::Sender<Vec<QueuedMessage>>),
     /// The agent's program has a command waiting that calls the agent when it is answered.
     Wait(TurnNews, oneshot::Sender<()>),
-    /// The agent's program says what it is doing.
-    ProgramActivity(ProgramActivity),
-    /// A person broke the turn off.
-    TurnInterrupted,
+    /// The agent's program reports what it is doing out-of-band (Claude hooks or `agy` `title`).
+    ProgramActivity {
+        source: OutOfBandSource,
+        activity: ProgramActivity,
+        interrupted: bool,
+    },
+    /// `agy`'s `PreInvocation` or `Stop` hook updates state and atomically collects deliverable
+    /// messages when appropriate.
+    AgyHook {
+        event: AgyHookKind,
+        termination_reason: Option<String>,
+        continuation_active: Option<bool>,
+        reply: oneshot::Sender<Vec<QueuedMessage>>,
+    },
 }
 
 struct MailboxHandle {
@@ -94,13 +115,7 @@ impl TerminalMailboxes {
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) {
         let (rx, status) = self.register(started.session.id(), started.awaits_boss_key);
-        tokio::spawn(deliver(
-            Arc::clone(self),
-            started,
-            status,
-            Arc::new(on_status_change),
-            rx,
-        ));
+        tokio::spawn(deliver(started, status, Arc::new(on_status_change), rx));
     }
 
     /// Makes the mailbox of the terminal `pty_id`; whoever delivers it reads the returned
@@ -176,25 +191,47 @@ impl TerminalMailboxes {
             .map(|()| called)
     }
 
-    /// Says what the program in `pty_id` is doing; `false` when that terminal is gone.
+    /// Reports out-of-band program activity for `pty_id`; `false` when that terminal is gone.
     pub(crate) fn program_activity_reported(
         &self,
         pty_id: &PtyId,
+        source: OutOfBandSource,
         activity: ProgramActivity,
+        interrupted: bool,
     ) -> bool {
         self.lock().get(pty_id).is_some_and(|handle| {
             handle
                 .tx
-                .send(MailboxCommand::ProgramActivity(activity))
+                .send(MailboxCommand::ProgramActivity {
+                    source,
+                    activity,
+                    interrupted,
+                })
                 .is_ok()
         })
     }
 
-    /// Says that a person broke off the turn in `pty_id`.
-    pub(crate) fn turn_interrupted(&self, pty_id: &PtyId) {
-        if let Some(handle) = self.lock().get(pty_id) {
-            let _ = handle.tx.send(MailboxCommand::TurnInterrupted);
-        }
+    /// Dispatches an `agy` `PreInvocation` or `Stop` hook atomically against `pty_id`'s mailbox.
+    /// Returns `None` when that terminal is gone.
+    pub(crate) fn agy_hook(
+        &self,
+        pty_id: &PtyId,
+        event: AgyHookKind,
+        termination_reason: Option<String>,
+        continuation_active: Option<bool>,
+    ) -> Option<oneshot::Receiver<Vec<QueuedMessage>>> {
+        let (reply, collected) = oneshot::channel();
+        self.lock()
+            .get(pty_id)?
+            .tx
+            .send(MailboxCommand::AgyHook {
+                event,
+                termination_reason,
+                continuation_active,
+                reply,
+            })
+            .ok()
+            .map(|()| collected)
     }
 
     /// Asks for the messages that wait for the agent in `pty_id`, which are then its own;
@@ -281,23 +318,16 @@ fn update_status(
     }
 }
 
-/// What a status report in the terminal's output says of the program.
-const fn reported_activity(state: ProgramState) -> ProgramActivity {
-    match state {
-        ProgramState::Idle | ProgramState::Done => ProgramActivity::AtInput,
-        ProgramState::Working => ProgramActivity::Working,
-        ProgramState::Blocked => ProgramActivity::Blocked,
-        ProgramState::Error => ProgramActivity::Failed,
-    }
-}
-
 /// Delivers one terminal's mailbox until the terminal ends.
 struct Delivery {
     session: Arc<PtySession>,
     state: TerminalInputState,
+    fusion: ProgramActivityFusion,
+    last_effective_activity: Option<ProgramActivity>,
     waiting: WaitingMessages,
     call: CollectCall,
     awaits_boss_key: bool,
+    stop_continuations: u8,
     start_turn: Option<OwnedMutexGuard<()>>,
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
@@ -305,30 +335,75 @@ struct Delivery {
 
 impl Delivery {
     fn observe_output(&mut self, bytes: &[u8]) {
-        let was = self.state.program_state();
         self.state.observe_output(bytes, Instant::now());
         self.call.observe_output(bytes, self.session.dimensions());
-        let Some(reported) = self.state.program_state() else {
-            return;
-        };
-        if reported != ProgramState::Blocked {
+        self.fusion.set_input_ready(self.call.is_input_ready());
+        self.sync_status();
+    }
+
+    fn apply_initial_program_status(&mut self, status: ProgramStatus) {
+        if !matches!(
+            status,
+            ProgramStatus::Unreported | ProgramStatus::Reported(ProgramState::Blocked)
+        ) {
             self.start_turn = None;
         }
-        // A turn that ended with the call unread may have been interrupted, so only a new
-        // message makes another call.
-        if was == Some(ProgramState::Working)
+        self.fusion.set_osc_status(status);
+        self.sync_status();
+    }
+
+    fn observe_program_status_event(&mut self, event: ProgramStatusEvent) {
+        let was_osc_working =
+            self.fusion.osc_status() == ProgramStatus::Reported(ProgramState::Working);
+        let next_status = match event {
+            ProgramStatusEvent::Reported(state) => ProgramStatus::Reported(state),
+            ProgramStatusEvent::Cleared => ProgramStatus::Cleared,
+        };
+        if !next_status.is_blocked() {
+            self.start_turn = None;
+        }
+        self.fusion.set_osc_status(next_status);
+        // On the pure-OSC path (no out-of-band hooks), leaving Working without reading the
+        // mailbox may mean an interrupted turn, so avoid repeating calls until a new message or
+        // a new Working turn begins.
+        if !self.fusion.has_out_of_band()
+            && was_osc_working
             && matches!(
-                reported,
-                ProgramState::Idle | ProgramState::Done | ProgramState::Error
+                event,
+                ProgramStatusEvent::Cleared
+                    | ProgramStatusEvent::Reported(
+                        ProgramState::Idle | ProgramState::Done | ProgramState::Error
+                    )
             )
         {
             self.waiting.observe_turn(TurnNews::BrokenOff);
         }
-        sync_program_activity(
-            &self.status,
-            self.on_status_change.as_ref(),
-            reported_activity(reported),
-        );
+        self.sync_status();
+    }
+
+    fn reconcile_program_status(&mut self, status: ProgramStatus) {
+        let was_osc_working =
+            self.fusion.osc_status() == ProgramStatus::Reported(ProgramState::Working);
+        if !matches!(
+            status,
+            ProgramStatus::Unreported | ProgramStatus::Reported(ProgramState::Blocked)
+        ) {
+            self.start_turn = None;
+        }
+        self.fusion.set_osc_status(status);
+        if !self.fusion.has_out_of_band()
+            && was_osc_working
+            && matches!(
+                status,
+                ProgramStatus::Cleared
+                    | ProgramStatus::Reported(
+                        ProgramState::Idle | ProgramState::Done | ProgramState::Error
+                    )
+            )
+        {
+            self.waiting.observe_turn(TurnNews::BrokenOff);
+        }
+        self.sync_status();
     }
 
     fn obey(&mut self, command: MailboxCommand) {
@@ -342,10 +417,32 @@ impl Delivery {
                 self.call.take_waiter(waiter);
                 self.awaits_boss_key = false;
             }
-            MailboxCommand::ProgramActivity(activity) => {
-                sync_program_activity(&self.status, self.on_status_change.as_ref(), activity);
+            MailboxCommand::ProgramActivity {
+                source,
+                activity,
+                interrupted,
+            } => {
+                if !matches!(activity, ProgramActivity::Blocked) {
+                    self.start_turn = None;
+                }
+                self.fusion.observe_out_of_band(source, activity);
+                if interrupted {
+                    self.waiting.observe_turn(TurnNews::Interrupted);
+                }
             }
-            MailboxCommand::TurnInterrupted => self.waiting.observe_turn(TurnNews::Interrupted),
+            MailboxCommand::AgyHook {
+                event,
+                termination_reason,
+                continuation_active,
+                reply,
+            } => {
+                self.handle_agy_hook(
+                    event,
+                    termination_reason.as_deref(),
+                    continuation_active,
+                    reply,
+                );
+            }
             MailboxCommand::Collect(reply) => {
                 if let Err(unread) = reply.send(self.waiting.collect()) {
                     for (place, message) in unread.into_iter().enumerate() {
@@ -354,16 +451,96 @@ impl Delivery {
                 }
             }
         }
-        self.sync_mailbox();
+        self.sync_status();
     }
 
-    fn sync_mailbox(&self) {
-        sync_mailbox_status(
-            &self.status,
-            self.on_status_change.as_ref(),
-            self.awaits_boss_key,
-            self.waiting.len(),
-        );
+    fn handle_agy_hook(
+        &mut self,
+        event: AgyHookKind,
+        termination_reason: Option<&str>,
+        continuation_active: Option<bool>,
+        reply: oneshot::Sender<Vec<QueuedMessage>>,
+    ) {
+        self.start_turn = None;
+        self.awaits_boss_key = false;
+        match event {
+            AgyHookKind::PreInvocation => {
+                self.fusion
+                    .observe_out_of_band(OutOfBandSource::AgyHook, ProgramActivity::Working);
+                self.waiting.observe_turn(TurnNews::Runs);
+                let messages = self.waiting.collect();
+                if let Err(unread) = reply.send(messages) {
+                    for (place, message) in unread.into_iter().enumerate() {
+                        self.waiting.put_back(place, message);
+                    }
+                }
+            }
+            AgyHookKind::Stop => match termination_reason {
+                Some("USER_CANCELED") => {
+                    self.stop_continuations = 0;
+                    self.fusion
+                        .observe_out_of_band(OutOfBandSource::AgyHook, ProgramActivity::AtInput);
+                    self.waiting.observe_turn(TurnNews::Interrupted);
+                    let _ = reply.send(Vec::new());
+                }
+                Some("ERROR" | "MAX_TOKEN_BUDGET_EXCEEDED") => {
+                    self.stop_continuations = 0;
+                    self.fusion.latch_failed();
+                    self.waiting.observe_turn(TurnNews::BrokenOff);
+                    let _ = reply.send(Vec::new());
+                }
+                _ => {
+                    if continuation_active == Some(false) {
+                        self.stop_continuations = 0;
+                    }
+                    if self.waiting.has_deliverable()
+                        && self.stop_continuations < MAX_STOP_CONTINUATIONS
+                    {
+                        self.stop_continuations += 1;
+                        self.fusion.observe_out_of_band(
+                            OutOfBandSource::AgyHook,
+                            ProgramActivity::Working,
+                        );
+                        self.waiting.observe_turn(TurnNews::Runs);
+                        let messages = self.waiting.collect();
+                        if let Err(unread) = reply.send(messages) {
+                            for (place, message) in unread.into_iter().enumerate() {
+                                self.waiting.put_back(place, message);
+                            }
+                        }
+                    } else {
+                        self.stop_continuations = 0;
+                        self.fusion.observe_out_of_band(
+                            OutOfBandSource::AgyHook,
+                            ProgramActivity::AtInput,
+                        );
+                        self.waiting.observe_turn(TurnNews::Ended);
+                        let _ = reply.send(Vec::new());
+                    }
+                }
+            },
+        }
+    }
+
+    /// Synchronizes fused activity, queue length, and `TurnNews::Runs` reset atomically.
+    fn sync_status(&mut self) {
+        let next_activity = self.fusion.effective();
+        if self.last_effective_activity != Some(ProgramActivity::Working)
+            && next_activity == Some(ProgramActivity::Working)
+        {
+            self.waiting.observe_turn(TurnNews::Runs);
+        }
+        self.last_effective_activity = next_activity;
+
+        let awaiting_boss_key = self.awaits_boss_key;
+        let queued_messages = self.waiting.len();
+        update_status(&self.status, self.on_status_change.as_ref(), |current| {
+            TerminalDeliveryStatus {
+                awaiting_boss_key,
+                queued_messages,
+                activity: next_activity.or(current.activity),
+            }
+        });
     }
 
     /// Fails when the terminal is gone.
@@ -374,7 +551,7 @@ impl Delivery {
         // Mellos types nothing while it waits, so typed input so far is the BOSS's.
         if self.awaits_boss_key && self.session.last_typed_at().is_some() {
             self.awaits_boss_key = false;
-            self.sync_mailbox();
+            self.sync_status();
         }
         if self.awaits_boss_key {
             return Ok(());
@@ -382,6 +559,8 @@ impl Delivery {
         self.call.give(
             &self.session,
             &mut self.state,
+            self.fusion.osc_status(),
+            self.fusion.effective(),
             &mut self.waiting,
             Instant::now(),
         )
@@ -389,7 +568,6 @@ impl Delivery {
 }
 
 async fn deliver(
-    mailboxes: Arc<TerminalMailboxes>,
     started: StartedTerminal,
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
@@ -398,13 +576,20 @@ async fn deliver(
     let session = started.session;
     let started_at = Instant::now();
     let mut subscription = session.subscribe();
+    let mut status_sub = session.subscribe_program_status();
+    let mut last_status_seq = status_sub.initial_seq;
     let mut exit = subscription.exit.clone();
+    let call = CollectCall::by(started.call_path, session.dimensions());
+    let initial_input_ready = !call.needs_screen();
     let mut delivery = Delivery {
         session: Arc::clone(&session),
         state: TerminalInputState::new(started_at),
+        fusion: ProgramActivityFusion::new(initial_input_ready),
+        last_effective_activity: None,
         waiting: WaitingMessages::default(),
-        call: CollectCall::by(started.call_path, session.dimensions()),
+        call,
         awaits_boss_key: started.awaits_boss_key,
+        stop_continuations: 0,
         start_turn: started.start_turn,
         status,
         on_status_change,
@@ -413,13 +598,30 @@ async fn deliver(
         delivery.obey(MailboxCommand::Enqueue(first));
     }
     delivery.observe_output(subscription.replay_bytes());
+    delivery.apply_initial_program_status(status_sub.initial);
     let mut tick = tokio::time::interval(POLL);
+    let mut status_events_open = true;
 
     loop {
         tokio::select! {
+            status_ev = status_sub.events.recv(), if status_events_open => match status_ev {
+                Ok(sequenced) if sequenced.seq > last_status_seq => {
+                    last_status_seq = sequenced.seq;
+                    delivery.observe_program_status_event(sequenced.event);
+                }
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => {
+                    let latest = *status_sub.latest.borrow_and_update();
+                    delivery.reconcile_program_status(latest);
+                }
+                Err(RecvError::Closed) => {
+                    status_events_open = false;
+                }
+            },
             chunk = subscription.live.recv() => match chunk {
                 Ok(chunk) => delivery.observe_output(&chunk.bytes),
                 Err(RecvError::Lagged(_)) => {
+                    delivery.state.reset_stream_boundary();
                     subscription = session.subscribe();
                     delivery.observe_output(subscription.replay_bytes());
                 }
@@ -444,7 +646,10 @@ async fn deliver(
             }
         }
     }
-    mailboxes.close(session.id());
+    // Intentionally leave the final `TerminalDeliveryStatus` in `TerminalMailboxes` while
+    // dropping `inbox` (so `post()` returns `false`). The session lifecycle owner removes the
+    // entry via `mailboxes.close(pty_id)` right after clearing `live.active_pty_id`, preventing
+    // any transient bounce back to `Working` during exit.
 }
 
 #[cfg(test)]
@@ -485,5 +690,95 @@ mod tests {
         let updated = notify_rx.try_recv().expect("on_status_change must fire");
         assert_eq!(updated.queued_messages, 1);
         assert_eq!(mailboxes.status(&pty_id).queued_messages, 1);
+    }
+
+    #[tokio::test]
+    async fn entering_working_resets_broken_off_and_agy_stop_caps_continuations() {
+        use mellos_adapters::adapter::{InputReadiness, MidTurnDelivery};
+        use mellos_pty::spawn::SpawnSpec;
+
+        let spec = if cfg!(windows) {
+            SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+                "/Q".to_owned(),
+                "/C".to_owned(),
+                "ping -n 30 127.0.0.1 >nul".to_owned(),
+            ])
+        } else {
+            SpawnSpec::new("sleep")
+                .expect("sleep")
+                .with_args(vec!["30".to_owned()])
+        };
+        let session = PtySession::spawn(PtyId::next_generated(), &spec).expect("spawn");
+        let mailboxes = Arc::new(TerminalMailboxes::default());
+        mailboxes.open(
+            StartedTerminal {
+                session: Arc::clone(&session),
+                call_path: CallPath::Typed {
+                    readiness: InputReadiness::Immediate,
+                    mid_turn: MidTurnDelivery::Hooks,
+                },
+                awaits_boss_key: false,
+                start_turn: None,
+                first: None,
+            },
+            |_| {},
+        );
+
+        let msg = |text: &str| QueuedMessage {
+            stored: None,
+            waits_out_stop: true,
+            rendered: text.to_owned(),
+        };
+
+        // 3 consecutive Stop continuations succeed; the 4th stops and transitions to AtInput.
+        for idx in 1..=3 {
+            assert!(mailboxes.post(session.id(), msg(&format!("m{idx}"))));
+            let rx = mailboxes
+                .agy_hook(
+                    session.id(),
+                    AgyHookKind::Stop,
+                    Some("NO_TOOL_CALL".to_owned()),
+                    Some(idx > 1),
+                )
+                .expect("hook channel");
+            let collected = rx.await.expect("reply");
+            assert_eq!(collected.len(), 1);
+            assert_eq!(
+                mailboxes.status(session.id()).activity,
+                Some(ProgramActivity::Working)
+            );
+        }
+
+        // 4th continuation hits the cap -> returns empty and moves to AtInput.
+        assert!(mailboxes.post(session.id(), msg("m4")));
+        let rx = mailboxes
+            .agy_hook(
+                session.id(),
+                AgyHookKind::Stop,
+                Some("NO_TOOL_CALL".to_owned()),
+                Some(true),
+            )
+            .expect("hook channel");
+        assert_eq!(rx.await.expect("reply"), Vec::<QueuedMessage>::new());
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::AtInput)
+        );
+        assert_eq!(mailboxes.status(session.id()).queued_messages, 1);
+
+        // PreInvocation starts a new turn, collects m4, and moves back to Working.
+        let rx = mailboxes
+            .agy_hook(session.id(), AgyHookKind::PreInvocation, None, None)
+            .expect("hook channel");
+        let collected = rx.await.expect("reply");
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].rendered, "m4");
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::Working)
+        );
+
+        let _ = session.shutdown();
+        mailboxes.close(session.id());
     }
 }

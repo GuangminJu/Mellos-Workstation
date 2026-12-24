@@ -500,6 +500,7 @@ impl Orchestrator {
 
         for (node_id, pty_id) in orphaned_terminals {
             self.auth.agent_tokens().revoke_node(workspace_id, &node_id);
+            self.terminal_mailboxes.close(&pty_id);
             let _ = self.pty_registry.shutdown_session(&pty_id);
         }
         self.bring_briefs_up_to_date(workspace_id)?;
