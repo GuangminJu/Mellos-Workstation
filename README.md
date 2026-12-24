@@ -55,7 +55,7 @@ pnpm build
 .\scripts\install.ps1
 ```
 
-脚本编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它会先停掉正在运行的后台服务和桌面端，装好后重新启动后台服务，原来在运行的单元会自己回来（见“后台运行”）。
+脚本会同步 `practice/` 子模块（需 `node` 运行 `scripts/bundle-cases.mjs`），编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它按文件哈希只替换有变化的程序：若 `mellosd.exe` 未变化则不中断正在运行的 Agent；若替换了 `mellosd.exe`，会先停掉后台服务，装好后重新启动，原来在运行的单元会自己回来（见“后台运行”）。
 
 ## 使用
 
@@ -148,7 +148,7 @@ Mellos 不检查这些。
 
 ## 语言
 
-顶栏可以切换界面语言（中文 / English）。它会在 Agent 启动时告诉它：用你的语言写给人看的东西。已经在运行的 Agent 下次启动时才知道新的设置。
+顶栏可以切换界面语言（中文 / English），同时同步所有已打开的项目窗口与托盘菜单。它会在 Agent 启动时告诉它用你的语言写给人看的东西，并实时刷新运行中单元的启动说明文件（`agy` 下一轮即生效，Claude 在对话压缩后获知，其余 Agent 在下次启动时生效）。
 
 ## 后台运行
 

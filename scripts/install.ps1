@@ -33,7 +33,7 @@ Invoke-Step $repo 'cargo' @('build', '--release', '-p', 'mellos-cli', '-p', 'mel
 # program around it.
 $desktop = "$repo\apps\desktop"
 $inputs = @(Get-ChildItem -Recurse -File "$desktop\src") + @(
-    'index.html', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'vite.config.ts' |
+    'index.html', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json', 'vite.config.ts' |
         ForEach-Object { Get-Item "$desktop\$_" })
 $inputsHash = ($inputs | Sort-Object FullName | Get-FileHash -Algorithm SHA256 |
     ForEach-Object { "$($_.Hash) $($_.Path.Substring($desktop.Length))" }) -join "`n"
