@@ -1,4 +1,4 @@
 schema_version = 1
 id = "crates/mellos-daemon"
 display_name = "mellos-daemon"
-agent = "codex"
+agent = "agy"

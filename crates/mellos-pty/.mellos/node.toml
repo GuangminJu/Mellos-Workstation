@@ -1,4 +1,4 @@
 schema_version = 1
 id = "crates/mellos-pty"
 display_name = "mellos-pty"
-agent = "claude"
+agent = "agy"

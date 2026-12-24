@@ -1,4 +1,4 @@
 schema_version = 1
 id = "crates/mellos-store"
 display_name = "mellos-store"
-agent = "codex"
+agent = "agy"

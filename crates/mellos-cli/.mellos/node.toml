@@ -1,4 +1,4 @@
 schema_version = 1
 id = "crates/mellos-cli"
 display_name = "mellos-cli"
-agent = "claude"
+agent = "agy"
