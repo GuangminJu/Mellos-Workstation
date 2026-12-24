@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mellos_core::data::paths::RepoRoot;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 use sha2::{Digest, Sha256};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -27,7 +27,7 @@ pub fn generate_secret_hex_256() -> Result<String, std::io::Error> {
     Ok(encode_hex_lower(&bytes))
 }
 
-/// Generates a unique, sortable identifier with the given domain prefix (e.g. `tht_`, `ord_`).
+/// Generates a unique, sortable identifier with the given domain prefix (e.g. `msg`, `launch`).
 #[must_use]
 pub fn generate_prefixed_id(prefix: &str) -> String {
     let ts = now_timestamp_ms().as_epoch_ms();

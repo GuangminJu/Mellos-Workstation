@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use mellos_adapters::adapter::CallPath;
+use mellos_adapters::adapter::{CallPath, InputReadiness};
 use mellos_pty::input_injection::{SUBMIT, TerminalInputState, encode_pasted_message};
-use mellos_pty::input_line::InputLine;
 use mellos_pty::protocol::PtyDimensions;
+use mellos_pty::screen_text::TerminalScreen;
 use mellos_pty::session::{PtySession, PtySessionError};
 use tokio::sync::oneshot;
 
@@ -33,8 +33,10 @@ pub(crate) enum CollectCall {
 }
 
 pub(crate) struct TypedCall {
-    /// Kept for a program that drops what is typed while it loads.
-    input_line: Option<InputLine>,
+    readiness: InputReadiness,
+    /// Kept when `readiness.needs_screen()` is true, for a program that drops what is typed while
+    /// it loads.
+    screen: Option<TerminalScreen>,
     /// The call has been pasted and its Enter is still to be written.
     awaits_submit: Option<Instant>,
 }
@@ -42,8 +44,11 @@ pub(crate) struct TypedCall {
 impl CollectCall {
     pub(crate) fn by(path: CallPath, dimensions: PtyDimensions) -> Self {
         match path {
-            CallPath::Typed { loading } => Self::Typed(Box::new(TypedCall {
-                input_line: loading.map(|loading| InputLine::new(dimensions, loading)),
+            CallPath::Typed { readiness } => Self::Typed(Box::new(TypedCall {
+                readiness,
+                screen: readiness
+                    .needs_screen()
+                    .then(|| TerminalScreen::new(dimensions)),
                 awaits_submit: None,
             })),
             CallPath::Waiter => Self::Waiter(None),
@@ -52,9 +57,9 @@ impl CollectCall {
 
     pub(crate) fn observe_output(&mut self, output: &[u8], dimensions: PtyDimensions) {
         if let Self::Typed(typed) = self
-            && let Some(line) = &mut typed.input_line
+            && let Some(screen) = &mut typed.screen
         {
-            line.observe_output(output, dimensions);
+            screen.observe_output(output, dimensions);
         }
     }
 
@@ -102,13 +107,16 @@ impl TypedCall {
             let landed = state.drew_after(pasted_at)
                 && (state.accepts_message(now, PASTE_LANDED)
                     || now.duration_since(pasted_at) >= PASTE_LANDED_LATEST);
-            if landed && self.takes_input(state) && written(session.write_input(SUBMIT.to_vec()))? {
+            if landed
+                && self.takes_input(state)
+                && written(session.write_program_input(SUBMIT.to_vec()))?
+            {
                 self.awaits_submit = None;
                 state.observe_input(now);
             }
         } else if waiting.call_due()
             && self.takes_input(state)
-            && written(session.write_input(encode_pasted_message(COLLECT_CALL)))?
+            && written(session.write_program_input(encode_pasted_message(COLLECT_CALL)))?
         {
             waiting.record_call();
             self.awaits_submit = Some(now);
@@ -118,7 +126,11 @@ impl TypedCall {
     }
 
     fn takes_input(&self, state: &TerminalInputState) -> bool {
-        state.takes_typed_message() && self.input_line.as_ref().is_none_or(InputLine::is_ready)
+        state.takes_typed_message()
+            && self
+                .screen
+                .as_ref()
+                .is_none_or(|screen| self.readiness.is_ready(&screen.rows(), screen.cursor_row()))
     }
 }
 

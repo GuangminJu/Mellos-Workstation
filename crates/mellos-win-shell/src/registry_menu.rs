@@ -10,10 +10,16 @@ pub const DIRECTORY_POPUP_KEY_NAME: &str = "MellosOpenPopup";
 pub const DEFAULT_OPEN_LABEL: &str = "Open in Mellos Workstation";
 pub const DEFAULT_POPUP_LABEL: &str = "Quick Chat in Mellos Popup";
 
+const DIRECTORY_SCOPES: [&str; 2] = [r"Directory\shell", r"Directory\Background\shell"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ShellConfigError {
     #[error("executable path cannot be empty")]
     EmptyExecutablePath,
+    #[error("executable path is not valid UTF-8")]
+    NonUtf8ExecutablePath,
+    #[error("executable path cannot end with '\\'")]
+    TrailingBackslashInExecutablePath,
     #[error("executable path contains forbidden character '{ch}'")]
     ForbiddenPathChar { ch: char },
     #[error("registry base path cannot be empty")]
@@ -40,15 +46,17 @@ pub enum RegistryMenuError {
     UnsupportedPlatform,
 }
 
-/// Validated executable path safe for Windows shell command registration and IDE snippet quoting.
+/// Validated executable path safe for Windows shell command and icon registration.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ExecutablePath(String);
 
 impl ExecutablePath {
     pub fn parse(path: &Path) -> Result<Self, ShellConfigError> {
-        let raw = path.to_string_lossy();
-        Self::parse_str(&raw)
+        let raw = path
+            .to_str()
+            .ok_or(ShellConfigError::NonUtf8ExecutablePath)?;
+        Self::parse_str(raw)
     }
 
     pub fn parse_str(raw: &str) -> Result<Self, ShellConfigError> {
@@ -60,6 +68,9 @@ impl ExecutablePath {
             if ch == '"' || ch == '\0' || ch.is_control() {
                 return Err(ShellConfigError::ForbiddenPathChar { ch });
             }
+        }
+        if trimmed.ends_with('\\') {
+            return Err(ShellConfigError::TrailingBackslashInExecutablePath);
         }
         Ok(Self(trimmed.to_owned()))
     }
@@ -123,16 +134,19 @@ pub struct MenuInstallConfig {
 }
 
 impl MenuInstallConfig {
+    /// Creates a minimal HKCU menu config with `icon_path = None` and `include_popup_entry = false`.
+    /// Callers with an icon-bearing binary (such as `mellos-desktop.exe`) pass it via
+    /// [`Self::with_icon_path`].
     pub fn for_current_user(executable: ExecutablePath) -> Self {
         Self {
-            icon_path: Some(executable.clone()),
             executable,
             base_path: RegistryBasePath::hkcu_classes(),
             open_label: NonEmptyText::parse(DEFAULT_OPEN_LABEL)
                 .expect("DEFAULT_OPEN_LABEL is non-empty"),
-            include_popup_entry: true,
+            include_popup_entry: false,
             popup_label: NonEmptyText::parse(DEFAULT_POPUP_LABEL)
                 .expect("DEFAULT_POPUP_LABEL is non-empty"),
+            icon_path: None,
         }
     }
 
@@ -154,13 +168,12 @@ impl MenuInstallConfig {
         self.popup_label = popup_label;
         self
     }
-}
 
-/// Named string value written to a Windows registry key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RegistryStringValue {
-    pub name: String,
-    pub value: String,
+    #[must_use]
+    pub fn with_icon_path(mut self, icon_path: Option<ExecutablePath>) -> Self {
+        self.icon_path = icon_path;
+        self
+    }
 }
 
 /// Complete specification of one Explorer shell verb (`<verb>` + `<verb>\command`).
@@ -178,7 +191,18 @@ pub struct RegistryVerbSpec {
 pub struct ContextMenuPlan {
     pub base_path: RegistryBasePath,
     pub verbs: Vec<RegistryVerbSpec>,
+    pub prune_subkeys: Vec<String>,
     pub uninstall_subkeys: Vec<String>,
+}
+
+/// Returns every HKCU verb subkey owned by Mellos under `base_path`.
+pub fn uninstall_subkeys(base_path: &RegistryBasePath) -> Vec<String> {
+    let mut subkeys = Vec::with_capacity(DIRECTORY_SCOPES.len() * 2);
+    for scope in DIRECTORY_SCOPES {
+        subkeys.push(base_path.join(&format!(r"{scope}\{DIRECTORY_SHELL_KEY_NAME}")));
+        subkeys.push(base_path.join(&format!(r"{scope}\{DIRECTORY_POPUP_KEY_NAME}")));
+    }
+    subkeys
 }
 
 /// Pure functional core constructing the exact HKCU registry keys for Directory & Directory\Background.
@@ -192,30 +216,25 @@ pub fn build_context_menu_plan(config: &MenuInstallConfig) -> ContextMenuPlan {
     let open_cmd = format!(r#""{}" "%V.""#, config.executable.as_str());
     let popup_cmd = format!(r#""{}" "%V." --popup"#, config.executable.as_str());
 
-    let scopes = [r"Directory\shell", r"Directory\Background\shell"];
     let mut verbs = Vec::new();
-    let mut uninstall_subkeys = Vec::new();
+    let mut prune_subkeys = Vec::new();
 
-    for scope in scopes {
+    for scope in DIRECTORY_SCOPES {
         let open_verb_subkey = config
             .base_path
             .join(&format!(r"{scope}\{DIRECTORY_SHELL_KEY_NAME}"));
         let open_command_subkey = format!(r"{open_verb_subkey}\command");
         verbs.push(RegistryVerbSpec {
-            verb_subkey: open_verb_subkey.clone(),
+            verb_subkey: open_verb_subkey,
             command_subkey: open_command_subkey,
             display_label: config.open_label.as_str().to_owned(),
             icon_value: icon.clone(),
             command_line: open_cmd.clone(),
         });
-        uninstall_subkeys.push(open_verb_subkey);
 
         let popup_verb_subkey = config
             .base_path
             .join(&format!(r"{scope}\{DIRECTORY_POPUP_KEY_NAME}"));
-        // Always track the popup verb subkey for uninstall so disabling popup cleans up stale keys.
-        uninstall_subkeys.push(popup_verb_subkey.clone());
-
         if config.include_popup_entry {
             let popup_command_subkey = format!(r"{popup_verb_subkey}\command");
             verbs.push(RegistryVerbSpec {
@@ -225,13 +244,16 @@ pub fn build_context_menu_plan(config: &MenuInstallConfig) -> ContextMenuPlan {
                 icon_value: icon.clone(),
                 command_line: popup_cmd.clone(),
             });
+        } else {
+            prune_subkeys.push(popup_verb_subkey);
         }
     }
 
     ContextMenuPlan {
         base_path: config.base_path.clone(),
         verbs,
-        uninstall_subkeys,
+        prune_subkeys,
+        uninstall_subkeys: uninstall_subkeys(&config.base_path),
     }
 }
 
@@ -251,6 +273,7 @@ pub struct MenuInstallStatus {
     pub fully_installed: bool,
     pub present_subkeys: Vec<String>,
     pub missing_subkeys: Vec<String>,
+    pub stale_subkeys: Vec<String>,
 }
 
 /// Installs Explorer context-menu verbs strictly under `HKEY_CURRENT_USER` (no admin rights needed).
@@ -258,6 +281,7 @@ pub struct MenuInstallStatus {
 pub fn install_context_menu(
     config: &MenuInstallConfig,
 ) -> Result<InstallOutcome, RegistryMenuError> {
+    use std::io::ErrorKind;
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
@@ -278,13 +302,26 @@ pub fn install_context_menu(
                 subkey: verb.verb_subkey.clone(),
                 source,
             })?;
-        if let Some(icon) = &verb.icon_value {
-            verb_key
-                .set_value("Icon", icon)
-                .map_err(|source| RegistryMenuError::RegistryIo {
-                    subkey: verb.verb_subkey.clone(),
-                    source,
+
+        match &verb.icon_value {
+            Some(icon) => {
+                verb_key.set_value("Icon", icon).map_err(|source| {
+                    RegistryMenuError::RegistryIo {
+                        subkey: verb.verb_subkey.clone(),
+                        source,
+                    }
                 })?;
+            }
+            None => match verb_key.delete_value("Icon") {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(RegistryMenuError::RegistryIo {
+                        subkey: verb.verb_subkey.clone(),
+                        source,
+                    });
+                }
+            },
         }
 
         let (cmd_key, _) = hkcu.create_subkey(&verb.command_subkey).map_err(|source| {
@@ -304,20 +341,15 @@ pub fn install_context_menu(
         installed_subkeys.push(verb.command_subkey.clone());
     }
 
-    // If the popup verb was disabled on reinstall, prune any previously installed popup keys.
-    if !config.include_popup_entry {
-        for subkey in &plan.uninstall_subkeys {
-            if subkey.ends_with(DIRECTORY_POPUP_KEY_NAME) {
-                match hkcu.delete_subkey_all(subkey) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(source) => {
-                        return Err(RegistryMenuError::RegistryIo {
-                            subkey: subkey.clone(),
-                            source,
-                        });
-                    }
-                }
+    for subkey in &plan.prune_subkeys {
+        match hkcu.delete_subkey_all(subkey) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(RegistryMenuError::RegistryIo {
+                    subkey: subkey.clone(),
+                    source,
+                });
             }
         }
     }
@@ -341,26 +373,18 @@ pub fn uninstall_context_menu(
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
-    let dummy_exe =
-        ExecutablePath::parse_str("mellos.exe").expect("mellos.exe is a valid executable name");
-    let config = MenuInstallConfig::for_current_user(dummy_exe).with_base_path(base_path.clone());
-    let plan = build_context_menu_plan(&config);
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-
     let mut removed_subkeys = Vec::new();
     let mut already_absent_subkeys = Vec::new();
 
-    for subkey in &plan.uninstall_subkeys {
-        match hkcu.delete_subkey_all(subkey) {
-            Ok(()) => removed_subkeys.push(subkey.clone()),
+    for subkey in uninstall_subkeys(base_path) {
+        match hkcu.delete_subkey_all(&subkey) {
+            Ok(()) => removed_subkeys.push(subkey),
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                already_absent_subkeys.push(subkey.clone());
+                already_absent_subkeys.push(subkey);
             }
             Err(source) => {
-                return Err(RegistryMenuError::RegistryIo {
-                    subkey: subkey.clone(),
-                    source,
-                });
+                return Err(RegistryMenuError::RegistryIo { subkey, source });
             }
         }
     }
@@ -378,7 +402,92 @@ pub fn uninstall_context_menu(
     Err(RegistryMenuError::UnsupportedPlatform)
 }
 
-/// Inspects `HKEY_CURRENT_USER` to verify whether every planned verb and command line is present.
+#[cfg(windows)]
+enum RegStringValue {
+    Present(String),
+    Absent,
+    WrongType,
+}
+
+#[cfg(windows)]
+fn read_reg_string(
+    key: &winreg::RegKey,
+    value_name: &str,
+    subkey: &str,
+) -> Result<RegStringValue, RegistryMenuError> {
+    use std::io::ErrorKind;
+
+    match key.get_value::<String, _>(value_name) {
+        Ok(value) => Ok(RegStringValue::Present(value)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(RegStringValue::Absent),
+        Err(err) if err.kind() == ErrorKind::InvalidData => Ok(RegStringValue::WrongType),
+        Err(source) => Err(RegistryMenuError::RegistryIo {
+            subkey: subkey.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(windows)]
+fn verb_matches_registry(
+    hkcu: &winreg::RegKey,
+    verb: &RegistryVerbSpec,
+) -> Result<bool, RegistryMenuError> {
+    use std::io::ErrorKind;
+    use winreg::enums::KEY_READ;
+
+    let verb_key = match hkcu.open_subkey_with_flags(&verb.verb_subkey, KEY_READ) {
+        Ok(key) => key,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(RegistryMenuError::RegistryIo {
+                subkey: verb.verb_subkey.clone(),
+                source,
+            });
+        }
+    };
+
+    if !matches!(
+        read_reg_string(&verb_key, "", &verb.verb_subkey)?,
+        RegStringValue::Present(actual) if actual == verb.display_label
+    ) {
+        return Ok(false);
+    }
+
+    let icon_matches = match (
+        read_reg_string(&verb_key, "Icon", &verb.verb_subkey)?,
+        verb.icon_value.as_deref(),
+    ) {
+        (RegStringValue::Present(actual), Some(expected)) => actual == expected,
+        (RegStringValue::Absent, None) => true,
+        (
+            RegStringValue::Present(_) | RegStringValue::Absent | RegStringValue::WrongType,
+            Some(_) | None,
+        ) => false,
+    };
+    if !icon_matches {
+        return Ok(false);
+    }
+
+    let cmd_key = match hkcu.open_subkey_with_flags(&verb.command_subkey, KEY_READ) {
+        Ok(key) => key,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(RegistryMenuError::RegistryIo {
+                subkey: verb.command_subkey.clone(),
+                source,
+            });
+        }
+    };
+
+    Ok(matches!(
+        read_reg_string(&cmd_key, "", &verb.command_subkey)?,
+        RegStringValue::Present(actual) if actual == verb.command_line
+    ))
+}
+
+/// Inspects `HKEY_CURRENT_USER` to verify every planned verb (display label, icon, command line)
+/// and ensure no stale pruned verbs remain.
 #[cfg(windows)]
 pub fn inspect_context_menu(
     config: &MenuInstallConfig,
@@ -392,23 +501,23 @@ pub fn inspect_context_menu(
 
     let mut present_subkeys = Vec::new();
     let mut missing_subkeys = Vec::new();
+    let mut stale_subkeys = Vec::new();
 
     for verb in &plan.verbs {
-        match hkcu.open_subkey_with_flags(&verb.command_subkey, KEY_READ) {
-            Ok(key) => {
-                let actual: Result<String, _> = key.get_value("");
-                if actual.as_deref().ok() == Some(verb.command_line.as_str()) {
-                    present_subkeys.push(verb.verb_subkey.clone());
-                } else {
-                    missing_subkeys.push(verb.verb_subkey.clone());
-                }
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                missing_subkeys.push(verb.verb_subkey.clone());
-            }
+        if verb_matches_registry(&hkcu, verb)? {
+            present_subkeys.push(verb.verb_subkey.clone());
+        } else {
+            missing_subkeys.push(verb.verb_subkey.clone());
+        }
+    }
+
+    for subkey in &plan.prune_subkeys {
+        match hkcu.open_subkey_with_flags(subkey, KEY_READ) {
+            Ok(_) => stale_subkeys.push(subkey.clone()),
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(source) => {
                 return Err(RegistryMenuError::RegistryIo {
-                    subkey: verb.command_subkey.clone(),
+                    subkey: subkey.clone(),
                     source,
                 });
             }
@@ -416,9 +525,10 @@ pub fn inspect_context_menu(
     }
 
     Ok(MenuInstallStatus {
-        fully_installed: missing_subkeys.is_empty(),
+        fully_installed: missing_subkeys.is_empty() && stale_subkeys.is_empty(),
         present_subkeys,
         missing_subkeys,
+        stale_subkeys,
     })
 }
 

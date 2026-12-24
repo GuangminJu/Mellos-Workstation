@@ -78,11 +78,6 @@ impl SessionToken {
     pub fn matches(&self, presented: &str) -> bool {
         constant_time_eq(&self.bytes, presented.as_bytes())
     }
-
-    #[must_use]
-    pub fn matches_token(&self, other: &Self) -> bool {
-        constant_time_eq(&self.bytes, &other.bytes)
-    }
 }
 
 impl fmt::Debug for SessionToken {

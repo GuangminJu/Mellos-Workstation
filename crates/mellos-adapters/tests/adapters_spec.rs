@@ -1,15 +1,16 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mellos_adapters::adapter::{
-    AdapterError, AgentAdapter, LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar,
+    AdapterError, AgentAdapter, CallPath, InputReadiness, LaunchPlan, LaunchRequest, SecretEnvVar,
     SessionStartMode, TerminalLaunch, resolve_adapter,
 };
-use mellos_adapters::agy::{AgyAdapter, agy_conversation_of};
+use mellos_adapters::agy::{AgyAdapter, agy_conversation_of, is_input_line_ready};
 use mellos_adapters::claude::{ClaudeAdapter, claude_project_folder, claude_trusts_folder};
-use mellos_adapters::codex::{CodexAdapter, resolve_windows_codex_command};
+use mellos_adapters::codex::{CodexAdapter, PrivateCodexIndex, resolve_windows_codex_command};
 use mellos_adapters::codex_app_server::{ServerAddress, ThreadId};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
+use mellos_core::data::daemon_location::{InvalidDaemonUrl, LoopbackDaemonUrl, UNIT_DIR_ENV};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
 use tempfile::TempDir;
@@ -27,41 +28,119 @@ fn request(start_mode: SessionStartMode) -> LaunchRequest {
     }
 }
 
+fn launch_terminal(
+    adapter: &dyn AgentAdapter,
+    req: &LaunchRequest,
+) -> Result<TerminalLaunch, AdapterError> {
+    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
+    adapter.plan_launch(req, token).map(|plan| {
+        let LaunchPlan::Terminal(terminal) = plan else {
+            panic!("the agent runs in its terminal");
+        };
+        assert_eq!(
+            terminal
+                .spec
+                .env
+                .get("MELLOS_LAUNCH_ID")
+                .map(String::as_str),
+            Some("launch_01")
+        );
+        assert_eq!(
+            terminal.spec.env.get(UNIT_DIR_ENV).map(String::as_str),
+            Some(req.working_dir.display().to_string().as_str())
+        );
+        terminal
+    })
+}
+
 fn launch_args(
     adapter: &dyn AgentAdapter,
     req: &LaunchRequest,
 ) -> Result<Vec<String>, AdapterError> {
-    let token = SecretEnvVar::new("MELLOS_TOKEN", "tok_0123456789abcdef").unwrap();
-    adapter.plan_launch(req, token).map(|plan| {
-        let LaunchPlan::Terminal(TerminalLaunch { spec, .. }) = plan else {
-            panic!("the agent runs in its terminal");
-        };
-        assert_eq!(
-            spec.env.get("MELLOS_LAUNCH_ID").map(String::as_str),
-            Some("launch_01")
-        );
-        spec.args
-    })
+    launch_terminal(adapter, req).map(|terminal| terminal.spec.args)
 }
 
 fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
+fn flag_value<'a>(args: &'a [String], flag: &str) -> &'a str {
+    let pos = args
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("missing flag {flag} in {args:?}"));
+    args[pos + 1].as_str()
+}
+
 #[test]
 fn built_in_agents_launch_without_permission_prompts_and_continue_per_directory() {
-    let claude = launch_args(&ClaudeAdapter::default(), &request(SessionStartMode::Fresh)).unwrap();
-    assert_eq!(claude[..2], ["--permission-mode", "bypassPermissions"]);
-    assert!(!has(&claude, "--continue"));
-    let claude = launch_args(
-        &ClaudeAdapter::default(),
-        &request(SessionStartMode::ContinueLastInDir),
-    )
-    .unwrap();
-    assert!(has(&claude, "--continue"));
+    let claude = ClaudeAdapter::new(PathBuf::from("claude"), None);
+    let fresh = launch_terminal(&claude, &request(SessionStartMode::Fresh)).unwrap();
+    assert_eq!(
+        fresh.spec.args[..2],
+        ["--permission-mode", "bypassPermissions"]
+    );
+    assert_eq!(
+        flag_value(&fresh.spec.args, "--append-system-prompt-file"),
+        PathBuf::from("C:/Data/briefs/source--game-core")
+            .join("BRIEF.md")
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        flag_value(&fresh.spec.args, "--system-prompt-snapshot"),
+        "off"
+    );
+    assert_eq!(
+        fresh
+            .spec
+            .env
+            .get("CLAUDE_CODE_RESUME_TOKEN_THRESHOLD")
+            .map(String::as_str),
+        Some("1000000000")
+    );
+    assert!(!has(&fresh.spec.args, "--continue"));
+    assert!(!fresh.starts_at_prompt);
+    assert_eq!(fresh.call_path, CallPath::Waiter);
+    assert!(!fresh.starts_alone);
 
-    let agy = launch_args(&AgyAdapter::default(), &request(SessionStartMode::Fresh)).unwrap();
-    assert!(has(&agy, "--dangerously-skip-permissions"));
+    let resumed = launch_terminal(&claude, &request(SessionStartMode::ContinueLastInDir)).unwrap();
+    assert!(has(&resumed.spec.args, "--continue"));
+    assert!(resumed.starts_at_prompt);
+
+    let agy = AgyAdapter::new(PathBuf::from("agy"), None);
+    let agy_fresh = launch_terminal(&agy, &request(SessionStartMode::Fresh)).unwrap();
+    assert!(has(&agy_fresh.spec.args, "--no-server"));
+    assert!(has(&agy_fresh.spec.args, "--dangerously-skip-permissions"));
+    assert_eq!(
+        flag_value(&agy_fresh.spec.args, "--add-dir"),
+        "C:/Data/briefs/source--game-core"
+    );
+    let settings: serde_json::Value =
+        serde_json::from_str(flag_value(&agy_fresh.spec.args, "--settings")).unwrap();
+    assert_eq!(
+        settings["trustedWorkspaces"],
+        serde_json::json!([
+            r"C:\Projects\AGame\Source\GameCore",
+            r"C:\Data\briefs\source--game-core"
+        ])
+    );
+    assert_eq!(
+        agy_fresh
+            .spec
+            .env
+            .get("AGY_CLI_OSC7501")
+            .map(String::as_str),
+        Some("on")
+    );
+    assert!(agy_fresh.starts_at_prompt);
+    assert!(agy_fresh.starts_alone);
+    assert_eq!(
+        agy_fresh.call_path,
+        CallPath::Typed {
+            readiness: InputReadiness::AgyInputLine,
+        }
+    );
 }
 
 #[test]
@@ -71,6 +150,180 @@ fn agy_continues_the_conversation_of_exactly_the_units_directory() {
     let of = |dir: &str| agy_conversation_of(&record, &PathBuf::from(dir));
     assert_eq!(of("C:/Projects/AGame/Docs").as_deref(), Some("own"));
     assert_eq!(of("C:/Projects/AGame/Source"), None);
+
+    let home = TempDir::new().unwrap();
+    let cache_dir = home.path().join(".gemini/antigravity-cli/cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::write(
+        cache_dir.join("last_conversations.json"),
+        serde_json::json!({
+            r"C:\Projects\AGame": "parent-conv",
+            r"c:\Projects\AGame\Source\GameCore": "unit-conv-42"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let adapter = AgyAdapter::with_home(home.path().to_path_buf());
+    let own_dir = Path::new("C:/Projects/AGame/Source/GameCore");
+    let sibling_dir = Path::new("C:/Projects/AGame/Source/Other");
+    assert!(adapter.has_conversation_to_continue(own_dir, false));
+    assert!(!adapter.has_conversation_to_continue(sibling_dir, true));
+
+    let resumed = launch_args(&adapter, &request(SessionStartMode::ContinueLastInDir)).unwrap();
+    assert_eq!(flag_value(&resumed, "--conversation"), "unit-conv-42");
+
+    let mut sibling_req = request(SessionStartMode::ContinueLastInDir);
+    sibling_req.working_dir = sibling_dir.to_path_buf();
+    assert_eq!(
+        launch_args(&adapter, &sibling_req),
+        Err(AdapterError::ContinueUnsupported {
+            agent: AgentKind::Agy,
+        })
+    );
+}
+
+#[test]
+fn agy_input_line_readiness_checks_prompt_and_only_the_row_directly_above_the_box() {
+    assert!(!is_input_line_ready(&[""; 0], 0));
+    assert!(!is_input_line_ready(&["> "], 3));
+    assert!(!is_input_line_ready(&["   "], 0));
+
+    let loading = [
+        "⣷ Loading conversation...",
+        "──────",
+        "> ",
+        "──────",
+        "? for shortcuts",
+    ];
+    assert!(!is_input_line_ready(&loading, 2));
+    assert!(!InputReadiness::AgyInputLine.is_ready(&loading, 2));
+
+    let ready = ["  OK", "──────", "> ", "──────", "? for shortcuts"];
+    assert!(is_input_line_ready(&ready, 2));
+    assert!(InputReadiness::AgyInputLine.is_ready(&ready, 2));
+
+    let mentioned_in_history = [
+        "⣷ Loading conversation...",
+        "  OK",
+        "──────",
+        "> ",
+        "──────",
+    ];
+    assert!(is_input_line_ready(&mentioned_in_history, 3));
+
+    let prompt_without_box = ["welcome", "> "];
+    assert!(is_input_line_ready(&prompt_without_box, 1));
+
+    assert!(InputReadiness::AgyInputLine.needs_screen());
+    assert!(!InputReadiness::Immediate.needs_screen());
+    assert!(InputReadiness::Immediate.is_ready(&[""; 0], 0));
+}
+
+#[test]
+fn claude_hooks_match_bare_and_full_path_inbox_calls_and_shell_quote_program_path() {
+    let claude = ClaudeAdapter::new(PathBuf::from("claude"), None);
+    let mut req = request(SessionStartMode::Fresh);
+    req.mellos_program = PathBuf::from(r#"C:\Users\O'Brien\Mellos$1\a"b`c\mellos.exe"#);
+
+    let args = launch_args(&claude, &req).unwrap();
+    let settings: serde_json::Value =
+        serde_json::from_str(flag_value(&args, "--settings")).unwrap();
+    let hooks = &settings["hooks"];
+
+    let expected_program = r#"'C:/Users/O'\''Brien/Mellos$1/a"b`c/mellos.exe'"#;
+    let session_start = hooks["SessionStart"].as_array().unwrap();
+    assert_eq!(
+        session_start[0]["hooks"][0]["command"].as_str(),
+        Some(format!("{expected_program} wait-for-messages turn-ended").as_str())
+    );
+    assert_eq!(session_start[0]["hooks"][0]["asyncRewake"], true);
+    assert_eq!(
+        session_start[1]["hooks"][0]["command"].as_str(),
+        Some(format!("{expected_program} report-program-activity at-input").as_str())
+    );
+    assert_eq!(
+        session_start[2]["hooks"][0]["command"].as_str(),
+        Some(format!("{expected_program} report-compaction").as_str())
+    );
+
+    let post_tool = &hooks["PostToolUse"][0];
+    assert_eq!(post_tool["matcher"], "Bash|PowerShell");
+    let post_hooks = post_tool["hooks"].as_array().unwrap();
+    let rules: Vec<&str> = post_hooks
+        .iter()
+        .map(|entry| entry["if"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rules,
+        vec!["Bash(*mellos* inbox*)", "PowerShell(*mellos* inbox*)"]
+    );
+    for entry in post_hooks {
+        assert_eq!(
+            entry["command"].as_str(),
+            Some(format!("{expected_program} wait-for-messages turn-runs").as_str())
+        );
+        assert_eq!(entry["asyncRewake"], true);
+    }
+
+    assert_eq!(
+        hooks["StopFailure"][1]["hooks"][0]["command"].as_str(),
+        Some(format!("{expected_program} wait-for-messages turn-broken-off").as_str())
+    );
+}
+
+#[test]
+fn claude_detects_existing_conversations_and_prompt_readiness_from_injected_home() {
+    let home = TempDir::new().unwrap();
+    let adapter = ClaudeAdapter::with_home(home.path().to_path_buf());
+    let working_dir = Path::new("C:/Projects/AGame/Source/GameCore");
+
+    assert!(!adapter.has_conversation_to_continue(working_dir, true));
+    assert!(
+        !launch_terminal(&adapter, &request(SessionStartMode::Fresh))
+            .unwrap()
+            .starts_at_prompt
+    );
+
+    let project_dir = home
+        .path()
+        .join(".claude")
+        .join("projects")
+        .join(claude_project_folder(working_dir));
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::write(project_dir.join("notes.txt"), "not a conversation").unwrap();
+    assert!(!adapter.has_conversation_to_continue(working_dir, true));
+
+    fs::write(project_dir.join("session.jsonl"), "{}\n").unwrap();
+    assert!(adapter.has_conversation_to_continue(working_dir, false));
+
+    fs::write(
+        home.path().join(".claude").join("settings.json"),
+        serde_json::json!({ "skipDangerousModePermissionPrompt": true }).to_string(),
+    )
+    .unwrap();
+    assert!(
+        !launch_terminal(&adapter, &request(SessionStartMode::Fresh))
+            .unwrap()
+            .starts_at_prompt,
+        "bypass setting alone is not enough without folder trust"
+    );
+
+    fs::write(
+        home.path().join(".claude.json"),
+        serde_json::json!({
+            "projects": {
+                "C:/Projects/AGame": { "hasTrustDialogAccepted": true }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        launch_terminal(&adapter, &request(SessionStartMode::Fresh))
+            .unwrap()
+            .starts_at_prompt
+    );
 }
 
 #[test]
@@ -92,6 +345,10 @@ fn codex_runs_as_a_server_with_the_mellos_environment_and_a_terminal_attached_to
     assert_eq!(
         server.env.get("MELLOS_LAUNCH_ID").map(String::as_str),
         Some("launch_01")
+    );
+    assert_eq!(
+        server.env.get(UNIT_DIR_ENV).map(String::as_str),
+        Some("C:/Projects/AGame/Source/GameCore")
     );
     assert_eq!(server.secret_env[0].key(), "MELLOS_TOKEN");
 
@@ -121,6 +378,7 @@ fn an_unlisted_codex_unit_keeps_its_conversation_list_in_the_private_folder() {
         else {
             panic!("Codex runs behind an app server");
         };
+        let builder = launch.private_index().map(PrivateCodexIndex::builder);
         let (server, terminal) = launch.secured_with("server-secret", "ab12").unwrap();
         let address = ServerAddress::find_in_output("listening on: ws://127.0.0.1:1\n").unwrap();
         let thread = ThreadId::of_opened_thread(
@@ -128,22 +386,46 @@ fn an_unlisted_codex_unit_keeps_its_conversation_list_in_the_private_folder() {
             &serde_json::json!({ "thread": { "id": "th_1" } }),
         )
         .unwrap();
-        [server, terminal.showing(&address, &thread)]
+        (builder, [server, terminal.showing(&address, &thread)])
     };
 
     let unlisted = LaunchRequest {
         private_codex_index: Some(PathBuf::from("C:/MellosData/codex-index")),
         ..request(SessionStartMode::Fresh)
     };
-    for program in programs(&unlisted) {
+    let (builder, unlisted_programs) = programs(&unlisted);
+    let builder = builder.expect("unlisted unit exposes index builder");
+    assert_eq!(
+        builder.env.get("CODEX_SQLITE_HOME").map(String::as_str),
+        Some("C:/MellosData/codex-index")
+    );
+    assert_eq!(
+        builder.args[..3],
+        ["app-server", "--listen", "ws://127.0.0.1:0"]
+    );
+    for program in unlisted_programs {
         assert_eq!(
             program.env.get("CODEX_SQLITE_HOME").map(String::as_str),
             Some("C:/MellosData/codex-index")
         );
     }
-    for program in programs(&request(SessionStartMode::Fresh)) {
+
+    let (listed_builder, listed_programs) = programs(&request(SessionStartMode::Fresh));
+    assert!(listed_builder.is_none());
+    for program in listed_programs {
         assert_eq!(program.env.get("CODEX_SQLITE_HOME"), None);
     }
+
+    let LaunchPlan::CodexAppServer(launch) = CodexAdapter::default()
+        .plan_launch(&request(SessionStartMode::Fresh), token())
+        .unwrap()
+    else {
+        panic!("Codex runs behind an app server");
+    };
+    assert_eq!(
+        launch.secured_with("bad token", "ab12").unwrap_err(),
+        AdapterError::InvalidSessionToken
+    );
 }
 
 #[test]
@@ -172,18 +454,44 @@ program = "aider"
 start_args = ["--yes-always", "--dir", "{dir}"]
 continue_args = ["--yes-always", "--dir", "{dir}", "--restore-chat-history"]
 env = { AIDER_DARK_MODE = "true" }
+
+[agents.freshonly]
+program = "freshonly"
+start_args = ["--run"]
 "#;
     let registry = CustomAgentRegistry::parse_toml(valid_toml).unwrap();
     let adapter = resolve_adapter(&AgentKind::parse("aider").unwrap(), &registry).unwrap();
 
-    let fresh = launch_args(adapter.as_ref(), &request(SessionStartMode::Fresh)).unwrap();
-    assert_eq!(fresh[2], "C:/Projects/AGame/Source/GameCore");
-    let resumed = launch_args(
+    let fresh = launch_terminal(adapter.as_ref(), &request(SessionStartMode::Fresh)).unwrap();
+    assert_eq!(fresh.spec.args[2], "C:/Projects/AGame/Source/GameCore");
+    assert_eq!(
+        fresh.call_path,
+        CallPath::Typed {
+            readiness: InputReadiness::Immediate,
+        }
+    );
+    assert!(!fresh.starts_at_prompt);
+    assert!(!fresh.starts_alone);
+
+    let resumed = launch_terminal(
         adapter.as_ref(),
         &request(SessionStartMode::ContinueLastInDir),
     )
     .unwrap();
-    assert!(has(&resumed, "--restore-chat-history"));
+    assert!(has(&resumed.spec.args, "--restore-chat-history"));
+    assert!(resumed.starts_at_prompt);
+
+    let fresh_only = resolve_adapter(&AgentKind::parse("freshonly").unwrap(), &registry).unwrap();
+    assert!(!fresh_only.has_conversation_to_continue(Path::new("C:/Projects/AGame"), true));
+    assert_eq!(
+        launch_args(
+            fresh_only.as_ref(),
+            &request(SessionStartMode::ContinueLastInDir),
+        ),
+        Err(AdapterError::ContinueUnsupported {
+            agent: AgentKind::parse("freshonly").unwrap(),
+        })
+    );
 
     let bad_builtin = "schema_version = 1\n[agents.codex]\nprogram = \"fake\"\n";
     assert!(matches!(
@@ -197,7 +505,7 @@ env = { AIDER_DARK_MODE = "true" }
     ));
     assert!(matches!(
         LoopbackDaemonUrl::parse("http://0.0.0.0:47890"),
-        Err(AdapterError::InvalidDaemonUrl { .. })
+        Err(InvalidDaemonUrl { .. })
     ));
 }
 
@@ -209,7 +517,7 @@ fn claude_trusts_a_folder_it_accepted_and_the_folders_under_it() {
             "D:/Other": { "hasTrustDialogAccepted": false }
         }
     });
-    let trusts = |dir: &str| claude_trusts_folder(&claude_json, std::path::Path::new(dir));
+    let trusts = |dir: &str| claude_trusts_folder(&claude_json, Path::new(dir));
     assert!(trusts(r"D:\GTA7"));
     assert!(trusts(r"D:\GTA7\Simulation\Physics"));
     assert!(!trusts(r"D:\GTA7-copy"));
@@ -219,7 +527,7 @@ fn claude_trusts_a_folder_it_accepted_and_the_folders_under_it() {
 #[test]
 fn claude_names_a_directorys_conversation_folder_the_way_claude_does() {
     assert_eq!(
-        claude_project_folder(std::path::Path::new(r"D:\GTA7\Simulation")),
+        claude_project_folder(Path::new(r"D:\GTA7\Simulation")),
         "D--GTA7-Simulation"
     );
 }
@@ -227,11 +535,16 @@ fn claude_names_a_directorys_conversation_folder_the_way_claude_does() {
 #[test]
 fn agy_and_claude_read_the_brief_from_files_and_codex_is_told_it() {
     let brief = "# Brief\n\n- one rule\n";
-    let agy = AgyAdapter::default().standing_brief(brief).unwrap();
+    let agy = AgyAdapter::new(PathBuf::from("agy"), None)
+        .standing_brief(brief)
+        .unwrap();
     assert_eq!(agy[0].text, brief);
     assert_eq!(agy[1].text, "");
     assert_eq!(
-        ClaudeAdapter::default().standing_brief(brief).unwrap()[0].text,
+        ClaudeAdapter::new(PathBuf::from("claude"), None)
+            .standing_brief(brief)
+            .unwrap()[0]
+            .text,
         brief
     );
     assert_eq!(
@@ -242,16 +555,17 @@ fn agy_and_claude_read_the_brief_from_files_and_codex_is_told_it() {
 
 #[test]
 fn a_brief_longer_than_one_agy_rule_file_is_parted_at_a_line_and_one_longer_than_two_is_refused() {
+    let agy = AgyAdapter::new(PathBuf::from("agy"), None);
     let line = "章程的一行\n";
     let long = line.repeat(30_000 / line.len());
-    let files = AgyAdapter::default().standing_brief(&long).unwrap();
+    let files = agy.standing_brief(&long).unwrap();
     assert!(files.iter().all(|file| file.text.len() <= 24_000));
     let rest = files[1].text.split_once("\n\n").unwrap().1;
     assert_eq!(format!("{}{rest}", files[0].text), long);
 
     let too_long = line.repeat(50_000 / line.len());
     assert!(matches!(
-        AgyAdapter::default().standing_brief(&too_long),
+        agy.standing_brief(&too_long),
         Err(AdapterError::BriefTooLong { .. })
     ));
 }

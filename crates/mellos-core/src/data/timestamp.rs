@@ -49,7 +49,7 @@ impl TimestampMs {
     pub fn parse_rfc3339(raw: &str) -> Result<Self, TimestampError> {
         let s = raw.trim();
         let bytes = s.as_bytes();
-        if bytes.len() < 20 || !bytes.ends_with(b"Z") {
+        if bytes.len() < 20 || !matches!(bytes.last(), Some(b'Z' | b'z')) {
             return Err(TimestampError::InvalidFormat {
                 raw: raw.to_owned(),
             });

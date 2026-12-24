@@ -1,9 +1,8 @@
-//! The `mellos` command: opens the unit that owns a path, attaches a terminal, gives a managed
-//! agent its tools, sets up the Explorer menu, and makes a directory a workspace.
+//! The `mellos` command: opens the unit that owns a path, gives a managed agent its tools,
+//! sets up the Explorer menu, and makes a directory a workspace.
 
 #![forbid(unsafe_code)]
 
-pub mod attach_cmd;
 pub mod credentials;
 pub mod daemon_bootstrap;
 pub mod daemon_client;
@@ -17,20 +16,17 @@ pub mod tool_cmds;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
-use mellos_pty::protocol::PtyId;
+use mellos_core::data::node::{AgentKind, AgentKindError};
 
-use crate::attach_cmd::attach_pty;
 use crate::credentials::DaemonRuntimePaths;
 use crate::daemon_bootstrap::{
     DEFAULT_BOOTSTRAP_TIMEOUT, ensure_daemon_running, probe_daemon_status, stop_daemon,
 };
-use crate::daemon_client::AgentDaemonClient;
+use crate::daemon_client::{AgentDaemonClient, AgentToolResponse};
 use crate::init_cmd::{InitOptions, run_init_command};
 use crate::map_cmd::{MapTool, call_map_tool, describe_map_tool};
 use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
-use crate::shell_cmds::{
-    IdeTarget, run_ide_snippet, run_shell_install, run_shell_status, run_shell_uninstall,
-};
+use crate::shell_cmds::{run_shell_install, run_shell_status, run_shell_uninstall};
 use crate::tool_cmds::{
     ToolCommand, ToolInvocation, WAIT_FOR_MESSAGES, execute_tool_invocation, inbox_text,
 };
@@ -49,16 +45,12 @@ pub enum CliCommand {
         path: PathBuf,
         #[arg(long)]
         popup: bool,
-        #[arg(long)]
-        terminal: bool,
         /// Set by the Explorer right-click entry: a folder that is not a workspace yet is
         /// offered initialization, and because the console closes with the process, a run
         /// that opened nothing waits for Enter before exiting.
         #[arg(long, hide = true)]
         from_explorer: bool,
     },
-    /// Attach the local terminal directly to a live PTY session over binary WebSocket.
-    Attach { pty_id: String },
     /// Print every tool of a managed agent with the JSON schema of its input.
     Tools,
     #[command(flatten)]
@@ -94,11 +86,6 @@ pub enum CliCommand {
         popup: bool,
         #[arg(long)]
         base_key: Option<String>,
-    },
-    /// Print copyable IDE external-tool configuration calling `mellos open "<dir>" --popup`.
-    IdeSnippet {
-        #[arg(value_enum)]
-        ide: IdeTarget,
     },
     /// Inspect or start the local loopback `mellosd` daemon.
     Daemon {
@@ -148,7 +135,7 @@ enum OpenAttempt {
     Failed,
 }
 
-/// Opens `options.path` in the desktop app or a terminal, reporting the outcome on the console.
+/// Opens `options.path` in the desktop app, reporting the outcome on the console.
 async fn open_path(
     paths: &DaemonRuntimePaths,
     cli_exe: &Path,
@@ -208,11 +195,7 @@ fn init_workspace(options: &InitOptions) -> bool {
 pub async fn open_from_explorer(path: PathBuf, popup: bool) -> bool {
     let cli_exe =
         current_cli_exe().with_file_name(format!("mellos{}", std::env::consts::EXE_SUFFIX));
-    let options = OpenOptions {
-        path,
-        popup,
-        terminal: false,
-    };
+    let options = OpenOptions { path, popup };
     let opened = match DaemonRuntimePaths::default_for_current_user() {
         Ok(paths) => open_path(&paths, &cli_exe, &options).await == OpenAttempt::Opened,
         Err(_) => false,
@@ -220,7 +203,8 @@ pub async fn open_from_explorer(path: PathBuf, popup: bool) -> bool {
     opened || open_on_console(&cli_exe, &options)
 }
 
-/// Whether the folder ends up open is the console program's to report, on its console.
+/// Hands off to `mellos open --from-explorer` in its own console window; returns whether the
+/// console hand-off process was spawned.
 fn open_on_console(cli_exe: &Path, options: &OpenOptions) -> bool {
     let mut command = std::process::Command::new(cli_exe);
     command.arg("open").arg(&options.path);
@@ -234,8 +218,7 @@ fn open_on_console(cli_exe: &Path, options: &OpenOptions) -> bool {
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         command.creation_flags(CREATE_NEW_CONSOLE);
     }
-    let _ = command.spawn();
-    false
+    command.spawn().is_ok()
 }
 
 /// Asks a yes/no question on the console; a bare Enter means yes.
@@ -251,25 +234,36 @@ fn confirm_on_console(question: &str) -> bool {
     )
 }
 
+/// Parses a console answer choosing the root unit's agent: `1`/`2`/`3` for built-in agents,
+/// a built-in or custom agent name validated by `AgentKind::parse`, or empty to cancel.
+pub fn parse_agent_choice(raw: &str) -> Result<Option<String>, AgentKindError> {
+    const BUILT_IN: [&str; 3] = ["claude", "codex", "agy"];
+    let answer = raw.trim().to_ascii_lowercase();
+    if answer.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(number) = answer.parse::<usize>()
+        && let Some(agent) = number.checked_sub(1).and_then(|idx| BUILT_IN.get(idx))
+    {
+        return Ok(Some((*agent).to_owned()));
+    }
+    let parsed = AgentKind::parse(&answer)?;
+    Ok(Some(parsed.as_str().to_owned()))
+}
+
 /// Asks which agent runs the new project's root unit; an empty answer gives up.
 fn choose_agent_on_console() -> Option<String> {
-    const BUILT_IN: [&str; 3] = ["claude", "codex", "agy"];
     loop {
-        eprint!("Which agent runs this project? 1) claude  2) codex  3) agy  (Enter to cancel): ");
+        eprint!(
+            "Which agent runs this project? 1) claude  2) codex  3) agy  or custom agent name (Enter to cancel): "
+        );
         let mut answer = String::new();
         if std::io::stdin().read_line(&mut answer).is_err() {
             return None;
         }
-        let answer = answer.trim().to_ascii_lowercase();
-        if answer.is_empty() {
-            return None;
-        }
-        let by_number = answer
-            .parse::<usize>()
-            .ok()
-            .and_then(|number| BUILT_IN.get(number.checked_sub(1)?));
-        if let Some(agent) = by_number.or_else(|| BUILT_IN.iter().find(|name| **name == answer)) {
-            return Some((*agent).to_owned());
+        match parse_agent_choice(&answer) {
+            Ok(choice) => return choice,
+            Err(err) => eprintln!("Invalid agent: {err}"),
         }
     }
 }
@@ -296,14 +290,9 @@ pub async fn run_cli(cli: Cli) -> i32 {
         CliCommand::Open {
             path,
             popup,
-            terminal,
             from_explorer,
         } => {
-            let options = OpenOptions {
-                path,
-                popup,
-                terminal,
-            };
+            let options = OpenOptions { path, popup };
             let mut attempt = open_path(&paths, &cli_exe, &options).await;
             if from_explorer
                 && attempt == OpenAttempt::Unmanaged
@@ -327,31 +316,6 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 let _ = std::io::stdin().read_line(&mut String::new());
             }
             i32::from(!opened)
-        }
-
-        CliCommand::Attach { pty_id } => {
-            let parsed_id = match PtyId::parse(&pty_id) {
-                Ok(id) => id,
-                Err(err) => {
-                    eprintln!("mellos attach: invalid pty_id: {err}");
-                    return 1;
-                }
-            };
-            let client =
-                match ensure_daemon_running(&paths, &cli_exe, DEFAULT_BOOTSTRAP_TIMEOUT).await {
-                    Ok(c) => c,
-                    Err(err) => {
-                        eprintln!("mellos attach: {err}");
-                        return 1;
-                    }
-                };
-            match attach_pty(&client, &parsed_id).await {
-                Ok(outcome) => outcome.exit_code.unwrap_or(0),
-                Err(err) => {
-                    eprintln!("mellos attach: {err}");
-                    1
-                }
-            }
         }
 
         CliCommand::Tools => {
@@ -417,19 +381,6 @@ pub async fn run_cli(cli: Cli) -> i32 {
                 }
             }
         }
-        CliCommand::IdeSnippet { ide } => match run_ide_snippet(&cli_exe, ide) {
-            Ok(snippets) => {
-                for snippet in snippets {
-                    println!("=== {} ({}) ===", snippet.title, snippet.target_file_hint);
-                    println!("{}\n", snippet.content);
-                }
-                0
-            }
-            Err(err) => {
-                eprintln!("mellos ide-snippet: {err}");
-                1
-            }
-        },
 
         CliCommand::Daemon { action } => match action {
             DaemonAction::Status => {
@@ -488,7 +439,57 @@ pub async fn run_cli(cli: Cli) -> i32 {
 }
 
 /// The exit code of a hook whose error output Claude Code gives the agent to read.
-const CLAUDE_READS_ERROR_OUTPUT: i32 = 2;
+pub const CLAUDE_READS_ERROR_OUTPUT: i32 = 2;
+
+/// Pure outcome produced by rendering an agent tool response for stdout/stderr and exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentToolRendered {
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub exit_code: i32,
+}
+
+/// Renders an `AgentToolResponse` according to the tool's output & hook exit-code contract.
+pub fn render_agent_tool_response(tool_name: &str, resp: &AgentToolResponse) -> AgentToolRendered {
+    let default_exit = i32::from(!resp.ok);
+    match tool_name {
+        "inbox" => AgentToolRendered {
+            stdout: Some(inbox_text(&resp.result)),
+            stderr: None,
+            exit_code: default_exit,
+        },
+        "program_activity" => AgentToolRendered {
+            stdout: None,
+            stderr: None,
+            exit_code: default_exit,
+        },
+        WAIT_FOR_MESSAGES => {
+            if let Some(call) = resp.result["call"].as_str() {
+                AgentToolRendered {
+                    stdout: None,
+                    stderr: Some(call.to_owned()),
+                    exit_code: CLAUDE_READS_ERROR_OUTPUT,
+                }
+            } else {
+                AgentToolRendered {
+                    stdout: None,
+                    stderr: None,
+                    exit_code: default_exit,
+                }
+            }
+        }
+        "compaction" => AgentToolRendered {
+            stdout: resp.result["brief_change"].as_str().map(str::to_owned),
+            stderr: None,
+            exit_code: default_exit,
+        },
+        _ => AgentToolRendered {
+            stdout: serde_json::to_string_pretty(resp).ok(),
+            stderr: None,
+            exit_code: default_exit,
+        },
+    }
+}
 
 async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation) -> i32 {
     let client = match load_agent_client(paths) {
@@ -500,24 +501,14 @@ async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation)
     };
     match execute_tool_invocation(&client, invocation).await {
         Ok(resp) => {
-            // Messages are text for the agent to read; every other answer is data.
-            match invocation.tool_name {
-                "inbox" => println!("{}", inbox_text(&resp.result)),
-                "program_activity" => {}
-                WAIT_FOR_MESSAGES => {
-                    if let Some(call) = resp.result["call"].as_str() {
-                        eprintln!("{call}");
-                        return CLAUDE_READS_ERROR_OUTPUT;
-                    }
-                }
-                "compaction" => {
-                    if let Some(change) = resp.result["brief_change"].as_str() {
-                        println!("{change}");
-                    }
-                }
-                _ => print_json(&resp),
+            let rendered = render_agent_tool_response(invocation.tool_name, &resp);
+            if let Some(out) = rendered.stdout {
+                println!("{out}");
             }
-            i32::from(!resp.ok)
+            if let Some(err) = rendered.stderr {
+                eprintln!("{err}");
+            }
+            rendered.exit_code
         }
         Err(err) => {
             eprintln!("mellos {}: {err}", invocation.tool_name);

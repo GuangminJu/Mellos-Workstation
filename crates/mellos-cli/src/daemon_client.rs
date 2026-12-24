@@ -1,15 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mellos_adapters::adapter::LoopbackDaemonUrl;
-use mellos_pty::protocol::PtyId;
+use mellos_core::data::daemon_location::LoopbackDaemonUrl;
 use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::credentials::{
-    CredentialError, DAEMON_KEY_HEADER, DaemonRuntimePaths, RedactedDaemonKey,
-    RedactedSessionToken, RedactedWsTicket,
+    CredentialError, DAEMON_KEY_HEADER, DaemonRuntimePaths, RedactedDaemonKey, RedactedSessionToken,
 };
 
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -121,18 +119,6 @@ pub struct HealthResponse {
     pub protocol_version: Option<String>,
     #[serde(default)]
     pub daemon_version: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawWsTicketResponse {
-    ticket: String,
-    expires_at: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct WsTicketResponse {
-    pub ticket: RedactedWsTicket,
-    pub expires_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -258,22 +244,6 @@ impl BossDaemonClient {
         &self.base_url
     }
 
-    /// Builds the direct loopback WebSocket URL for `/ws/pty/:pty_id?ticket=<encoded_ticket>`.
-    pub fn ws_pty_connect_url(&self, pty_id: &PtyId, ws_ticket: &RedactedWsTicket) -> String {
-        let ws_base = self.base_url.as_str().replacen("http://", "ws://", 1);
-        format!(
-            "{ws_base}/ws/pty/{}?ticket={}",
-            pty_id.as_str(),
-            ws_ticket.percent_encoded()
-        )
-    }
-
-    /// Builds a log-safe redacted loopback WebSocket URL with the ticket replaced by `[REDACTED]`.
-    pub fn ws_pty_redacted_url(&self, pty_id: &PtyId) -> String {
-        let ws_base = self.base_url.as_str().replacen("http://", "ws://", 1);
-        format!("{ws_base}/ws/pty/{}?ticket=[REDACTED]", pty_id.as_str())
-    }
-
     pub async fn health(&self) -> Result<HealthResponse, DaemonClientError> {
         let url = format!("{}/api/v1/health", self.base_url.as_str());
         let resp =
@@ -304,26 +274,6 @@ impl BossDaemonClient {
         Ok(())
     }
 
-    pub async fn request_ws_ticket(&self) -> Result<WsTicketResponse, DaemonClientError> {
-        let url = format!("{}/api/v1/auth/ws-ticket", self.base_url.as_str());
-        let resp = self
-            .http
-            .post(&url)
-            .header(DAEMON_KEY_HEADER, self.key.header_value()?)
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .map_err(|err| DaemonClientError::Transport {
-                detail: err.to_string(),
-            })?;
-        let raw: RawWsTicketResponse = decode_json_or_api_error(resp).await?;
-        let ticket = RedactedWsTicket::parse(&raw.ticket)?;
-        Ok(WsTicketResponse {
-            ticket,
-            expires_at: raw.expires_at,
-        })
-    }
-
     pub async fn open_path(
         &self,
         request: &OpenPathRequest,
@@ -345,7 +295,7 @@ impl BossDaemonClient {
 
 /// Authenticated Agent-process HTTP client (`Authorization: Bearer <MELLOS_TOKEN>`).
 ///
-/// Channel isolation is enforced by type: only `/api/v1/agent/hook` and `/api/v1/agent/tool/:name`.
+/// Channel isolation is enforced by type: only `/api/v1/agent/tool/{name}`.
 #[derive(Debug, Clone)]
 pub struct AgentDaemonClient {
     base_url: LoopbackDaemonUrl,

@@ -1,20 +1,19 @@
 //! Typing a message into a hosted terminal the way a person pastes one.
 //!
-//! The terminal program announces bracketed-paste support by printing `ESC[?2004h` and
-//! withdraws it with `ESC[?2004l`. Inside a bracketed paste, line breaks stay part of the
-//! text instead of submitting it, so a multi-line message arrives whole. Without that mode a
-//! message would be cut into one submission per line, so injection waits until the program
-//! has enabled it.
+//! The terminal program announces bracketed-paste support by printing `ESC[?2004h` (alone or
+//! inside a compound DEC private mode sequence such as `ESC[?1000;2004h`) and withdraws it
+//! with `ESC[?2004l`. Inside a bracketed paste, line breaks stay part of the text instead of
+//! submitting it, so a multi-line message arrives whole. Without that mode a message would be
+//! cut into one submission per line, so injection waits until the program has enabled it.
 //!
 //! Enter is written separately, by the caller, once the program has taken the paste in: a
 //! person also presses Enter after the paste has landed.
 
 use std::time::{Duration, Instant};
 
+use crate::private_modes::{BRACKETED_PASTE_MODE, PrivateModeScanner};
 use crate::program_status::{ProgramState, ProgramStatusReader};
 
-const PASTE_ON: &[u8] = b"\x1b[?2004h";
-const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 const PASTE_BEGIN: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
@@ -27,8 +26,7 @@ pub struct TerminalInputState {
     bracketed_paste: bool,
     last_activity: Instant,
     last_output: Option<Instant>,
-    /// The end of the previous output chunk, so a mode switch split across chunks is seen.
-    tail: Vec<u8>,
+    modes: PrivateModeScanner,
     status: ProgramStatusReader,
 }
 
@@ -39,7 +37,7 @@ impl TerminalInputState {
             bracketed_paste: false,
             last_activity: now,
             last_output: None,
-            tail: Vec::new(),
+            modes: PrivateModeScanner::default(),
             status: ProgramStatusReader::default(),
         }
     }
@@ -49,13 +47,11 @@ impl TerminalInputState {
         self.last_activity = now;
         self.last_output = Some(now);
         self.status.observe(bytes);
-        let mut scan = std::mem::take(&mut self.tail);
-        scan.extend_from_slice(bytes);
-        if let Some(mode) = last_paste_mode_switch(&scan) {
-            self.bracketed_paste = mode;
-        }
-        let keep = scan.len().saturating_sub(PASTE_ON.len() - 1);
-        self.tail = scan.split_off(keep);
+        self.modes.scan(bytes, |switch| {
+            if switch.mode == BRACKETED_PASTE_MODE {
+                self.bracketed_paste = switch.on;
+            }
+        });
     }
 
     /// What the program last reported of itself; `None` for a program that reports nothing.
@@ -96,21 +92,6 @@ impl TerminalInputState {
     }
 }
 
-fn last_paste_mode_switch(bytes: &[u8]) -> Option<bool> {
-    let on = rfind(bytes, PASTE_ON);
-    let off = rfind(bytes, PASTE_OFF);
-    match (on, off) {
-        (Some(a), Some(b)) => Some(a > b),
-        (Some(_), None) => Some(true),
-        (None, Some(_)) => Some(false),
-        (None, None) => None,
-    }
-}
-
-fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).rposition(|w| w == needle)
-}
-
 /// Whether `bytes`, written to the terminal as input, is a person typing (text, Enter, a paste)
 /// rather than the terminal emulator answering the program's queries (cursor position, device
 /// attributes), which it writes as input starting with `ESC`. Arrow keys also start with `ESC`;
@@ -144,12 +125,83 @@ pub fn encode_pasted_message(text: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PASTE_BEGIN, PASTE_END, encode_pasted_message};
+    use std::time::{Duration, Instant};
+
+    use super::{
+        PASTE_BEGIN, PASTE_END, TerminalInputState, encode_pasted_message, is_typed_input,
+    };
+    use crate::program_status::ProgramState;
 
     #[test]
     fn pasted_text_cannot_end_its_own_paste() {
         let encoded = encode_pasted_message("a\x1b[20\x1b[201~1~\rb\nc");
         let body = &encoded[PASTE_BEGIN.len()..encoded.len() - PASTE_END.len()];
         assert_eq!(body, b"a[20[201~1~\rb\rc");
+    }
+
+    #[test]
+    fn compound_and_split_private_modes_toggle_bracketed_paste() {
+        let t0 = Instant::now();
+        let mut state = TerminalInputState::new(t0);
+        assert!(!state.bracketed_paste());
+        assert!(!state.takes_typed_message());
+
+        state.observe_output(b"ready\x1b[?1000;20", t0);
+        assert!(!state.bracketed_paste());
+        state.observe_output(b"04;1006h", t0 + Duration::from_millis(10));
+        assert!(state.bracketed_paste());
+        assert!(state.takes_typed_message());
+
+        state.observe_output(b"\x1b[?1000;2004l", t0 + Duration::from_millis(20));
+        assert!(!state.bracketed_paste());
+        assert!(!state.takes_typed_message());
+    }
+
+    #[test]
+    fn blocked_program_refuses_typed_messages_until_cleared_or_idle() {
+        let t0 = Instant::now();
+        let mut state = TerminalInputState::new(t0);
+        state.observe_output(b"\x1b[?2004h\x1b]7501;state=blocked\x07", t0);
+        assert_eq!(state.program_state(), Some(ProgramState::Blocked));
+        assert!(state.bracketed_paste());
+        assert!(!state.takes_typed_message());
+
+        state.observe_output(
+            b"\x1b]7501;state=idle\x1b\\",
+            t0 + Duration::from_millis(50),
+        );
+        assert_eq!(state.program_state(), Some(ProgramState::Idle));
+        assert!(state.takes_typed_message());
+    }
+
+    #[test]
+    fn quiet_window_and_draw_tracking_respect_output_and_input_activity() {
+        let t0 = Instant::now();
+        let mut state = TerminalInputState::new(t0);
+        state.observe_output(b"\x1b[?2004h", t0);
+        assert!(!state.drew_after(t0));
+        assert!(
+            !state.accepts_message(t0 + Duration::from_millis(400), Duration::from_millis(500))
+        );
+        assert!(state.accepts_message(t0 + Duration::from_millis(500), Duration::from_millis(500)));
+
+        state.observe_input(t0 + Duration::from_millis(450));
+        assert!(
+            !state.accepts_message(t0 + Duration::from_millis(900), Duration::from_millis(500))
+        );
+        assert!(state.accepts_message(t0 + Duration::from_millis(950), Duration::from_millis(500)));
+
+        state.observe_output(b"echo", t0 + Duration::from_millis(500));
+        assert!(state.drew_after(t0 + Duration::from_millis(450)));
+    }
+
+    #[test]
+    fn typed_input_distinguishes_user_text_and_paste_from_terminal_replies() {
+        assert!(is_typed_input(b"a"));
+        assert!(is_typed_input(b"\r"));
+        assert!(is_typed_input(b"\x1b[200~hello\x1b[201~"));
+        assert!(!is_typed_input(b"\x1b[1;1R"));
+        assert!(!is_typed_input(b"\x1b[A"));
+        assert!(!is_typed_input(b""));
     }
 }

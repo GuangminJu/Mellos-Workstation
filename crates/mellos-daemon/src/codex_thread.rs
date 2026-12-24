@@ -226,7 +226,7 @@ impl CodexThread {
         let answer = connection
             .ask(&request, &mut |message| threads.note(message))
             .await?;
-        if aimed_at == ThreadActivity::Idle {
+        if aimed_at.is_idle() {
             threads.turn_started(TurnId::of_started_turn(&answer)?);
         }
         Ok(())

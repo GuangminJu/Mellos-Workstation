@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use mellos_pty::initial_dsr::InitialDsrFilter;
 use mellos_pty::job_object::JobObject;
 use mellos_pty::protocol::{
     MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_COLS, MIN_PTY_ROWS, PtyClientControlFrame, PtyDimensions,
@@ -10,7 +11,7 @@ use mellos_pty::protocol::{
 };
 use mellos_pty::registry::PtyRegistry;
 use mellos_pty::ring_buffer::{DEFAULT_RING_CAPACITY_BYTES, RingBuffer};
-use mellos_pty::session::{InitialDsrFilter, PtySession};
+use mellos_pty::session::PtySession;
 use mellos_pty::shutdown::{ShutdownClaim, ShutdownGate, ShutdownPhase, ShutdownState};
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec, UTF8_ENV_DEFAULTS};
 
@@ -182,6 +183,22 @@ fn protocol_dimensions_clamp_and_frames_serialize_to_wire_contract() {
 }
 
 #[cfg(windows)]
+async fn wait_for_exit(
+    exit_rx: &mut tokio::sync::watch::Receiver<Option<PtyExitInfo>>,
+    timeout: Duration,
+    context: &str,
+) -> PtyExitInfo {
+    tokio::time::timeout(timeout, async {
+        while exit_rx.borrow().is_none() {
+            exit_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect(context);
+    exit_rx.borrow().clone().unwrap()
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn real_conpty_executes_command_captures_output_and_exit_code() {
     let spec = SpawnSpec::new("cmd.exe")
@@ -241,7 +258,7 @@ async fn multi_subscriber_fanout_and_job_object_cleanup_on_double_shutdown() {
     let mut sub_studio = session.subscribe();
     // Write a command and verify Client 1 receives live broadcast bytes.
     session
-        .write_input(b"echo FANOUT_STAGE_ONE\r\n".to_vec())
+        .write_user_input(b"echo FANOUT_STAGE_ONE\r\n".to_vec())
         .unwrap();
 
     let mut studio_buf = sub_studio.snapshot.bytes.clone();
@@ -292,7 +309,7 @@ async fn multi_subscriber_fanout_and_job_object_cleanup_on_double_shutdown() {
     assert_eq!(session.dimensions(), resized);
 
     session
-        .write_input(b"echo FANOUT_STAGE_TWO\r\n".to_vec())
+        .write_user_input(b"echo FANOUT_STAGE_TWO\r\n".to_vec())
         .unwrap();
 
     let mut popup_buf = Vec::new();
@@ -320,22 +337,21 @@ async fn multi_subscriber_fanout_and_job_object_cleanup_on_double_shutdown() {
     assert_eq!(first_claim, ShutdownClaim::Acquired);
     assert_eq!(session.shutdown(), ShutdownClaim::AlreadyStopped);
     assert_eq!(session.shutdown_phase(), ShutdownPhase::Stopped);
-    assert!(session.write_input(b"echo after\r\n".to_vec()).is_err());
+    assert!(
+        session
+            .write_user_input(b"echo after\r\n".to_vec())
+            .is_err()
+    );
 
     // Waiter observes exit after Job Object termination.
     let mut exit_rx = session.watch_exit();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while exit_rx.borrow().is_none() {
-            exit_rx.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("Terminated process should publish exit notification");
-
-    assert_eq!(
-        exit_rx.borrow().as_ref().unwrap().reason,
-        PtyExitReason::ShutdownRequested
-    );
+    let exit = wait_for_exit(
+        &mut exit_rx,
+        Duration::from_secs(5),
+        "Terminated process should publish exit notification",
+    )
+    .await;
+    assert_eq!(exit.reason, PtyExitReason::ShutdownRequested);
 
     // Verify Job Object killed the child PID (a fresh JobObject cannot assign a terminated PID
     // or wait confirms it is gone).
@@ -420,4 +436,137 @@ fn keys_are_read_by_name_or_as_one_character() {
     assert_eq!(typed("/model sonnet"), b"/model sonnet");
     assert!(TerminalKey::parse_typed("").is_err());
     assert!(TerminalKey::parse_typed("\u{1b}").is_err());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn program_input_and_failed_writes_do_not_pollute_timestamps() {
+    let spec = SpawnSpec::new("cmd.exe").unwrap().with_args(["/Q", "/K"]);
+    let session = PtySession::spawn(PtyId::parse("pty_input_ts").unwrap(), &spec).unwrap();
+
+    assert_eq!(session.last_input_at(), None);
+    assert_eq!(session.last_typed_at(), None);
+
+    // Empty writes are no-ops and do not set timestamps.
+    session.write_user_input(Vec::new()).unwrap();
+    session.write_program_input(Vec::new()).unwrap();
+    assert_eq!(session.last_input_at(), None);
+    assert_eq!(session.last_typed_at(), None);
+
+    // Programmatic input records activity but must not mark the terminal as user-typed.
+    session
+        .write_program_input(b"echo PROG\r\n".to_vec())
+        .unwrap();
+    assert!(session.last_input_at().is_some());
+    assert_eq!(session.last_typed_at(), None);
+
+    // Terminal emulator ESC reply through user channel is not typed input either.
+    session.write_user_input(b"\x1b[1;1R".to_vec()).unwrap();
+    assert_eq!(session.last_typed_at(), None);
+
+    // Actual user-typed input sets last_typed_at.
+    session.write_user_input(b"\r".to_vec()).unwrap();
+    let typed_before_shutdown = session.last_typed_at().expect("typed timestamp set");
+    let input_before_shutdown = session.last_input_at().expect("input timestamp set");
+
+    let _ = session.shutdown();
+
+    // Failed writes after shutdown must leave timestamps completely untouched.
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(session.write_user_input(b"late\r".to_vec()).is_err());
+    assert!(session.write_program_input(b"late\r".to_vec()).is_err());
+    assert_eq!(session.last_typed_at(), Some(typed_before_shutdown));
+    assert_eq!(session.last_input_at(), Some(input_before_shutdown));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dropping_last_session_handle_shuts_down_child_without_explicit_shutdown() {
+    let spec = SpawnSpec::new("cmd.exe").unwrap().with_args(["/Q", "/K"]);
+    let session = PtySession::spawn(PtyId::parse("pty_drop_raii").unwrap(), &spec).unwrap();
+    let child_pid = session.child_pid().unwrap();
+    let mut exit_rx = session.watch_exit();
+
+    // Dropping the only external Arc<PtySession> must trigger PtySession::drop because the
+    // waiter thread does not hold a strong Arc<PtySession>.
+    drop(session);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while exit_rx.borrow().is_none() {
+            exit_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("Dropping PtySession should terminate the child and notify exit watchers");
+
+    assert_eq!(
+        exit_rx.borrow().as_ref().unwrap().reason,
+        PtyExitReason::ShutdownRequested
+    );
+
+    let probe_job = JobObject::create_kill_on_close().unwrap();
+    assert!(
+        matches!(probe_job.is_process_assigned(child_pid), Err(_) | Ok(false)),
+        "child process {child_pid} must not linger after PtySession drop"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dropping_registry_shuts_down_all_registered_sessions() {
+    let spec = SpawnSpec::new("cmd.exe").unwrap().with_args(["/Q", "/K"]);
+    let (child_pid, mut exit_rx) = {
+        let registry = PtyRegistry::new();
+        let session = registry.spawn_session(&spec).unwrap();
+        (session.child_pid().unwrap(), session.watch_exit())
+    };
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while exit_rx.borrow().is_none() {
+            exit_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("Dropping PtyRegistry should shut down live sessions");
+
+    assert_eq!(
+        exit_rx.borrow().as_ref().unwrap().reason,
+        PtyExitReason::ShutdownRequested
+    );
+
+    let probe_job = JobObject::create_kill_on_close().unwrap();
+    assert!(
+        matches!(probe_job.is_process_assigned(child_pid), Err(_) | Ok(false)),
+        "child process {child_pid} must not linger after PtyRegistry drop"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn concurrent_resizes_serialize_cleanly() {
+    let spec = SpawnSpec::new("cmd.exe").unwrap().with_args(["/Q", "/K"]);
+    let session = PtySession::spawn(PtyId::parse("pty_resize_race").unwrap(), &spec).unwrap();
+
+    let targets = [
+        PtyDimensions::clamped(80, 24),
+        PtyDimensions::clamped(100, 30),
+        PtyDimensions::clamped(132, 42),
+        PtyDimensions::clamped(90, 28),
+    ];
+
+    let mut handles = Vec::new();
+    for target in targets {
+        let s = Arc::clone(&session);
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..5 {
+                s.resize(target).unwrap();
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    assert!(targets.contains(&session.dimensions()));
+    let _ = session.shutdown();
 }

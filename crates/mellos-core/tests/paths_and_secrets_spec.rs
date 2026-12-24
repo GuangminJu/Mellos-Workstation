@@ -1,6 +1,15 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use mellos_core::data::paths::{PathError, RelDirPath, RepoRoot};
 use mellos_core::data::secret::{DaemonKey, SecretError, SessionToken};
 use mellos_core::data::timestamp::{TimestampError, TimestampMs};
+
+fn hash_of<T: Hash>(value: &T) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
 
 #[test]
 fn repo_root_normalizes_windows_unc_and_posix_paths() {
@@ -131,6 +140,12 @@ fn timestamp_roundtrips_rfc3339_and_serializes_as_iso_string() {
         "\"2028-02-29T23:59:59.250Z\""
     );
 
+    let lower = TimestampMs::parse_rfc3339("2026-12-19t03:15:30z").expect("lowercase rfc3339");
+    assert_eq!(lower, ts);
+    assert!(ts.is_expired_at(ts));
+    assert!(!ts.is_expired_at(TimestampMs::from_epoch_ms(ts.as_epoch_ms() - 1)));
+    assert_eq!(TimestampMs::from_epoch_ms(u64::MAX).checked_add_ms(1), None);
+
     assert!(matches!(
         TimestampMs::parse_rfc3339("2026-02-29T00:00:00Z"),
         Err(TimestampError::OutOfRange { .. })
@@ -155,4 +170,45 @@ fn runtime_dir_is_the_named_one_or_mellos_under_local_app_data() {
         Ok(PathBuf::from(r"C:\local").join("mellos"))
     );
     assert_eq!(runtime_dir_from(None, None), Err(RuntimeDirUnknown));
+}
+
+#[test]
+fn rel_dir_path_preserves_display_casing_but_matches_and_hashes_case_insensitively() {
+    let upper = RelDirPath::parse("Source/Sim").unwrap();
+    let lower = RelDirPath::parse("source/sim").unwrap();
+    let child = RelDirPath::parse("SOURCE/SIM/Physics").unwrap();
+    let sibling = RelDirPath::parse("Source2/Sim").unwrap();
+
+    assert_eq!(upper.as_str(), "Source/Sim");
+    assert_eq!(lower.as_str(), "source/sim");
+    assert_eq!(upper, lower);
+    assert_eq!(upper.cmp(&lower), std::cmp::Ordering::Equal);
+    assert_eq!(hash_of(&upper), hash_of(&lower));
+    assert!(upper.is_ancestor_of(&child));
+    assert!(!upper.is_ancestor_of(&lower));
+    assert!(
+        !RelDirPath::parse("Source")
+            .unwrap()
+            .is_ancestor_of(&sibling)
+    );
+}
+
+#[test]
+fn windows_and_unc_repo_roots_match_case_insensitively_while_posix_roots_stay_case_sensitive() {
+    let win_a = RepoRoot::parse(r"C:\Projects\AGame").unwrap();
+    let win_b = RepoRoot::parse(r"c:\projects\agame\").unwrap();
+    assert_eq!(win_a.as_str(), "C:/Projects/AGame");
+    assert_eq!(win_b.as_str(), "C:/projects/agame");
+    assert_eq!(win_a, win_b);
+    assert_eq!(win_a.cmp(&win_b), std::cmp::Ordering::Equal);
+    assert_eq!(hash_of(&win_a), hash_of(&win_b));
+
+    let unc_a = RepoRoot::parse(r"\\FileServer\Share\Repos\AGame").unwrap();
+    let unc_b = RepoRoot::parse(r"//fileserver/share/repos/agame").unwrap();
+    assert_eq!(unc_a, unc_b);
+    assert_eq!(hash_of(&unc_a), hash_of(&unc_b));
+
+    let posix_a = RepoRoot::parse("/srv/Repos/AGame").unwrap();
+    let posix_b = RepoRoot::parse("/srv/repos/agame").unwrap();
+    assert_ne!(posix_a, posix_b);
 }

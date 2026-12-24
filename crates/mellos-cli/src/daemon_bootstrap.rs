@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -23,6 +23,14 @@ pub enum BootstrapError {
     StartTimedOut {
         binary: PathBuf,
         timeout_ms: u128,
+        log: PathBuf,
+    },
+    #[error(
+        "mellosd started from '{binary}' exited early ({status}) before becoming healthy; see '{log}'"
+    )]
+    ExitedEarly {
+        binary: PathBuf,
+        status: String,
         log: PathBuf,
     },
     #[error("mellosd accepted the stop request but was still answering after {timeout_ms}ms")]
@@ -117,18 +125,33 @@ pub async fn ensure_daemon_running(
         }
     })?;
 
-    spawn_detached_daemon(&daemon_bin, paths)?;
+    let mut child = spawn_detached_daemon(&daemon_bin, paths)?;
 
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(client) = BossDaemonClient::from_runtime_paths(paths)
             && client.health().await.is_ok()
         {
+            // Intentionally detach background daemon process so it persists after CLI exits.
+            drop(child);
             return Ok(client);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            if let Ok(client) = BossDaemonClient::from_runtime_paths(paths)
+                && client.health().await.is_ok()
+            {
+                return Ok(client);
+            }
+            return Err(BootstrapError::ExitedEarly {
+                binary: daemon_bin,
+                status: status.to_string(),
+                log: daemon_log_path(paths),
+            });
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
+    drop(child);
     Err(BootstrapError::StartTimedOut {
         binary: daemon_bin,
         timeout_ms: timeout.as_millis(),
@@ -170,7 +193,7 @@ fn daemon_log_path(paths: &DaemonRuntimePaths) -> PathBuf {
 fn spawn_detached_daemon(
     daemon_bin: &Path,
     paths: &DaemonRuntimePaths,
-) -> Result<(), BootstrapError> {
+) -> Result<Child, BootstrapError> {
     let log_path = daemon_log_path(paths);
     let log_unavailable = |err: std::io::Error| BootstrapError::LogUnavailable {
         path: log_path.clone(),
@@ -198,11 +221,8 @@ fn spawn_detached_daemon(
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
 
-    let child = cmd.spawn().map_err(|err| BootstrapError::SpawnFailed {
+    cmd.spawn().map_err(|err| BootstrapError::SpawnFailed {
         binary: daemon_bin.to_path_buf(),
         detail: err.to_string(),
-    })?;
-    // Intentionally detach background daemon process so it persists after CLI exits.
-    drop(child);
-    Ok(())
+    })
 }

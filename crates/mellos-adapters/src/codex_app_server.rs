@@ -100,14 +100,88 @@ impl ServerAddress {
     }
 }
 
-/// Whether the agent of a thread is in a turn.
+/// How a completed Codex turn ended, parsed from `turn/completed` (`params.turn.status` and
+/// `params.turn.error`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    Interrupted { error: Option<String> },
+    Failed { error: Option<String> },
+}
+
+impl TurnOutcome {
+    fn parse(turn: &Value) -> Option<Self> {
+        let error = parse_turn_error(&turn["error"]);
+        match turn.get("status") {
+            None | Some(Value::Null) => Some(match error {
+                Some(message) => Self::Failed {
+                    error: Some(message),
+                },
+                None => Self::Completed,
+            }),
+            Some(status) => match status.as_str()? {
+                "completed" => Some(Self::Completed),
+                "interrupted" => Some(Self::Interrupted { error }),
+                "failed" => Some(Self::Failed { error }),
+                _ => None,
+            },
+        }
+    }
+}
+
+fn parse_turn_error(raw: &Value) -> Option<String> {
+    if raw.is_null() {
+        return None;
+    }
+    let message = raw["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let details = raw["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (message, details) {
+        (Some(msg), Some(det)) => Some(format!("{msg}: {det}")),
+        (Some(msg), None) => Some(msg.to_owned()),
+        (None, Some(det)) => Some(det.to_owned()),
+        (None, None) => raw
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+/// Whether the agent of a thread is in a turn, or idle (with the outcome of its last completed
+/// turn, if one has finished in this session).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadActivity {
-    Idle,
+    Idle { last_outcome: Option<TurnOutcome> },
     InTurn(TurnId),
 }
 
 impl ThreadActivity {
+    #[must_use]
+    pub const fn idle() -> Self {
+        Self::Idle { last_outcome: None }
+    }
+
+    #[must_use]
+    pub const fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle { .. })
+    }
+
+    /// Outcome of the most recently completed turn while idle; `None` before any turn completes
+    /// or while a turn is running.
+    #[must_use]
+    pub const fn last_outcome(&self) -> Option<&TurnOutcome> {
+        match self {
+            Self::Idle { last_outcome } => last_outcome.as_ref(),
+            Self::InTurn(_) => None,
+        }
+    }
+
     /// The activity of `thread` once `message` has been read.
     #[must_use]
     pub fn after(self, thread: &ThreadId, message: &ServerMessage) -> Self {
@@ -115,11 +189,13 @@ impl ThreadActivity {
             ServerMessage::TurnStarted { thread: of, turn } if of == thread => {
                 Self::InTurn(turn.clone())
             }
-            ServerMessage::TurnCompleted { thread: of, turn }
-                if of == thread && self == Self::InTurn(turn.clone()) =>
-            {
-                Self::Idle
-            }
+            ServerMessage::TurnCompleted {
+                thread: of,
+                turn,
+                outcome,
+            } if of == thread && self == Self::InTurn(turn.clone()) => Self::Idle {
+                last_outcome: Some(outcome.clone()),
+            },
             ServerMessage::Answer { .. }
             | ServerMessage::TurnStarted { .. }
             | ServerMessage::TurnCompleted { .. }
@@ -141,7 +217,7 @@ impl UnitConversationState {
     pub fn talking_in(conversation: ThreadId) -> Self {
         Self {
             conversation,
-            activity: ThreadActivity::Idle,
+            activity: ThreadActivity::idle(),
         }
     }
 
@@ -153,6 +229,11 @@ impl UnitConversationState {
     #[must_use]
     pub const fn activity(&self) -> &ThreadActivity {
         &self.activity
+    }
+
+    #[must_use]
+    pub const fn last_outcome(&self) -> Option<&TurnOutcome> {
+        self.activity.last_outcome()
     }
 
     /// Takes in what the server sent.
@@ -181,6 +262,7 @@ pub enum ServerMessage {
     TurnCompleted {
         thread: ThreadId,
         turn: TurnId,
+        outcome: TurnOutcome,
     },
     Other,
 }
@@ -218,7 +300,12 @@ impl ServerMessage {
             }
             Some("turn/completed") => {
                 let (thread, turn) = of_turn().ok_or_else(not_a_message)?;
-                Self::TurnCompleted { thread, turn }
+                let outcome = TurnOutcome::parse(&params["turn"]).ok_or_else(not_a_message)?;
+                Self::TurnCompleted {
+                    thread,
+                    turn,
+                    outcome,
+                }
             }
             _ => Self::Other,
         })
@@ -289,7 +376,7 @@ impl ClientRequest {
     pub fn say(thread: &ThreadId, activity: &ThreadActivity, text: &str) -> Self {
         let input = json!([{ "type": "text", "text": text }]);
         match activity {
-            ThreadActivity::Idle => Self {
+            ThreadActivity::Idle { .. } => Self {
                 method: "turn/start",
                 params: json!({ "threadId": thread.as_str(), "input": input }),
             },
@@ -345,39 +432,105 @@ mod tests {
 
     #[test]
     fn a_message_goes_into_the_running_turn_or_starts_one() {
-        let idle = ClientRequest::say(&thread("t"), &ThreadActivity::Idle, "hello");
+        let idle = ClientRequest::say(&thread("t"), &ThreadActivity::idle(), "hello");
         assert_eq!(idle.method, "turn/start");
+        let after_failure = ClientRequest::say(
+            &thread("t"),
+            &ThreadActivity::Idle {
+                last_outcome: Some(TurnOutcome::Failed {
+                    error: Some("quota".to_owned()),
+                }),
+            },
+            "hello",
+        );
+        assert_eq!(after_failure.method, "turn/start");
+        let after_interrupt = ClientRequest::say(
+            &thread("t"),
+            &ThreadActivity::Idle {
+                last_outcome: Some(TurnOutcome::Interrupted { error: None }),
+            },
+            "hello",
+        );
+        assert_eq!(after_interrupt.method, "turn/start");
         let working = ClientRequest::say(&thread("t"), &ThreadActivity::InTurn(turn("u")), "hello");
         assert_eq!(working.method, "turn/steer");
         assert_eq!(working.params["expectedTurnId"], "u");
     }
 
     #[test]
-    fn activity_follows_the_turns_of_its_own_thread_only() {
+    fn activity_follows_the_turns_of_its_own_thread_only_and_keeps_terminal_outcome() {
         let started = ServerMessage::parse(
             r#"{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}"#,
         )
         .expect("parses");
-        let working = ThreadActivity::Idle.after(&thread("t"), &started);
+        let working = ThreadActivity::idle().after(&thread("t"), &started);
         assert_eq!(working, ThreadActivity::InTurn(turn("u")));
+        assert!(!working.is_idle());
+        assert_eq!(working.last_outcome(), None);
         assert_eq!(
-            ThreadActivity::Idle.after(&thread("other"), &started),
-            ThreadActivity::Idle
+            ThreadActivity::idle().after(&thread("other"), &started),
+            ThreadActivity::idle()
         );
 
         let earlier_turn_ended = ServerMessage::TurnCompleted {
             thread: thread("t"),
             turn: turn("earlier"),
+            outcome: TurnOutcome::Failed {
+                error: Some("stale".to_owned()),
+            },
         };
         assert_eq!(
             working.clone().after(&thread("t"), &earlier_turn_ended),
             working
         );
-        let ended = ServerMessage::TurnCompleted {
-            thread: thread("t"),
-            turn: turn("u"),
-        };
-        assert_eq!(working.after(&thread("t"), &ended), ThreadActivity::Idle);
+        let failed = ServerMessage::parse(
+            r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"failed","error":{"message":"rate limit","additionalDetails":"retry in 10s"}}}}"#,
+        )
+        .expect("parses failed turn");
+        let after_fail = working.after(&thread("t"), &failed);
+        assert!(after_fail.is_idle());
+        assert_eq!(
+            after_fail.last_outcome(),
+            Some(&TurnOutcome::Failed {
+                error: Some("rate limit: retry in 10s".to_owned()),
+            })
+        );
+
+        let mut state = UnitConversationState::talking_in(thread("t"));
+        state.turn_started(turn("u2"));
+        let interrupted = ServerMessage::parse(
+            r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u2","status":"interrupted","error":null}}}"#,
+        )
+        .expect("parses interrupted turn");
+        state.note(&interrupted);
+        assert_eq!(
+            state.last_outcome(),
+            Some(&TurnOutcome::Interrupted { error: None })
+        );
+        state.turn_started(turn("u3"));
+        assert_eq!(state.last_outcome(), None);
+        let ok = ServerMessage::parse(
+            r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u3","status":"completed"}}}"#,
+        )
+        .expect("parses completed turn");
+        state.note(&ok);
+        assert_eq!(state.last_outcome(), Some(&TurnOutcome::Completed));
+    }
+
+    #[test]
+    fn turn_completed_rejects_non_terminal_or_malformed_status() {
+        assert!(
+            ServerMessage::parse(
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"inProgress"}}}"#,
+            )
+            .is_err()
+        );
+        assert!(
+            ServerMessage::parse(
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":42}}}"#,
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -64,6 +64,24 @@ const WAITER_SECONDS: u32 = 2_000_000;
 /// tried with 2.1.355. A unit goes on with its whole conversation.
 const RESUME_QUESTION_TOKENS: &str = "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD";
 
+/// Quotes `program` as a single POSIX shell word (Claude runs hook commands in Git Bash).
+/// Replacing `\` with `/` gives Git Bash a native Windows path while single quotes suppress
+/// expansion of spaces, `$`, backticks, `"`, and other shell metacharacters.
+fn shell_quote_program(program: &Path) -> String {
+    let normalized = program.display().to_string().replace('\\', "/");
+    let mut quoted = String::with_capacity(normalized.len() + 2);
+    quoted.push('\'');
+    for ch in normalized.chars() {
+        if ch == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// The commands Claude runs for this session. At the start and each kind of end of a turn it
 /// says what it is doing. A turn ends in `Stop`, in
 /// `Interrupt` when Esc cut it short, or in `StopFailure` when a request to the model failed;
@@ -75,17 +93,17 @@ const RESUME_QUESTION_TOKENS: &str = "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD";
 /// is there whatever became of the last. Esc starts none: Claude ignores `asyncRewake`
 /// there, and the agent is not called before its next turn begins, which starts one.
 fn session_hooks(mellos_program: &Path) -> serde_json::Value {
-    let mellos = mellos_program.display().to_string().replace('\\', "/");
+    let mellos = shell_quote_program(mellos_program);
     let run = |arguments: &str| {
         serde_json::json!([{ "hooks": [{
             "type": "command",
-            "command": format!("\"{mellos}\" {arguments}"),
+            "command": format!("{mellos} {arguments}"),
         }] }])
     };
     let wait = |turn: &str| {
         serde_json::json!({
             "type": "command",
-            "command": format!("\"{mellos}\" wait-for-messages {turn}"),
+            "command": format!("{mellos} wait-for-messages {turn}"),
             "asyncRewake": true,
             "timeout": WAITER_SECONDS,
         })
@@ -109,8 +127,8 @@ fn session_hooks(mellos_program: &Path) -> serde_json::Value {
         "PostToolUse": [{
             "matcher": "Bash|PowerShell",
             "hooks": [
-                wait_after("Bash(mellos inbox*)"),
-                wait_after("PowerShell(mellos inbox*)"),
+                wait_after("Bash(*mellos* inbox*)"),
+                wait_after("PowerShell(*mellos* inbox*)"),
             ],
         }],
         "Stop": [run(at_input)[0], { "hooks": [wait("turn-ended")] }],
@@ -153,6 +171,19 @@ impl Default for ClaudeAdapter {
 }
 
 impl ClaudeAdapter {
+    #[must_use]
+    pub const fn new(program: PathBuf, home: Option<PathBuf>) -> Self {
+        Self { program, home }
+    }
+
+    #[must_use]
+    pub fn with_home(home: PathBuf) -> Self {
+        Self {
+            program: PathBuf::from("claude"),
+            home: Some(home),
+        }
+    }
+
     /// Claude asks to trust a new folder and to accept its bypass mode once; a continued
     /// conversation has been past both.
     fn starts_at_prompt(&self, working_dir: &Path, start_mode: SessionStartMode) -> bool {

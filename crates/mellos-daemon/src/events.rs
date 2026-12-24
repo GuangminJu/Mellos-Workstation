@@ -4,7 +4,7 @@ use mellos_core::data::message::Message;
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 

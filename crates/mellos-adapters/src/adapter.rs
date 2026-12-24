@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use mellos_core::data::daemon_location::{LoopbackDaemonUrl, UNIT_DIR_ENV};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::agy::AgyAdapter;
@@ -12,16 +12,11 @@ use crate::claude::ClaudeAdapter;
 use crate::codex::{CodexAdapter, CodexAppServerLaunch};
 use crate::generic::{CustomAgentRegistry, GenericAdapter};
 
-/// Tells the `mellos` command in a unit's session which directory is the unit's.
-pub const UNIT_DIR_ENV: &str = "MELLOS_UNIT_DIR";
-
-/// Structured failure returned by adapter planning, launch preparation, or boundary parsing.
+/// Structured failure returned by adapter planning or launch preparation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AdapterError {
     #[error("custom agent '{agent}' is not registered in agents.toml")]
     UnknownCustomAgent { agent: AgentKind },
-    #[error("invalid daemon url '{url}': must start with http://127.0.0.1:")]
-    InvalidDaemonUrl { url: String },
     #[error("session token cannot be empty or contain whitespace/control characters")]
     InvalidSessionToken,
     #[error("agent '{agent}' cannot continue its last session; start it fresh")]
@@ -37,31 +32,6 @@ pub enum AdapterError {
         files: usize,
         file_bytes: usize,
     },
-}
-
-/// Validated loopback-only daemon base URL (enforcing security baseline `127.0.0.1`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct LoopbackDaemonUrl(String);
-
-impl LoopbackDaemonUrl {
-    pub fn parse(raw: &str) -> Result<Self, AdapterError> {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if let Some(rest) = trimmed.strip_prefix("http://127.0.0.1:") {
-            let port_part = rest.split('/').next().unwrap_or("");
-            if !port_part.is_empty() && port_part.parse::<u16>().is_ok_and(|p| p > 0) {
-                return Ok(Self(trimmed.to_owned()));
-            }
-        }
-        Err(AdapterError::InvalidDaemonUrl {
-            url: raw.to_owned(),
-        })
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 /// Sensitive environment variable pair whose value is redacted in `Debug` output,
@@ -121,9 +91,10 @@ impl Drop for SecretEnvVar {
     }
 }
 
-/// How an interactive agent session starts. Every node runs in its own directory, and each
-/// supported CLI resumes "the most recent conversation in this directory", so Mellos never
-/// needs the agent's own session id.
+/// Whether a unit starts a fresh conversation or continues its previous conversation in
+/// `working_dir`. Each adapter resolves continuation according to its own CLI's mechanism
+/// (e.g. Claude `--continue`, `agy` `--conversation <id>`, Codex `.mellos/codex-thread` or
+/// latest thread in directory, custom `continue_args`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStartMode {
     Fresh,
@@ -202,12 +173,42 @@ pub struct TerminalLaunch {
     pub starts_alone: bool,
 }
 
+/// Whether a terminal program's input line must be inspected on screen before Mellos types
+/// into it, so text is not dropped while the program is still loading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputReadiness {
+    /// Ready as soon as the terminal is open and confirmed.
+    Immediate,
+    /// `agy` draws its input box while it loads a resumed conversation and drops typed text
+    /// until the row directly above the box's upper `─` edge clears its loading indicator.
+    AgyInputLine,
+}
+
+impl InputReadiness {
+    /// Whether the caller must track the terminal screen to evaluate readiness.
+    #[must_use]
+    pub const fn needs_screen(self) -> bool {
+        match self {
+            Self::Immediate => false,
+            Self::AgyInputLine => true,
+        }
+    }
+
+    /// Evaluates whether the terminal screen is ready to accept typed text.
+    #[must_use]
+    pub fn is_ready<S: AsRef<str>>(self, rows: &[S], cursor_row: usize) -> bool {
+        match self {
+            Self::Immediate => true,
+            Self::AgyInputLine => crate::agy::is_input_line_ready(rows, cursor_row),
+        }
+    }
+}
+
 /// How the program in a terminal learns that messages wait for its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPath {
-    /// A line is typed into its input line. Some programs show one that drops what is typed
-    /// while they load; `loading` then stands in the row right above it.
-    Typed { loading: Option<&'static str> },
+    /// A line is typed into its input line once `readiness` says the input line accepts text.
+    Typed { readiness: InputReadiness },
     /// The program keeps `mellos wait-for-messages` running in the background and reads what
     /// that prints when it ends. Nothing is ever typed.
     Waiter,
@@ -246,7 +247,7 @@ pub trait AgentAdapter: fmt::Debug + Send + Sync {
     ) -> Result<LaunchPlan, AdapterError>;
 }
 
-/// Resolves an `AgentKind` to its concrete adapter using explicit injected binary overrides and custom registry.
+/// Resolves an `AgentKind` to its concrete adapter using the custom agent registry.
 pub fn resolve_adapter(
     kind: &AgentKind,
     custom_registry: &CustomAgentRegistry,

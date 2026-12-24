@@ -1,10 +1,10 @@
 use mellos_core::data::message::{Message, MessageContent, MessageDirection, MessageId};
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use rusqlite::{Connection, Row, params};
 
 use crate::error::StoreError;
-use crate::workspaces::WorkspaceId;
 
 /// Every message between units, as a history.
 #[derive(Debug)]

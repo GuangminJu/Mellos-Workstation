@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -5,9 +6,9 @@ use std::time::Duration;
 
 use mellos_adapters::generic::CustomAgentRegistry;
 use mellos_core::data::daemon_location::{DEFAULT_DAEMON_PORT, PORT_ENV};
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::registry::PtyRegistry;
 use mellos_store::db::StoreConnection;
-use mellos_store::workspaces::WorkspaceId;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -130,7 +131,7 @@ impl DaemonHandle {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.orchestrator.pty_registry().shutdown_all();
+        self.orchestrator.shutdown_all_processes();
         if let Some(handle) = self.server_task.take() {
             let _ = handle.await;
         }
@@ -187,15 +188,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
 
     let orch_for_watcher = Arc::clone(&orchestrator);
     let watcher_task = tokio::spawn(async move {
-        while let Some(workspace_id) = config_events.recv().await {
-            // An editor saves a file in several steps and a unit has more than one file.
-            tokio::time::sleep(CONFIG_SETTLE_TIME).await;
-            while config_events.try_recv().is_ok() {}
-            if let Err(err) = orch_for_watcher.reload_workspace(&workspace_id) {
-                eprintln!(
-                    "mellosd: cannot reload workspace {workspace_id}: {}",
-                    err.message
-                );
+        loop {
+            let dirty = next_changed_workspaces(&mut config_events, CONFIG_SETTLE_TIME).await;
+            if dirty.is_empty() {
+                break;
+            }
+            for workspace_id in dirty {
+                if let Err(err) = orch_for_watcher.reload_workspace(&workspace_id) {
+                    eprintln!(
+                        "mellosd: cannot reload workspace {workspace_id}: {}",
+                        err.message
+                    );
+                }
             }
         }
     });
@@ -258,4 +262,45 @@ fn resolve_default_mellos_bin() -> PathBuf {
     } else {
         "mellos"
     })
+}
+
+/// Waits for a config-change event, lets writes settle for `settle`, and returns every distinct
+/// workspace that changed during the window (or an empty list once the channel closes).
+async fn next_changed_workspaces(
+    events: &mut mpsc::UnboundedReceiver<WorkspaceId>,
+    settle: Duration,
+) -> Vec<WorkspaceId> {
+    let Some(first) = events.recv().await else {
+        return Vec::new();
+    };
+    // An editor saves a file in several steps and a unit has more than one file.
+    tokio::time::sleep(settle).await;
+    let mut dirty = BTreeSet::from([first]);
+    while let Ok(workspace_id) = events.try_recv() {
+        dirty.insert(workspace_id);
+    }
+    dirty.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn watcher_debounce_preserves_every_distinct_workspace_changed_in_the_window() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ws_a = WorkspaceId::parse("ws_alpha_00000001").expect("ws a");
+        let ws_b = WorkspaceId::parse("ws_beta_00000002").expect("ws b");
+
+        tx.send(ws_a.clone()).expect("send a1");
+        tx.send(ws_b.clone()).expect("send b1");
+        tx.send(ws_a.clone()).expect("send a2");
+
+        let batch = next_changed_workspaces(&mut rx, Duration::from_millis(20)).await;
+        assert_eq!(batch, vec![ws_a, ws_b]);
+
+        drop(tx);
+        let closed = next_changed_workspaces(&mut rx, Duration::from_millis(20)).await;
+        assert_eq!(closed, Vec::<WorkspaceId>::new());
+    }
 }

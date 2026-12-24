@@ -5,11 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mellos_adapters::adapter::{BriefFile, resolve_adapter};
-use mellos_adapters::building_practice::BuildingPractice;
 use mellos_core::data::node::NodeId;
+use mellos_core::data::practice_layout::PracticeLayout;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
-use mellos_store::workspaces::WorkspaceId;
 
 use crate::api_error::ApiError;
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
@@ -60,16 +60,7 @@ impl Orchestrator {
                 Some((superior, charter))
             })
             .collect();
-        let practice = BuildingPractice::beside(&self.mellos_bin).map_err(|err| {
-            ApiError::internal(format!("cannot read the building practice: {err}"))
-        })?;
-        let coding_case_files = practice.map_or_else(Vec::new, |practice| {
-            practice
-                .case_files()
-                .iter()
-                .map(|file| file.display().to_string())
-                .collect()
-        });
+        let coding_case_files = read_coding_case_files(&self.mellos_bin)?;
         let brief = compile_session_brief(
             &ws.config.topology,
             &BriefInput {
@@ -170,9 +161,75 @@ impl Orchestrator {
     }
 }
 
+/// Collects regular files from `practice/coding/` beside `mellos_bin`, sorted by path.
+/// Returns an empty list when the directory does not exist.
+fn read_coding_case_files(mellos_bin: &Path) -> Result<Vec<String>, ApiError> {
+    let dir = PracticeLayout::beside(mellos_bin).coding_cases_dir();
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(ApiError::internal(format!(
+                "cannot read the building practice in '{}': {err}",
+                dir.display()
+            )));
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            ApiError::internal(format!(
+                "cannot read an entry in '{}': {err}",
+                dir.display()
+            ))
+        })?;
+        let file_type = entry.file_type().map_err(|err| {
+            ApiError::internal(format!(
+                "cannot inspect '{}': {err}",
+                entry.path().display()
+            ))
+        })?;
+        if file_type.is_file() {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_coding_cases_dir_yields_no_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("mellos.exe");
+        assert_eq!(
+            read_coding_case_files(&bin).expect("no error"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn coding_case_files_include_only_regular_files_in_sorted_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("mellos.exe");
+        let cases_dir = PracticeLayout::beside(&bin).coding_cases_dir();
+        fs::create_dir_all(cases_dir.join("nested_subdir")).expect("subdir");
+        fs::write(cases_dir.join("cases.bundle.2.md"), "two").expect("file 2");
+        fs::write(cases_dir.join("cases.bundle.1.md"), "one").expect("file 1");
+
+        let files = read_coding_case_files(&bin).expect("read files");
+        let names: Vec<_> = files
+            .iter()
+            .map(|p| Path::new(p).file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["cases.bundle.1.md", "cases.bundle.2.md"]);
+    }
 
     #[test]
     fn the_folder_holds_the_files_of_the_present_agent_only() {

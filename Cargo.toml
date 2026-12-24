@@ -20,9 +20,7 @@ license = "MIT"
 
 [workspace.dependencies]
 mellos-adapters = { path = "crates/mellos-adapters" }
-mellos-cli = { path = "crates/mellos-cli" }
 mellos-core = { path = "crates/mellos-core" }
-mellos-daemon = { path = "crates/mellos-daemon" }
 mellos-pty = { path = "crates/mellos-pty" }
 mellos-store = { path = "crates/mellos-store" }
 mellos-win-shell = { path = "crates/mellos-win-shell" }

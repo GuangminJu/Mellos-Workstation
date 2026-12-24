@@ -11,14 +11,19 @@ use mellos_core::data::paths::RepoRoot;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::workspace::WorkspaceId;
+use mellos_core::rules::unit_files::{MELLOS_DIR_NAME, PROJECT_TOML_FILE_NAME};
+use mellos_core::rules::unit_text_change::{
+    changed_texts, charter_change_notice, instructions_change_notice,
+};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::registry::PtyRegistry;
 use mellos_store::db::StoreConnection;
 use mellos_store::sessions::{SessionRecord, SessionRepository};
-use mellos_store::workspaces::{WorkspaceId, WorkspaceRecord, WorkspaceRepository};
+use mellos_store::workspaces::{WorkspaceRecord, WorkspaceRepository};
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::config_watcher::{ConfigWatcherHandle, spawn_config_watcher};
@@ -30,7 +35,6 @@ use crate::security::DaemonAuth;
 use crate::start_order::StartOrder;
 use crate::terminal_delivery::TerminalMailboxes;
 use crate::unit_restart::{note_units_cut_off, units_to_start};
-use crate::unit_text_change::{changed_texts, charter_change_notice, instructions_change_notice};
 use crate::waiting_messages::QueuedMessage;
 use crate::workspace_loader::{LoadedWorkspaceConfig, load_workspace_from_disk};
 
@@ -115,6 +119,10 @@ pub struct Orchestrator {
     pub(crate) auth: Arc<DaemonAuth>,
     pub(crate) store: Arc<Mutex<StoreConnection>>,
     pub(crate) pty_registry: Arc<PtyRegistry>,
+    /// Auxiliary child processes owned by the daemon (Codex app servers and private index
+    /// builders), kept separate from `pty_registry` so `/ws/pty` never exposes them while
+    /// shutdown reclaims every one.
+    pub(crate) auxiliary_ptys: Arc<PtyRegistry>,
     pub(crate) terminal_mailboxes: Arc<TerminalMailboxes>,
     pub(crate) events: Arc<EventHub>,
     pub(crate) custom_agents: CustomAgentRegistry,
@@ -131,6 +139,7 @@ pub struct Orchestrator {
     opening: Mutex<()>,
     /// Set, with the store locked, once Mellos has been asked to stop.
     pub(crate) stopping: AtomicBool,
+    shutdown_signal: watch::Sender<bool>,
     pub(crate) start_order: StartOrder,
     /// Held while the conversation list of the unlisted Codex units is made.
     pub(crate) building_codex_index: tokio::sync::Mutex<()>,
@@ -153,11 +162,13 @@ pub struct OrchestratorInit {
 impl Orchestrator {
     #[must_use]
     pub fn new(init: OrchestratorInit) -> Self {
+        let (shutdown_signal, _) = watch::channel(false);
         Self {
             paths: init.paths,
             auth: init.auth,
             store: init.store,
             pty_registry: init.pty_registry,
+            auxiliary_ptys: Arc::new(PtyRegistry::new()),
             terminal_mailboxes: Arc::default(),
             events: init.events,
             custom_agents: init.custom_agents,
@@ -170,6 +181,7 @@ impl Orchestrator {
             stop_requested: tokio::sync::Notify::new(),
             opening: Mutex::new(()),
             stopping: AtomicBool::new(false),
+            shutdown_signal,
             start_order: StartOrder::default(),
             building_codex_index: tokio::sync::Mutex::new(()),
         }
@@ -200,16 +212,39 @@ impl Orchestrator {
         &self.pty_registry
     }
 
+    #[must_use]
+    pub fn auxiliary_ptys(&self) -> &Arc<PtyRegistry> {
+        &self.auxiliary_ptys
+    }
+
+    pub(crate) fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_signal.subscribe()
+    }
+
+    pub(crate) fn notify_shutdown(&self) {
+        let _ = self.shutdown_signal.send(true);
+    }
+
+    /// Shuts down every terminal session and auxiliary child process owned by the daemon.
+    pub fn shutdown_all_processes(&self) {
+        let _ = self.pty_registry.shutdown_all();
+        let _ = self.auxiliary_ptys.shutdown_all();
+    }
+
     pub(crate) fn node_runtime_dto(
         &self,
         ws: &WorkspaceContext,
         node: &ManagedNode,
     ) -> NodeRuntimeDto {
         let live = ws.nodes_runtime.get(node.id());
-        let delivery = live
+        let live_delivery = live
             .and_then(|live| live.active_pty_id.as_ref())
-            .map(|pty_id| self.terminal_mailboxes.status(pty_id))
-            .unwrap_or_default();
+            .and_then(|pty_id| self.terminal_mailboxes.live_status(pty_id));
+        let delivery = live_delivery.unwrap_or_default();
+        let queued_terminal_messages = match live_delivery {
+            Some(status) => status.queued_messages,
+            None => self.stored_inbox_count(&ws.id, node.id()),
+        };
         NodeRuntimeDto {
             agent: node.agent().clone(),
             runtime_state: live.map_or(NodeRuntimeState::Dormant, |live| {
@@ -223,7 +258,7 @@ impl Orchestrator {
             status_at: live.and_then(|live| live.status_at),
             active_pty_id: live.and_then(|live| live.active_pty_id.clone()),
             awaiting_boss_key: delivery.awaiting_boss_key,
-            queued_terminal_messages: delivery.queued_messages,
+            queued_terminal_messages,
             session_id: live.and_then(|live| live.session_id.clone()),
         }
     }
@@ -288,8 +323,8 @@ impl Orchestrator {
         for rec in records {
             let root = rec.repo_root.as_str();
             if !PathBuf::from(root)
-                .join(".mellos")
-                .join("project.toml")
+                .join(MELLOS_DIR_NAME)
+                .join(PROJECT_TOML_FILE_NAME)
                 .exists()
             {
                 eprintln!("mellosd: workspace '{root}' not restored: .mellos/project.toml is gone");
@@ -445,9 +480,13 @@ impl Orchestrator {
                         ws.config = config;
                         ws.topology_error = None;
                         let orphaned = sync_node_runtime_map(&ws.config, &mut ws.nodes_runtime);
+                        let now = now_timestamp_ms();
                         for (removed, _) in &orphaned {
-                            SessionRepository::new(self.lock_store().conn())
-                                .mark_dormant(workspace_id, removed)?;
+                            SessionRepository::new(self.lock_store().conn()).mark_dormant(
+                                workspace_id,
+                                removed,
+                                now,
+                            )?;
                         }
                         (orphaned, text_change_notices(ws, &changed))
                     }

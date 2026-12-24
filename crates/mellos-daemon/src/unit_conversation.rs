@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use mellos_adapters::adapter::SessionStartMode;
 use mellos_adapters::codex_app_server::ThreadId;
+use mellos_core::rules::unit_files::CODEX_THREAD_FILE_NAME;
 
 use crate::runtime_files::atomic_write_bytes;
 
@@ -35,7 +36,7 @@ impl ConversationRecord {
     /// The record of the unit whose `.mellos` directory is `mellos_dir`.
     pub(crate) fn of_unit(mellos_dir: &Path) -> Self {
         Self {
-            file: mellos_dir.join("codex-thread"),
+            file: mellos_dir.join(CODEX_THREAD_FILE_NAME),
         }
     }
 

@@ -1,6 +1,8 @@
 use std::num::NonZeroUsize;
 
-/// Fixed 512 KB replay ring capacity per PTY session (architecture spec §2, §6, §9).
+use crate::protocol::{DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS};
+
+/// Fixed 512 KB replay ring capacity per PTY session.
 pub const DEFAULT_RING_CAPACITY_BYTES: usize = 512 * 1024;
 
 /// Chronological snapshot of buffered terminal bytes captured for instant replay.
@@ -12,41 +14,49 @@ pub struct ReplaySnapshot {
 }
 
 impl ReplaySnapshot {
-    /// The last `max_lines` non-empty lines a person would have read, without the terminal's
-    /// control sequences.
+    /// The last `max_lines` non-empty lines a person would have read, rendered through a
+    /// VT100 terminal screen so styling, cursor moves, carriage-return overwrites, and
+    /// BEL- or ST-terminated OSC reports do not corrupt or split lines.
     #[must_use]
     pub fn last_text_lines(&self, max_lines: usize) -> Vec<String> {
-        let text = String::from_utf8_lossy(self.utf8_aligned_bytes());
-        let mut plain = String::with_capacity(text.len());
-        let mut chars = text.chars();
-        while let Some(ch) = chars.next() {
-            if ch != '\u{1b}' {
-                plain.push(ch);
-                continue;
+        if max_lines == 0 {
+            return Vec::new();
+        }
+        let cols = DEFAULT_PTY_COLS;
+        let rows = DEFAULT_PTY_ROWS;
+        let scrollback_capacity = max_lines.saturating_mul(4).max(256);
+        let mut parser = vt100::Parser::new(rows, cols, scrollback_capacity);
+        parser.process(self.utf8_aligned_bytes());
+
+        let mut lines = Vec::new();
+        parser.screen_mut().set_scrollback(usize::MAX);
+        let mut offset = parser.screen().scrollback();
+        let visible_rows = usize::from(rows);
+        while offset > 0 {
+            parser.screen_mut().set_scrollback(offset);
+            let take = offset.min(visible_rows);
+            for row in parser.screen().rows(0, cols).take(take) {
+                let trimmed = row.trim();
+                if !trimmed.is_empty() {
+                    lines.push(trimmed.to_owned());
+                }
             }
-            match chars.next() {
-                // CSI ends at its final byte, OSC at BEL; either one moved or restyled text.
-                Some('[') => {
-                    let _ = chars.find(|c| ('\u{40}'..='\u{7e}').contains(c));
-                    plain.push('\n');
-                }
-                Some(']') => {
-                    let _ = chars.find(|c| *c == '\u{7}');
-                }
-                _ => {}
+            offset -= take;
+        }
+        parser.screen_mut().set_scrollback(0);
+        for row in parser.screen().rows(0, cols) {
+            let trimmed = row.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_owned());
             }
         }
-        let lines: Vec<String> = plain
-            .split(['\n', '\r'])
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect();
-        lines[lines.len().saturating_sub(max_lines)..].to_vec()
+        let start = lines.len().saturating_sub(max_lines);
+        lines.split_off(start)
     }
 
     /// Returns a slice aligned to the first UTF-8 code-point boundary when the ring wrapped
     /// mid-sequence (trims at most 3 orphaned leading UTF-8 continuation bytes `0x80..=0xBF`).
+    #[must_use]
     pub fn utf8_aligned_bytes(&self) -> &[u8] {
         if !self.truncated {
             return &self.bytes;
@@ -116,13 +126,6 @@ impl RingBuffer {
         self.total_bytes_written - self.len as u64
     }
 
-    pub fn clear(&mut self) {
-        self.write_pos = 0;
-        self.len = 0;
-        self.truncated = false;
-        self.total_bytes_written = 0;
-    }
-
     /// Appends raw terminal bytes, overwriting oldest bytes once capacity is reached.
     pub fn push(&mut self, data: &[u8]) {
         if data.is_empty() {
@@ -178,5 +181,52 @@ impl RingBuffer {
             truncated: self.truncated,
             total_bytes_written: self.total_bytes_written,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_of(bytes: &[u8]) -> ReplaySnapshot {
+        ReplaySnapshot {
+            bytes: bytes.to_vec(),
+            truncated: false,
+            total_bytes_written: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn last_text_lines_preserves_sgr_styled_lines_and_strips_st_and_bel_osc() {
+        let output = concat!(
+            "\x1b]0;Window Title\x07",
+            "\x1b[31mERROR\x1b[0m: file not found\r\n",
+            "\x1b]7501;state=error:app=antigravity\x1b\\fatal: exited with 1\r\n",
+            "progress 10%\rprogress 100%\r\n",
+        );
+        assert_eq!(
+            snapshot_of(output.as_bytes()).last_text_lines(10),
+            vec![
+                "ERROR: file not found",
+                "fatal: exited with 1",
+                "progress 100%",
+            ]
+        );
+    }
+
+    #[test]
+    fn last_text_lines_reads_across_scrollback_and_respects_max_lines() {
+        use std::fmt::Write;
+
+        let mut raw = String::new();
+        for i in 1..=60 {
+            let _ = write!(raw, "line {i}\r\n");
+        }
+        let snap = snapshot_of(raw.as_bytes());
+        assert_eq!(snap.last_text_lines(0), Vec::<String>::new());
+        let last_45 = snap.last_text_lines(45);
+        assert_eq!(last_45.len(), 45);
+        assert_eq!(last_45.first().map(String::as_str), Some("line 16"));
+        assert_eq!(last_45.last().map(String::as_str), Some("line 60"));
     }
 }

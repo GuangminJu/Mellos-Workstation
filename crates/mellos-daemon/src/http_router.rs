@@ -9,7 +9,8 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
+use mellos_core::rules::unit_files::UnitText;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,7 +24,6 @@ use crate::runtime_files::{DAEMON_VERSION, MAX_SCREENSHOT_BYTES, PROTOCOL_VERSIO
 use crate::security::apply_cors_headers;
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::unit_creation::NewUnitRequest;
-use crate::workspace_loader::UnitText;
 use crate::ws_handlers::{ws_events_handler, ws_pty_handler};
 
 const DEFAULT_MESSAGE_LIMIT: u32 = 100;

@@ -1,5 +1,5 @@
 use mellos_core::data::node::{CodexAppListing, NodeId};
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 
 use crate::api_error::ApiError;
 use crate::orchestrator::{Orchestrator, node_not_found};

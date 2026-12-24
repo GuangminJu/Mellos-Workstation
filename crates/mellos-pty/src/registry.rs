@@ -10,13 +10,11 @@ use crate::spawn::SpawnSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PtyRegistryError {
-    #[error("PTY session '{id}' already exists in registry")]
-    DuplicateId { id: PtyId },
     #[error("PTY session '{id}' not found")]
     NotFound { id: PtyId },
 }
 
-/// Thread-safe registry of live ConPTY sessions shared across Studio, `--popup`, and `mellos attach`.
+/// Thread-safe registry of live ConPTY sessions shared across attached terminal clients.
 #[derive(Debug, Default)]
 pub struct PtyRegistry {
     sessions: RwLock<BTreeMap<PtyId, Arc<PtySession>>>,
@@ -41,34 +39,12 @@ impl PtyRegistry {
         Ok(session)
     }
 
-    /// Inserts a pre-spawned `PtySession`, rejecting duplicate IDs.
-    pub fn insert(&self, session: Arc<PtySession>) -> Result<(), PtyRegistryError> {
-        let mut map = self
-            .sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let id = session.id().clone();
-        if map.contains_key(&id) {
-            return Err(PtyRegistryError::DuplicateId { id });
-        }
-        map.insert(id, session);
-        Ok(())
-    }
-
     pub fn get(&self, id: &PtyId) -> Option<Arc<PtySession>> {
         let map = self
             .sessions
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(id).cloned()
-    }
-
-    pub fn list_ids(&self) -> Vec<PtyId> {
-        let map = self
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.keys().cloned().collect()
     }
 
     pub fn len(&self) -> usize {
@@ -116,5 +92,11 @@ impl PtyRegistry {
             let _ = session.shutdown();
         }
         count
+    }
+}
+
+impl Drop for PtyRegistry {
+    fn drop(&mut self) {
+        let _ = self.shutdown_all();
     }
 }

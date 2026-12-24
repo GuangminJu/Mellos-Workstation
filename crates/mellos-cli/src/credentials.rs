@@ -19,8 +19,6 @@ pub enum CredentialError {
     InvalidDaemonKey(#[from] SecretError),
     #[error("MELLOS_TOKEN cannot be empty or contain whitespace/control characters")]
     InvalidSessionToken,
-    #[error("ws-ticket cannot be empty or contain whitespace/control characters")]
-    InvalidWsTicket,
     #[error("credential cannot be encoded into an HTTP header")]
     InvalidHeaderEncoding,
     #[error(transparent)]
@@ -148,85 +146,6 @@ impl fmt::Debug for RedactedSessionToken {
 }
 
 impl Drop for RedactedSessionToken {
-    fn drop(&mut self) {
-        self.bytes.fill(0);
-        black_box(&mut self.bytes);
-    }
-}
-
-/// Redacted single-use 30-second WebSocket authentication ticket (`POST /api/v1/auth/ws-ticket`).
-///
-/// Zeroed on `Drop` and intentionally omits `Display`, `Serialize`, and plaintext getters.
-///
-/// ```compile_fail
-/// use mellos_cli::credentials::RedactedWsTicket;
-/// let ticket = RedactedWsTicket::parse("wst_0123456789abcdef").unwrap();
-/// let _ = format!("{ticket}");
-/// ```
-///
-/// ```compile_fail
-/// use mellos_cli::credentials::RedactedWsTicket;
-/// let ticket = RedactedWsTicket::parse("wst_0123456789abcdef").unwrap();
-/// let _ = serde_json::to_string(&ticket);
-/// ```
-#[derive(Clone)]
-pub struct RedactedWsTicket {
-    bytes: Vec<u8>,
-}
-
-impl RedactedWsTicket {
-    pub fn parse(raw: &str) -> Result<Self, CredentialError> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || trimmed
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err(CredentialError::InvalidWsTicket);
-        }
-        Ok(Self {
-            bytes: trimmed.as_bytes().to_vec(),
-        })
-    }
-
-    /// Percent-encodes the ticket exclusively for constructing a loopback WebSocket query parameter.
-    pub(crate) fn percent_encoded(&self) -> String {
-        use std::fmt::Write;
-
-        let mut out = String::with_capacity(self.bytes.len());
-        for &byte in &self.bytes {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                out.push(byte as char);
-            } else {
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-        out
-    }
-
-    /// Replaces any raw or percent-encoded occurrence of this ticket in a diagnostic string.
-    pub(crate) fn redact_in_text(&self, text: &str) -> String {
-        let mut sanitized = text.to_owned();
-        if let Ok(raw) = std::str::from_utf8(&self.bytes)
-            && !raw.is_empty()
-        {
-            sanitized = sanitized.replace(raw, "[REDACTED]");
-        }
-        let encoded = self.percent_encoded();
-        if !encoded.is_empty() {
-            sanitized = sanitized.replace(&encoded, "[REDACTED]");
-        }
-        sanitized
-    }
-}
-
-impl fmt::Debug for RedactedWsTicket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RedactedWsTicket([REDACTED])")
-    }
-}
-
-impl Drop for RedactedWsTicket {
     fn drop(&mut self) {
         self.bytes.fill(0);
         black_box(&mut self.bytes);

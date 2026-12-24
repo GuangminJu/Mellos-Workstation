@@ -9,7 +9,10 @@ use mellos_core::data::tree::TreeTopology;
 use mellos_core::parse::node_parser::{parse_node_toml, render_node_toml};
 use mellos_core::parse::project_parser::parse_project_toml;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
-use mellos_core::rules::unit_files::{UnitFiles, unit_files};
+pub use mellos_core::rules::unit_files::UnitText;
+use mellos_core::rules::unit_files::{
+    MELLOS_DIR_NAME, NODE_TOML_FILE_NAME, PROJECT_TOML_FILE_NAME, UnitFiles, unit_files,
+};
 use thiserror::Error;
 
 use crate::dto::UnmanagedDirDto;
@@ -71,7 +74,7 @@ pub fn load_workspace_from_disk(
     repo_root: &RepoRoot,
 ) -> Result<LoadedWorkspaceConfig, WorkspaceLoadError> {
     let root_path = PathBuf::from(repo_root.as_str());
-    let project_path = root_path.join(".mellos").join("project.toml");
+    let project_path = root_path.join(MELLOS_DIR_NAME).join(PROJECT_TOML_FILE_NAME);
     if !project_path.exists() {
         return Err(WorkspaceLoadError::MissingProjectToml {
             path: project_path.display().to_string(),
@@ -114,8 +117,8 @@ fn scan_directory_recursive(
     rel_dir: &RelDirPath,
     found: &mut ScannedUnits,
 ) -> Result<(), WorkspaceLoadError> {
-    let mellos_dir = abs_dir.join(".mellos");
-    let node_toml_path = mellos_dir.join("node.toml");
+    let mellos_dir = abs_dir.join(MELLOS_DIR_NAME);
+    let node_toml_path = mellos_dir.join(NODE_TOML_FILE_NAME);
 
     if node_toml_path.exists() {
         let node =
@@ -194,32 +197,6 @@ fn read_text(path: &Path) -> Result<String, WorkspaceLoadError> {
     })
 }
 
-/// The free texts a unit keeps in its `.mellos` directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnitText {
-    /// What the unit is responsible for; the units below it are shown it too.
-    Charter,
-    /// What is asked of the unit itself; no other unit is shown it.
-    Instructions,
-}
-
-impl UnitText {
-    #[must_use]
-    pub fn file_name(self) -> &'static str {
-        match self {
-            Self::Charter => "CHARTER.md",
-            Self::Instructions => "INSTRUCTIONS.md",
-        }
-    }
-
-    #[must_use]
-    pub fn is_file_name(name: &str) -> bool {
-        [Self::Charter, Self::Instructions]
-            .iter()
-            .any(|text| text.file_name() == name)
-    }
-}
-
 fn read_unit_text(path: &Path) -> Result<Option<String>, WorkspaceLoadError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text).filter(|text| !text.trim().is_empty())),
@@ -246,13 +223,16 @@ pub fn write_unit_files(
 /// Replaces `<unit dir>/.mellos/node.toml` with what `node` says now.
 pub fn write_node_toml(repo_root: &RepoRoot, node: &ManagedNode) -> Result<(), RuntimeFileError> {
     atomic_write_bytes(
-        &node_mellos_dir(repo_root, node.dir()).join("node.toml"),
+        &node_mellos_dir(repo_root, node.dir()).join(NODE_TOML_FILE_NAME),
         render_node_toml(node).as_bytes(),
     )
 }
 
 fn write_unit_files_to(mellos_dir: &Path, files: &UnitFiles) -> Result<(), RuntimeFileError> {
-    atomic_write_bytes(&mellos_dir.join("node.toml"), files.node_toml.as_bytes())?;
+    atomic_write_bytes(
+        &mellos_dir.join(NODE_TOML_FILE_NAME),
+        files.node_toml.as_bytes(),
+    )?;
     atomic_write_bytes(
         &mellos_dir.join(UnitText::Charter.file_name()),
         files.charter_md.as_bytes(),
@@ -262,9 +242,9 @@ fn write_unit_files_to(mellos_dir: &Path, files: &UnitFiles) -> Result<(), Runti
 pub fn node_mellos_dir(repo_root: &RepoRoot, dir: &RelDirPath) -> PathBuf {
     let base = PathBuf::from(repo_root.as_str());
     if dir.is_root() {
-        base.join(".mellos")
+        base.join(MELLOS_DIR_NAME)
     } else {
-        base.join(dir.as_str()).join(".mellos")
+        base.join(dir.as_str()).join(MELLOS_DIR_NAME)
     }
 }
 

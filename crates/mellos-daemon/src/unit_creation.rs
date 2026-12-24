@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::rules::unit_files::derive_node_id_from_dir;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -55,12 +56,9 @@ impl Orchestrator {
                     owner.owner_id
                 )));
             }
-            let derived = derive_node_id_from_dir(&dir);
-            let id = if tree.get(&derived).is_some() {
-                generated_node_id()
-            } else {
-                derived
-            };
+            let id = derive_node_id_from_dir(&dir)
+                .filter(|derived| tree.get(derived).is_none())
+                .unwrap_or_else(generated_node_id);
             Ok((
                 ws.repo_root.clone(),
                 ManagedNode::new(id, display_name, dir.clone(), agent),
@@ -96,41 +94,9 @@ fn refused(message: String) -> ApiError {
     ApiError::unprocessable(ApiErrorCode::TopologyValidationFailed, message, json!({}))
 }
 
-/// The directory's path in lower-case kebab segments, e.g. `Source/GameCore` gives
-/// `source/game-core`. A path with no ASCII letters or digits gives a generated id.
-fn derive_node_id_from_dir(dir: &RelDirPath) -> NodeId {
-    let segments: Vec<String> = dir
-        .segments()
-        .map(slugify_segment)
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    NodeId::parse(&segments.join("/")).unwrap_or_else(|_| generated_node_id())
-}
-
 fn generated_node_id() -> NodeId {
     let id = generate_prefixed_id("unit")
         .to_ascii_lowercase()
         .replace('_', "-");
     NodeId::parse(&id).expect("a generated id is a valid node id")
-}
-
-fn slugify_segment(seg: &str) -> String {
-    let mut out = String::new();
-    let mut prev_lower = false;
-    for ch in seg.chars() {
-        if ch.is_ascii_uppercase() {
-            if prev_lower && !out.ends_with('-') {
-                out.push('-');
-            }
-            out.push(ch.to_ascii_lowercase());
-            prev_lower = false;
-        } else if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_lower = ch.is_ascii_lowercase();
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-            prev_lower = false;
-        }
-    }
-    out.trim_matches('-').to_owned()
 }

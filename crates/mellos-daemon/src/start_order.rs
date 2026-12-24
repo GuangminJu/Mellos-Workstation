@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use mellos_core::data::node::NodeId;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 use tokio::sync::OwnedMutexGuard;
 
 type Turn = Arc<tokio::sync::Mutex<()>>;

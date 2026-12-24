@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use mellos_core::data::node::AgentKind;
 
 use crate::adapter::{
-    AdapterError, AgentAdapter, BriefFile, CallPath, LaunchPlan, LaunchRequest, LaunchSpec,
-    SecretEnvVar, SessionStartMode, TerminalLaunch,
+    AdapterError, AgentAdapter, BriefFile, CallPath, InputReadiness, LaunchPlan, LaunchRequest,
+    LaunchSpec, SecretEnvVar, SessionStartMode, TerminalLaunch,
 };
 use crate::agent_files::{folder_key, read_json};
 
@@ -74,6 +74,19 @@ impl Default for AgyAdapter {
 }
 
 impl AgyAdapter {
+    #[must_use]
+    pub const fn new(program: PathBuf, home: Option<PathBuf>) -> Self {
+        Self { program, home }
+    }
+
+    #[must_use]
+    pub fn with_home(home: PathBuf) -> Self {
+        Self {
+            program: PathBuf::from("agy"),
+            home: Some(home),
+        }
+    }
+
     fn last_conversation(&self, working_dir: &Path) -> Option<String> {
         let record = self
             .home
@@ -81,6 +94,32 @@ impl AgyAdapter {
             .join(".gemini/antigravity-cli/cache/last_conversations.json");
         agy_conversation_of(&read_json(&record)?, working_dir)
     }
+}
+
+/// Whether `agy`'s input line is ready to accept typed text: the row holding the cursor has
+/// text on it (the prompt), and the row directly above the input box's upper `─` edge does not
+/// show `agy`'s conversation-loading indicator (`Loading conv`).
+///
+/// Only the single row directly above the box's upper edge counts, because the conversation
+/// above it may hold arbitrary text.
+#[must_use]
+pub fn is_input_line_ready<S: AsRef<str>>(rows: &[S], cursor_row: usize) -> bool {
+    if rows
+        .get(cursor_row)
+        .is_none_or(|row| row.as_ref().trim().is_empty())
+    {
+        return false;
+    }
+    let above_box = rows[..cursor_row]
+        .iter()
+        .rposition(|row| is_box_edge(row.as_ref()))
+        .and_then(|edge| rows[..edge].last());
+    !above_box.is_some_and(|row| row.as_ref().contains(LOADING))
+}
+
+fn is_box_edge(row: &str) -> bool {
+    let row = row.trim();
+    !row.is_empty() && row.chars().all(|ch| ch == '─')
 }
 
 /// The conversation that `last_conversations`, `agy`'s record of them, has for exactly
@@ -166,7 +205,7 @@ impl AgentAdapter for AgyAdapter {
             ),
             starts_at_prompt: true,
             call_path: CallPath::Typed {
-                loading: Some(LOADING),
+                readiness: InputReadiness::AgyInputLine,
             },
             starts_alone: true,
         }))

@@ -11,7 +11,6 @@ use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_pty::protocol::PtyId;
 use mellos_pty::session::PtySession;
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
 use mellos_store::inbox::InboxSeq;
@@ -50,15 +49,31 @@ impl Orchestrator {
         brief_to_tell: Option<QueuedMessage>,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
+        let mut shutdown = self.subscribe_shutdown();
+        if self.is_stopping() {
+            return Err("mellosd is stopping".to_owned());
+        }
         let start_turn = if launch.starts_alone {
-            Some(self.start_order.alone().await)
+            tokio::select! {
+                turn = self.start_order.alone() => Some(turn),
+                _ = shutdown.wait_for(|&stopped| stopped) => {
+                    return Err("mellosd is stopping".to_owned());
+                }
+            }
         } else {
             None
         };
+        if self.is_stopping() {
+            return Err("mellosd is stopping".to_owned());
+        }
         let terminal = self
             .pty_registry
             .spawn_session(&build_spawn_spec(&launch.spec, &self.mellos_bin)?)
             .map_err(|err| err.to_string())?;
+        if self.is_stopping() {
+            let _ = self.pty_registry.shutdown_session(terminal.id());
+            return Err("mellosd is stopping".to_owned());
+        }
         // A message typed into a choice screen in front of the prompt answers that screen.
         let awaits_start = !launch.starts_at_prompt;
         self.terminal_mailboxes.open(
@@ -89,42 +104,74 @@ impl Orchestrator {
         on_said: impl Fn(InboxSeq) + Send + Sync + 'static,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
+        let mut shutdown = self.subscribe_shutdown();
+        if self.is_stopping() {
+            return Err("mellosd is stopping".to_owned());
+        }
         if let Some(index) = launch.private_index() {
-            let _building = self.building_codex_index.lock().await;
-            codex_private_index::ensure_built(index, &self.mellos_bin).await?;
+            let _building = tokio::select! {
+                guard = self.building_codex_index.lock() => guard,
+                _ = shutdown.wait_for(|&stopped| stopped) => {
+                    return Err("mellosd is stopping".to_owned());
+                }
+            };
+            codex_private_index::ensure_built(
+                index,
+                &self.mellos_bin,
+                &self.auxiliary_ptys,
+                shutdown.clone(),
+            )
+            .await?;
+        }
+        if self.is_stopping() {
+            return Err("mellosd is stopping".to_owned());
         }
         let token = generate_secret_hex_256().map_err(|err| err.to_string())?;
         let token_sha256_hex = encode_hex_lower(&Sha256::digest(token.as_bytes()));
         let (server_spec, terminal_launch) = launch
             .secured_with(&token, &token_sha256_hex)
             .map_err(|err| err.to_string())?;
-        let server = PtySession::spawn(
-            PtyId::next_generated(),
-            &build_spawn_spec(&server_spec, &self.mellos_bin)?,
-        )
-        .map_err(|err| err.to_string())?;
-
-        let opened = async {
-            let address = server_address(&server, SERVER_READY_LATEST).await?;
-            let mut thread = CodexThread::open(&address, &token, conversation).await?;
-            thread.say(&brief.rendered).await?;
-            Ok::<_, CodexThreadError>((address, thread))
+        let server = self
+            .auxiliary_ptys
+            .spawn_session(&build_spawn_spec(&server_spec, &self.mellos_bin)?)
+            .map_err(|err| err.to_string())?;
+        if self.is_stopping() {
+            if self.auxiliary_ptys.shutdown_session(server.id()).is_err() {
+                let _ = server.shutdown();
+            }
+            return Err("mellosd is stopping".to_owned());
         }
-        .await;
-        let terminal = opened
-            .map_err(|err| err.to_string())
-            .and_then(|(address, thread)| {
-                let spec = terminal_launch.showing(&address, thread.id());
-                let terminal = self
-                    .pty_registry
-                    .spawn_session(&build_spawn_spec(&spec, &self.mellos_bin)?)
-                    .map_err(|err| err.to_string())?;
-                Ok((terminal, thread))
-            });
+
+        let opened = tokio::select! {
+            res = async {
+                let address = server_address(&server, SERVER_READY_LATEST).await?;
+                let mut thread = CodexThread::open(&address, &token, conversation).await?;
+                thread.say(&brief.rendered).await?;
+                Ok::<_, CodexThreadError>((address, thread))
+            } => res.map_err(|err| err.to_string()),
+            _ = shutdown.wait_for(|&stopped| stopped) => Err("mellosd is stopping".to_owned()),
+        };
+        let terminal = opened.and_then(|(address, thread)| {
+            if self.is_stopping() {
+                return Err("mellosd is stopping".to_owned());
+            }
+            let spec = terminal_launch.showing(&address, thread.id());
+            let terminal = self
+                .pty_registry
+                .spawn_session(&build_spawn_spec(&spec, &self.mellos_bin)?)
+                .map_err(|err| err.to_string())?;
+            if self.is_stopping() {
+                let _ = self.pty_registry.shutdown_session(terminal.id());
+                return Err("mellosd is stopping".to_owned());
+            }
+            Ok((terminal, thread))
+        });
         let (terminal, thread) = match terminal {
             Ok(started) => started,
             Err(reason) => {
-                let _ = server.shutdown();
+                if self.auxiliary_ptys.shutdown_session(server.id()).is_err() {
+                    let _ = server.shutdown();
+                }
                 return Err(reason);
             }
         };
@@ -132,6 +179,7 @@ impl Orchestrator {
             CodexPrograms {
                 terminal: Arc::clone(&terminal),
                 server,
+                auxiliary_ptys: Arc::clone(&self.auxiliary_ptys),
             },
             thread,
             on_said,

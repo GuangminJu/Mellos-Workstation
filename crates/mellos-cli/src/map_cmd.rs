@@ -7,12 +7,17 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
 use clap::ValueEnum;
-use mellos_adapters::adapter::UNIT_DIR_ENV;
-use mellos_adapters::building_practice::BuildingPractice;
+use mellos_core::data::daemon_location::UNIT_DIR_ENV;
+use mellos_core::data::practice_layout::PracticeLayout;
 use serde_json::{Value, json};
 use thiserror::Error;
+
+pub const DEFAULT_MAP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The server's tools that read or change a map. Its others open a pane on the person's screen
 /// and choose when an agent draws maps, which the session brief says.
@@ -57,12 +62,26 @@ pub enum MapError {
     InputNotJson(serde_json::Error),
     #[error("cannot run the map server with `node`: {0}")]
     Server(#[from] std::io::Error),
-    #[error("the map server ended without an answer")]
-    NoAnswer,
-    #[error("the map server's answer is not understood: {0}")]
-    Answer(String),
+    #[error("the map server ended without an answer{}", format_stderr(.stderr))]
+    NoAnswer { stderr: String },
+    #[error(
+        "the map server did not answer within {timeout_ms}ms{}",
+        format_stderr(.stderr)
+    )]
+    TimedOut { timeout_ms: u128, stderr: String },
+    #[error("the map server's answer is not understood: {detail}{}", format_stderr(.stderr))]
+    Answer { detail: String, stderr: String },
     #[error("{0}")]
     Refused(String),
+}
+
+fn format_stderr(stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!(" (stderr: {trimmed})")
+    }
 }
 
 /// `-` is the standard input. PowerShell can put a byte order mark in front of what it pipes.
@@ -86,7 +105,10 @@ fn read_input(input: Option<&Path>) -> Result<Value, MapError> {
 fn answer_text(result: &Value) -> Result<String, MapError> {
     let text = result["content"][0]["text"]
         .as_str()
-        .ok_or_else(|| MapError::Answer(result.to_string()))?;
+        .ok_or_else(|| MapError::Answer {
+            detail: result.to_string(),
+            stderr: String::new(),
+        })?;
     if result["isError"] == true {
         return Err(MapError::Refused(text.to_owned()));
     }
@@ -97,7 +119,26 @@ fn answer_text(result: &Value) -> Result<String, MapError> {
         .join("\n"))
 }
 
-struct MapServer(Child);
+enum ReadOutcome {
+    Answered(Value),
+    Refused(String),
+    NoAnswer,
+    BadAnswer(String),
+    Io(std::io::Error),
+}
+
+struct MapServer {
+    child: Child,
+}
+
+impl Drop for MapServer {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
 
 impl MapServer {
     fn start(program: &Path, unit_dir: &Path) -> Result<Self, MapError> {
@@ -107,35 +148,139 @@ impl MapServer {
             .env("MELLOS_MAPPING_CWD", unit_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
-        Ok(Self(child))
+        Ok(Self { child })
+    }
+
+    fn finish_and_collect_stderr(
+        mut self,
+        stdout_handle: thread::JoinHandle<()>,
+        stderr_handle: thread::JoinHandle<String>,
+        force_kill: bool,
+    ) -> String {
+        if force_kill {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        let _ = stdout_handle.join();
+        stderr_handle.join().unwrap_or_default()
     }
 
     /// Says `messages`, the last of them a request, and returns what the server answers to it.
-    fn ask(mut self, messages: &[Value]) -> Result<Value, MapError> {
-        let id = &messages.last().ok_or(MapError::NoAnswer)?["id"];
-        let mut stdin = self.0.stdin.take().ok_or(MapError::NoAnswer)?;
+    fn ask(self, messages: &[Value]) -> Result<Value, MapError> {
+        self.ask_with_timeout(messages, DEFAULT_MAP_TIMEOUT)
+    }
+
+    fn ask_with_timeout(
+        mut self,
+        messages: &[Value],
+        timeout: Duration,
+    ) -> Result<Value, MapError> {
+        let expected_id = messages.last().ok_or_else(|| MapError::NoAnswer {
+            stderr: String::new(),
+        })?["id"]
+            .clone();
+        let mut stdin = self.child.stdin.take().ok_or_else(|| MapError::NoAnswer {
+            stderr: String::new(),
+        })?;
+        let stdout = self.child.stdout.take().ok_or_else(|| MapError::NoAnswer {
+            stderr: String::new(),
+        })?;
+        let stderr = self.child.stderr.take().ok_or_else(|| MapError::NoAnswer {
+            stderr: String::new(),
+        })?;
+
+        let stderr_handle = thread::spawn(move || {
+            let mut buf = String::new();
+            let mut reader = stderr;
+            let _ = reader.read_to_string(&mut buf);
+            buf
+        });
+
+        let (tx, rx) = mpsc::sync_channel::<ReadOutcome>(1);
+        let stdout_handle = thread::spawn(move || {
+            let outcome = read_until_response(stdout, &expected_id);
+            let _ = tx.send(outcome);
+        });
+
         for message in messages {
-            writeln!(stdin, "{message}")?;
-        }
-        let stdout = self.0.stdout.take().ok_or(MapError::NoAnswer)?;
-        let mut answer = Err(MapError::NoAnswer);
-        for line in BufReader::new(stdout).lines() {
-            let mut message: Value =
-                serde_json::from_str(&line?).map_err(|err| MapError::Answer(err.to_string()))?;
-            if message["id"] == *id {
-                answer = match message["error"]["message"].as_str() {
-                    Some(refusal) => Err(MapError::Refused(refusal.to_owned())),
-                    None => Ok(message["result"].take()),
-                };
-                break;
+            if let Err(err) = writeln!(stdin, "{message}") {
+                drop(stdin);
+                let stderr_text =
+                    self.finish_and_collect_stderr(stdout_handle, stderr_handle, true);
+                if !stderr_text.trim().is_empty() {
+                    return Err(MapError::NoAnswer {
+                        stderr: stderr_text,
+                    });
+                }
+                return Err(MapError::Server(err));
             }
         }
+        let _ = stdin.flush();
+
+        let received = rx.recv_timeout(timeout);
         // The server ends when its input does.
         drop(stdin);
-        self.0.wait()?;
-        answer
+
+        match received {
+            Ok(ReadOutcome::Answered(value)) => {
+                let _ = self.finish_and_collect_stderr(stdout_handle, stderr_handle, false);
+                Ok(value)
+            }
+            Ok(ReadOutcome::Refused(reason)) => {
+                let _ = self.finish_and_collect_stderr(stdout_handle, stderr_handle, false);
+                Err(MapError::Refused(reason))
+            }
+            Ok(ReadOutcome::NoAnswer) | Err(RecvTimeoutError::Disconnected) => {
+                let stderr_text =
+                    self.finish_and_collect_stderr(stdout_handle, stderr_handle, true);
+                Err(MapError::NoAnswer {
+                    stderr: stderr_text,
+                })
+            }
+            Ok(ReadOutcome::BadAnswer(detail)) => {
+                let stderr_text =
+                    self.finish_and_collect_stderr(stdout_handle, stderr_handle, true);
+                Err(MapError::Answer {
+                    detail,
+                    stderr: stderr_text,
+                })
+            }
+            Ok(ReadOutcome::Io(err)) => {
+                let _ = self.finish_and_collect_stderr(stdout_handle, stderr_handle, true);
+                Err(MapError::Server(err))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let stderr_text =
+                    self.finish_and_collect_stderr(stdout_handle, stderr_handle, true);
+                Err(MapError::TimedOut {
+                    timeout_ms: timeout.as_millis(),
+                    stderr: stderr_text,
+                })
+            }
+        }
     }
+}
+
+fn read_until_response<R: Read>(stdout: R, expected_id: &Value) -> ReadOutcome {
+    for line in BufReader::new(stdout).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(err) => return ReadOutcome::Io(err),
+        };
+        let mut message: Value = match serde_json::from_str(&line) {
+            Ok(parsed) => parsed,
+            Err(err) => return ReadOutcome::BadAnswer(err.to_string()),
+        };
+        if message["id"] == *expected_id {
+            return match message["error"]["message"].as_str() {
+                Some(refusal) => ReadOutcome::Refused(refusal.to_owned()),
+                None => ReadOutcome::Answered(message["result"].take()),
+            };
+        }
+    }
+    ReadOutcome::NoAnswer
 }
 
 fn conversation(request: &str, params: &Value) -> [Value; 3] {
@@ -150,12 +295,21 @@ fn conversation(request: &str, params: &Value) -> [Value; 3] {
     ]
 }
 
+fn map_server_path_beside(cli_exe: &Path) -> Result<PathBuf, MapError> {
+    let server = PracticeLayout::beside(cli_exe).map_server_path();
+    if server.is_file() {
+        Ok(server)
+    } else {
+        Err(MapError::NotInstalled)
+    }
+}
+
 fn server_for_this_unit(cli_exe: &Path) -> Result<MapServer, MapError> {
     let unit_dir = std::env::var_os(UNIT_DIR_ENV)
         .map(PathBuf::from)
         .ok_or(MapError::NotInAUnit)?;
-    let practice = BuildingPractice::beside(cli_exe)?.ok_or(MapError::NotInstalled)?;
-    MapServer::start(practice.map_server(), &unit_dir)
+    let server = map_server_path_beside(cli_exe)?;
+    MapServer::start(&server, &unit_dir)
 }
 
 pub fn call_map_tool(
@@ -178,7 +332,10 @@ pub fn describe_map_tool(cli_exe: &Path, tool: MapTool) -> Result<Value, MapErro
         .map(|listed| {
             json!({ "description": listed["description"], "input_schema": listed["inputSchema"] })
         })
-        .ok_or_else(|| MapError::Answer(format!("it has no tool {}", tool.server_name())))
+        .ok_or_else(|| MapError::Answer {
+            detail: format!("it has no tool {}", tool.server_name()),
+            stderr: String::new(),
+        })
 }
 
 #[cfg(test)]
@@ -203,5 +360,96 @@ mod tests {
             answer_text(&answer).expect_err("refused").to_string(),
             "CONFLICT"
         );
+    }
+
+    #[test]
+    fn read_input_handles_missing_path_and_strips_utf8_bom() {
+        assert_eq!(read_input(None).expect("empty object"), json!({}));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("input.json");
+        std::fs::write(&file, "\u{feff}{\"page\":\"core\"}").expect("write");
+        assert_eq!(
+            read_input(Some(&file)).expect("parsed"),
+            json!({ "page": "core" })
+        );
+    }
+
+    #[test]
+    fn map_server_path_requires_an_installed_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cli_exe = dir.path().join("mellos.exe");
+        assert!(matches!(
+            map_server_path_beside(&cli_exe),
+            Err(MapError::NotInstalled)
+        ));
+
+        let expected = PracticeLayout::beside(&cli_exe).map_server_path();
+        std::fs::create_dir_all(expected.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&expected, "// server").expect("write");
+        assert_eq!(map_server_path_beside(&cli_exe).expect("found"), expected);
+    }
+
+    #[cfg(windows)]
+    fn spawn_cmd(script: &str, env: Option<(&str, &str)>) -> MapServer {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some((key, val)) = env {
+            cmd.env(key, val);
+        }
+        let child = cmd.spawn().expect("spawn cmd");
+        MapServer { child }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn server_returns_matching_response_captures_stderr_and_times_out() {
+        let server = spawn_cmd(
+            "echo %MELLOS_TEST_REPLY%",
+            Some((
+                "MELLOS_TEST_REPLY",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#,
+            )),
+        );
+        let reply = server
+            .ask_with_timeout(
+                &conversation("tools/list", &json!({})),
+                Duration::from_secs(5),
+            )
+            .expect("reply");
+        assert_eq!(reply, json!({ "ok": true }));
+
+        let crashing = spawn_cmd("echo fatal boom 1>&2 & exit /b 1", None);
+        let err = crashing
+            .ask_with_timeout(
+                &conversation("tools/list", &json!({})),
+                Duration::from_secs(5),
+            )
+            .expect_err("no answer");
+        assert!(matches!(err, MapError::NoAnswer { .. }));
+        assert!(
+            err.to_string().contains("fatal boom"),
+            "expected stderr in error, got: {err}"
+        );
+
+        let hanging = MapServer {
+            child: Command::new("findstr")
+                .arg("^__mellos_never_matches__$")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn findstr"),
+        };
+        let err = hanging
+            .ask_with_timeout(
+                &conversation("tools/list", &json!({})),
+                Duration::from_millis(120),
+            )
+            .expect_err("timeout");
+        assert!(matches!(err, MapError::TimedOut { .. }));
     }
 }

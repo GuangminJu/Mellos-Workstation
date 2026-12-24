@@ -87,7 +87,7 @@ fn subordinate_terminal_tools() -> Vec<ToolDescriptor> {
         ToolDescriptor {
             name: "press_keys",
             command: "mellos press-keys --to <unit> --keys <key>...",
-            description: "Press keys in the terminal of one of your direct subordinates, to answer a screen that waits for a choice. A key is enter, esc, tab, space, up, down, left, right, or one character.",
+            description: "Press keys in the terminal of one of your direct subordinates, to answer a screen that waits for a choice or give its program a command. Each item is enter, esc, tab, space, up, down, left, right, or text to type (letters, digits, punctuation marks and spaces).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -139,6 +139,19 @@ fn own_unit_tools() -> Vec<ToolDescriptor> {
                     "mission": { "type": "string" }
                 },
                 "required": ["rel_dir", "display_name", "agent", "mission"]
+            }),
+        },
+        ToolDescriptor {
+            name: "set_agent",
+            command: "mellos set-agent --to <unit> --agent <agent>",
+            description: "Change which agent runs one of your direct subordinates. One that is running is restarted with the new agent in a new conversation.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 },
+                    "agent": { "type": "string", "minLength": 1 }
+                },
+                "required": ["to", "agent"]
             }),
         },
         ToolDescriptor {

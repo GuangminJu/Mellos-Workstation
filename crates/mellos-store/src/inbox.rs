@@ -1,8 +1,9 @@
 use mellos_core::data::node::NodeId;
+use mellos_core::data::workspace::WorkspaceId;
 use rusqlite::{Connection, params};
 
+use crate::db::run_in_savepoint;
 use crate::error::StoreError;
-use crate::workspaces::WorkspaceId;
 
 /// The place of one message in the inboxes; a later message has a higher one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -107,11 +108,16 @@ impl<'conn> InboxRepository<'conn> {
 
     /// Takes out messages their reader now has.
     pub fn remove(&self, read: &[InboxSeq]) -> Result<(), StoreError> {
-        let mut stmt = self.conn.prepare("DELETE FROM inbox WHERE seq = ?1")?;
-        for seq in read {
-            stmt.execute([seq.0])?;
+        if read.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        run_in_savepoint(self.conn, || {
+            let mut stmt = self.conn.prepare("DELETE FROM inbox WHERE seq = ?1")?;
+            for seq in read {
+                stmt.execute([seq.0])?;
+            }
+            Ok(())
+        })
     }
 }
 

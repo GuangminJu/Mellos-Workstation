@@ -8,7 +8,7 @@ use mellos_core::data::daemon_location::{
 use mellos_core::data::language::{BossLanguage, UnsupportedLanguage};
 use mellos_core::data::secret::DaemonKey;
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

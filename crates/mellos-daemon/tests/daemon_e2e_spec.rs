@@ -10,12 +10,12 @@ use mellos_adapters::generic::{CustomAgentRegistry, CustomAgentSpec};
 use mellos_core::data::node::{CustomAgentName, NodeId};
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_daemon::id_gen::generate_prefixed_id;
 use mellos_daemon::security::{AgentPrincipal, HEADER_MELLOS_KEY};
 use mellos_daemon::server::{DaemonHandle, DaemonOptions, start_daemon};
 use mellos_store::db::StoreConnection;
 use mellos_store::sessions::{SessionRecord, SessionRepository};
-use mellos_store::workspaces::WorkspaceId;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -605,6 +605,11 @@ async fn a_message_sent_during_the_emergency_stop_waits_for_its_release() {
     assert_eq!(engaged["active"], true);
     assert_eq!(engaged["reason"], "wrong branch");
 
+    let ticket = fx.fetch_ws_ticket().await;
+    let (mut events, _) = connect_async(format!("{}/ws/events?ticket={ticket}", fx.ws_base_url()))
+        .await
+        .expect("connect ws/events");
+
     let game_core_token = fx.issue_agent_token("source/game-core");
     call_agent_tool(
         &fx,
@@ -613,7 +618,16 @@ async fn a_message_sent_during_the_emergency_stop_waits_for_its_release() {
         json!({ "body": "WHICH_BRANCH_DO_I_USE" }),
     )
     .await;
-    assert_eq!(fx.node("source").await["runtime_state"], "Dormant");
+    let dormant_source = fx.node("source").await;
+    assert_eq!(dormant_source["runtime_state"], "Dormant");
+    assert_eq!(
+        dormant_source["queued_terminal_messages"], 1,
+        "a dormant unit must still show messages waiting in its stored inbox"
+    );
+    let runtime_event = wait_for_ws_event_type(&mut events, "NodeRuntimeChanged").await;
+    assert_eq!(runtime_event["event"]["node_id"], "source");
+    assert_eq!(runtime_event["event"]["queued_terminal_messages"], 1);
+    let _ = events.close(None).await;
     let listed = fx.get_json("messages").await;
     assert_eq!(listed["messages"][0]["body"], "WHICH_BRANCH_DO_I_USE");
 
@@ -835,6 +849,163 @@ async fn the_files_on_disk_take_effect_by_themselves_and_a_bad_file_keeps_the_ru
     assert_eq!(audio["display_name"], "Sound");
 
     fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn sending_to_a_running_unit_emits_node_runtime_changed_with_incremented_queue() {
+    let mut fx = boot_fixture().await;
+    fx.send_json(
+        reqwest::Method::POST,
+        "nodes/source%2Fgame-core/wake",
+        json!({}),
+    )
+    .await;
+    fx.send_json(
+        reqwest::Method::POST,
+        "nodes/source%2Fgame-core/confirm-terminal-ready",
+        json!({}),
+    )
+    .await;
+    // Drain the opening brief so queued_terminal_messages starts at 0.
+    let game_core_token = fx.issue_agent_token("source/game-core");
+    let _ = call_agent_tool(&fx, &game_core_token, "inbox", json!({})).await;
+    assert_eq!(
+        fx.node("source/game-core").await["queued_terminal_messages"],
+        0
+    );
+
+    let ticket = fx.fetch_ws_ticket().await;
+    let (mut events, _) = connect_async(format!("{}/ws/events?ticket={ticket}", fx.ws_base_url()))
+        .await
+        .expect("connect ws/events");
+
+    let source_token = fx.issue_agent_token("source");
+    call_agent_tool(
+        &fx,
+        &source_token,
+        "tell_subordinate",
+        json!({ "to": "source/game-core", "body": "PING_LIVE_QUEUE" }),
+    )
+    .await;
+
+    let runtime_event = wait_for_ws_event_type(&mut events, "NodeRuntimeChanged").await;
+    assert_eq!(runtime_event["event"]["node_id"], "source/game-core");
+    assert_eq!(runtime_event["event"]["queued_terminal_messages"], 1);
+    let _ = events.close(None).await;
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn config_watcher_reloads_both_open_workspaces_when_changed_together() {
+    let mut fx = boot_fixture().await;
+    let second_repo = fx.root_dir.join("BGame");
+    fs::create_dir_all(&second_repo).expect("second repo");
+    init_sample_agame_repo(&second_repo);
+
+    let open_resp = fx
+        .client
+        .post(format!("{}/api/v1/workspaces/open", fx.base_url()))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({
+            "repo_root": second_repo.to_string_lossy().replace('\\', "/")
+        }))
+        .send()
+        .await
+        .expect("open second workspace");
+    assert_eq!(open_resp.status(), StatusCode::OK);
+    let open_json: Value = open_resp.json().await.expect("open json");
+    let second_ws_id = open_json["workspace"]["id"]
+        .as_str()
+        .expect("second workspace id")
+        .to_owned();
+
+    // Modify both workspaces back-to-back within the 300ms settle window.
+    write_file(
+        &fx.repo_dir.join("Source/.mellos/node.toml"),
+        &node_toml("source", "SourceAlpha"),
+    );
+    write_file(
+        &second_repo.join("Source/.mellos/node.toml"),
+        &node_toml("source", "SourceBeta"),
+    );
+
+    let first_updated = wait_for_tree(&fx, |tree| {
+        tree["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|n| n["display_name"] == "SourceAlpha"))
+    })
+    .await;
+    assert!(
+        first_updated["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .any(|n| n["id"] == "source" && n["display_name"] == "SourceAlpha")
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let tree: Value = fx
+            .client
+            .get(format!(
+                "{}/api/v1/workspaces/{second_ws_id}/tree",
+                fx.base_url()
+            ))
+            .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+            .send()
+            .await
+            .expect("second tree")
+            .json()
+            .await
+            .expect("second tree json");
+        if tree["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|n| n["display_name"] == "SourceBeta"))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "second workspace did not reload: {tree}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    fx.shutdown_daemon().await;
+}
+
+#[tokio::test]
+async fn daemon_shutdown_reclaims_auxiliary_child_processes() {
+    use mellos_pty::spawn::SpawnSpec;
+
+    let mut fx = boot_fixture().await;
+    let idle_spec = if cfg!(windows) {
+        SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+            "/Q".to_owned(),
+            "/C".to_owned(),
+            "ping -n 30 127.0.0.1 >nul".to_owned(),
+        ])
+    } else {
+        SpawnSpec::new("sleep")
+            .expect("sleep")
+            .with_args(vec!["30".to_owned()])
+    };
+    let aux_session = fx
+        .daemon
+        .as_ref()
+        .expect("daemon")
+        .orchestrator()
+        .auxiliary_ptys()
+        .spawn_session(&idle_spec)
+        .expect("spawn aux session");
+    assert!(aux_session.is_alive());
+
+    fx.shutdown_daemon().await;
+    assert!(
+        !aux_session.is_alive(),
+        "auxiliary child process must be shut down on daemon shutdown"
+    );
 }
 
 async fn wait_for_tree(fx: &TestFixture, reached: impl Fn(&Value) -> bool) -> Value {

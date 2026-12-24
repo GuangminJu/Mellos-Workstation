@@ -1,3 +1,9 @@
+use std::char::ToLowercase;
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+use std::iter::FlatMap;
+use std::str::Chars;
+
 use serde::Serialize;
 use thiserror::Error;
 
@@ -83,8 +89,35 @@ fn check_forbidden_path_chars(segment: &str) -> Result<(), PathError> {
     }
 }
 
+fn is_windows_style_root(normalized: &str) -> bool {
+    is_windows_drive_prefix(normalized) || normalized.starts_with("//")
+}
+
+fn folded_chars(text: &str) -> FlatMap<Chars<'_>, ToLowercase, fn(char) -> ToLowercase> {
+    text.chars().flat_map(char::to_lowercase)
+}
+
+enum RootKeyChars<'a> {
+    Folded(FlatMap<Chars<'a>, ToLowercase, fn(char) -> ToLowercase>),
+    Exact(Chars<'a>),
+}
+
+impl Iterator for RootKeyChars<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Folded(iter) => iter.next(),
+            Self::Exact(iter) => iter.next(),
+        }
+    }
+}
+
 /// Normalized absolute repository root path using forward slashes (`/`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+///
+/// Original casing is preserved for display and filesystem access (`as_str`), while Windows drive
+/// and UNC roots compare, order and hash case-insensitively (POSIX roots stay case-sensitive).
+#[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct RepoRoot(String);
 
@@ -158,6 +191,43 @@ impl RepoRoot {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    fn key_chars(&self) -> RootKeyChars<'_> {
+        if is_windows_style_root(&self.0) {
+            RootKeyChars::Folded(folded_chars(&self.0))
+        } else {
+            RootKeyChars::Exact(self.0.chars())
+        }
+    }
+}
+
+impl PartialEq for RepoRoot {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_chars().eq(other.key_chars())
+    }
+}
+
+impl Eq for RepoRoot {}
+
+impl Ord for RepoRoot {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key_chars().cmp(other.key_chars())
+    }
+}
+
+impl PartialOrd for RepoRoot {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Hash for RepoRoot {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for ch in self.key_chars() {
+            ch.hash(state);
+        }
+        0xff_u8.hash(state);
+    }
 }
 
 impl std::fmt::Display for RepoRoot {
@@ -200,7 +270,10 @@ fn parse_dir_segments(raw: &str) -> Result<Vec<String>, PathError> {
 }
 
 /// Normalized repository-relative directory path (`""` represents the repository root).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+///
+/// Preserves original casing in `as_str()` for display and disk access, while equality, ordering,
+/// hashing and ancestry compare case-insensitively so repositories stay unambiguous on Windows.
+#[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct RelDirPath(String);
 
@@ -259,16 +332,51 @@ impl RelDirPath {
 
     #[must_use]
     pub fn is_ancestor_of(&self, other: &Self) -> bool {
-        if self.0 == other.0 {
-            return false;
-        }
         if self.0.is_empty() {
             return !other.0.is_empty();
         }
-        other
-            .0
-            .strip_prefix(&self.0)
-            .is_some_and(|rest| rest.starts_with('/'))
+        let mut self_segments = self.segments();
+        let mut other_segments = other.segments();
+        loop {
+            match (self_segments.next(), other_segments.next()) {
+                (Some(a), Some(b)) => {
+                    if !folded_chars(a).eq(folded_chars(b)) {
+                        return false;
+                    }
+                }
+                (None, Some(_)) => return true,
+                _ => return false,
+            }
+        }
+    }
+}
+
+impl PartialEq for RelDirPath {
+    fn eq(&self, other: &Self) -> bool {
+        folded_chars(&self.0).eq(folded_chars(&other.0))
+    }
+}
+
+impl Eq for RelDirPath {}
+
+impl Ord for RelDirPath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        folded_chars(&self.0).cmp(folded_chars(&other.0))
+    }
+}
+
+impl PartialOrd for RelDirPath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Hash for RelDirPath {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for ch in folded_chars(&self.0) {
+            ch.hash(state);
+        }
+        0xff_u8.hash(state);
     }
 }
 

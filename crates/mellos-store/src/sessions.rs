@@ -2,10 +2,10 @@ use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::workspace::WorkspaceId;
 use rusqlite::{Connection, Row, params};
 
 use crate::error::StoreError;
-use crate::workspaces::WorkspaceId;
 
 /// A unit's last session: what continues it, and what it last said about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,13 +86,16 @@ impl<'conn> SessionRepository<'conn> {
         &self,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
+        at: TimestampMs,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE sessions SET runtime_state = ?1 WHERE workspace_id = ?2 AND node_id = ?3",
+            "UPDATE sessions SET runtime_state = ?1, updated_at_ms = ?2
+             WHERE workspace_id = ?3 AND node_id = ?4",
             params![
                 NodeRuntimeState::Dormant.as_str(),
+                StoreError::encode_timestamp(at, "sessions", "updated_at_ms")?,
                 workspace_id.as_str(),
-                node_id.as_str()
+                node_id.as_str(),
             ],
         )?;
         Ok(())

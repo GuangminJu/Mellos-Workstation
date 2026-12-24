@@ -1,11 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use mellos_pty::protocol::PtyId;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::attach_cmd::{AttachError, attach_pty};
 use crate::daemon_client::{
     BossDaemonClient, DaemonClientError, OpenPathRequest, OpenPathResponse, OpenedUnit,
 };
@@ -16,10 +14,6 @@ pub enum OpenError {
     InvalidPath { path: PathBuf, detail: String },
     #[error("daemon request failed: {0}")]
     Daemon(#[from] DaemonClientError),
-    #[error("daemon returned invalid pty_id '{raw}': {detail}")]
-    InvalidPtyId { raw: String, detail: String },
-    #[error("terminal attach failed: {0}")]
-    Attach(#[from] AttachError),
     #[error("the desktop app is not installed next to the CLI: no mellos-desktop.exe in '{dir}'")]
     DesktopBinaryNotFound { dir: PathBuf },
     #[error("failed to start the desktop app '{binary}': {detail}")]
@@ -30,7 +24,6 @@ pub enum OpenError {
 pub struct OpenOptions {
     pub path: PathBuf,
     pub popup: bool,
-    pub terminal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -45,10 +38,6 @@ pub enum OpenCommandOutcome {
         opened: OpenedUnit,
         launched_binary: PathBuf,
         launch_args: Vec<String>,
-    },
-    AttachedTerminal {
-        opened: OpenedUnit,
-        exit_code: Option<i32>,
     },
     UnmanagedDirectory {
         abs_path: String,
@@ -119,7 +108,7 @@ pub fn find_sibling_desktop_binary(cli_exe: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Executes `mellos open <path> [--popup] [--terminal]`.
+/// Executes `mellos open <path> [--popup]`.
 pub async fn run_open_command(
     client: &BossDaemonClient,
     options: &OpenOptions,
@@ -135,7 +124,7 @@ pub async fn run_open_command(
         OpenPathResponse::UnmanagedDirectory => {
             return Ok(OpenCommandOutcome::UnmanagedDirectory {
                 guidance: format!(
-                    "Directory '{abs_path}' is not part of a Mellos workspace yet. Run `mellos init \"{abs_path}\"` to make it one."
+                    "Directory '{abs_path}' is not part of a Mellos workspace yet. Run `mellos init \"{abs_path}\" --agent <claude|codex|agy>` to make it one."
                 ),
                 abs_path,
             });
@@ -144,18 +133,6 @@ pub async fn run_open_command(
         | OpenPathResponse::ResumedDormant(opened)
         | OpenPathResponse::StartedFresh(opened) => opened,
     };
-
-    if options.terminal {
-        let pty_id = PtyId::parse(&opened.pty_id).map_err(|err| OpenError::InvalidPtyId {
-            raw: opened.pty_id.clone(),
-            detail: err.to_string(),
-        })?;
-        let attach_result = attach_pty(client, &pty_id).await?;
-        return Ok(OpenCommandOutcome::AttachedTerminal {
-            opened,
-            exit_code: attach_result.exit_code,
-        });
-    }
 
     let launch_args = build_desktop_launch_args(&opened, options.popup);
     // A second desktop process hands its arguments to the running one and exits

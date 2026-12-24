@@ -4,8 +4,8 @@ use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::protocol::PtyId;
-use mellos_store::workspaces::WorkspaceId;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 

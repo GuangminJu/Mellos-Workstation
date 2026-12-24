@@ -1,33 +1,12 @@
 use mellos_core::data::paths::RepoRoot;
-use mellos_core::data::text::{NonEmptyText, TextError};
+use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::workspace::WorkspaceId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
 
 use crate::error::StoreError;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
-pub struct WorkspaceId(NonEmptyText);
-
-impl WorkspaceId {
-    pub fn parse(raw: &str) -> Result<Self, TextError> {
-        Ok(Self(NonEmptyText::parse(raw)?))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl std::fmt::Display for WorkspaceId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceRecord {
     pub id: WorkspaceId,
     pub name: NonEmptyText,

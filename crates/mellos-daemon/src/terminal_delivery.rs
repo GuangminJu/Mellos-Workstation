@@ -129,21 +129,14 @@ impl TerminalMailboxes {
     }
 
     /// Queues a message for `pty_id`; returns `false` when that terminal is gone.
+    ///
+    /// Does not mutate `status` directly: the delivery task is the sole writer of
+    /// `queued_messages`, so `sync_mailbox_status` detects the increment and fires
+    /// `on_status_change`.
     pub(crate) fn post(&self, pty_id: &PtyId, message: QueuedMessage) -> bool {
-        let guard = self.lock();
-        let Some(handle) = guard.get(pty_id) else {
-            return false;
-        };
-        if handle.tx.send(MailboxCommand::Enqueue(message)).is_ok() {
-            let mut st = handle
-                .status
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.queued_messages += 1;
-            true
-        } else {
-            false
-        }
+        self.lock()
+            .get(pty_id)
+            .is_some_and(|handle| handle.tx.send(MailboxCommand::Enqueue(message)).is_ok())
     }
 
     /// Keeps the messages that would set the agent working from it while the stop is `on`.
@@ -216,18 +209,21 @@ impl TerminalMailboxes {
             .map(|()| collected)
     }
 
+    /// Returns the live delivery status for `pty_id`, or `None` when that mailbox is not active.
+    #[must_use]
+    pub(crate) fn live_status(&self, pty_id: &PtyId) -> Option<TerminalDeliveryStatus> {
+        self.lock().get(pty_id).map(|handle| {
+            *handle
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+
     /// Returns the live delivery status for `pty_id` (or defaults when not active).
     #[must_use]
     pub(crate) fn status(&self, pty_id: &PtyId) -> TerminalDeliveryStatus {
-        self.lock()
-            .get(pty_id)
-            .map(|handle| {
-                *handle
-                    .status
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            })
-            .unwrap_or_default()
+        self.live_status(pty_id).unwrap_or_default()
     }
 
     pub(crate) fn close(&self, pty_id: &PtyId) {
@@ -449,4 +445,45 @@ async fn deliver(
         }
     }
     mailboxes.close(session.id());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn posting_a_message_fires_on_status_change_when_delivery_processes_it() {
+        let mailboxes = Arc::new(TerminalMailboxes::default());
+        let pty_id = PtyId::next_generated();
+        let (mut rx, status) = mailboxes.register(&pty_id, false);
+
+        let (notify_tx, mut notify_rx) = mpsc::unbounded_channel();
+        let on_change = move |next: TerminalDeliveryStatus| {
+            let _ = notify_tx.send(next);
+        };
+
+        assert!(mailboxes.post(
+            &pty_id,
+            QueuedMessage {
+                stored: None,
+                waits_out_stop: true,
+                rendered: "hello".to_owned(),
+            }
+        ));
+        // Before the delivery task processes Enqueue, post() must not have pre-mutated status.
+        assert_eq!(mailboxes.status(&pty_id).queued_messages, 0);
+
+        let mut waiting = WaitingMessages::default();
+        match rx.recv().await {
+            Some(MailboxCommand::Enqueue(msg)) => {
+                waiting.push(msg);
+                sync_mailbox_status(&status, &on_change, false, waiting.len());
+            }
+            _ => panic!("expected Enqueue command"),
+        }
+
+        let updated = notify_rx.try_recv().expect("on_status_change must fire");
+        assert_eq!(updated.queued_messages, 1);
+        assert_eq!(mailboxes.status(&pty_id).queued_messages, 1);
+    }
 }

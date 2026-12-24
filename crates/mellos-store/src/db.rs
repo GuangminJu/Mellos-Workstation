@@ -41,27 +41,12 @@ impl StoreConnection {
         &self.conn
     }
 
-    /// Makes what `change` writes appear whole or not at all.
+    /// Makes what `change` writes appear whole or not at all, including when nested.
     pub fn atomically<T>(
         &self,
         change: impl FnOnce(&Self) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let changed = change(self)?;
-        tx.commit()?;
-        Ok(changed)
-    }
-
-    #[must_use]
-    pub fn conn_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
-    pub fn journal_mode(&self) -> Result<String, StoreError> {
-        let mode: String = self
-            .conn
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        Ok(mode)
+        run_in_savepoint(&self.conn, || change(self))
     }
 
     pub fn schema_version(&self) -> Result<u32, StoreError> {
@@ -71,5 +56,43 @@ impl StoreConnection {
             |row| row.get(0),
         )?;
         Ok(version)
+    }
+}
+
+pub(crate) fn run_in_savepoint<T>(
+    conn: &Connection,
+    change: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let mut guard = SavepointGuard::begin(conn)?;
+    let changed = change()?;
+    guard.release()?;
+    Ok(changed)
+}
+
+struct SavepointGuard<'conn> {
+    conn: &'conn Connection,
+    active: bool,
+}
+
+impl<'conn> SavepointGuard<'conn> {
+    fn begin(conn: &'conn Connection) -> Result<Self, StoreError> {
+        conn.execute_batch("SAVEPOINT mellos_sp;")?;
+        Ok(Self { conn, active: true })
+    }
+
+    fn release(&mut self) -> Result<(), StoreError> {
+        self.conn.execute_batch("RELEASE SAVEPOINT mellos_sp;")?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for SavepointGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self
+                .conn
+                .execute_batch("ROLLBACK TO SAVEPOINT mellos_sp; RELEASE SAVEPOINT mellos_sp;");
+        }
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mellos_core::data::node::{AgentKind, NodeId};
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::orchestrator::{Orchestrator, node_not_found};

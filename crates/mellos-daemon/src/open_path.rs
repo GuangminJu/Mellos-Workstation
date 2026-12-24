@@ -4,9 +4,10 @@ use std::sync::Arc;
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
+use mellos_core::rules::unit_files::{MELLOS_DIR_NAME, PROJECT_TOML_FILE_NAME};
 use mellos_pty::protocol::PtyId;
-use mellos_store::workspaces::WorkspaceId;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
@@ -109,9 +110,11 @@ impl Orchestrator {
             Some(probe_path)
         };
         let Some(workspace_dir) = start.and_then(|start| {
-            start
-                .ancestors()
-                .find(|dir| dir.join(".mellos").join("project.toml").exists())
+            start.ancestors().find(|dir| {
+                dir.join(MELLOS_DIR_NAME)
+                    .join(PROJECT_TOML_FILE_NAME)
+                    .exists()
+            })
         }) else {
             return Ok(None);
         };

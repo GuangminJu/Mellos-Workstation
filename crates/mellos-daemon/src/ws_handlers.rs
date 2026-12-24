@@ -6,9 +6,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::protocol::{PtyClientControlFrame, PtyDimensions, PtyId, PtyServerControlFrame};
 use mellos_pty::session::PtySession;
-use mellos_store::workspaces::WorkspaceId;
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -187,7 +187,7 @@ async fn drive_pty_socket(socket: WebSocket, session: Arc<PtySession>) {
             inbound = stream.next() => {
                 match inbound {
                     Some(Ok(Message::Binary(data))) => {
-                        if let Err(err) = session.write_input(data.to_vec()) {
+                        if let Err(err) = session.write_user_input(data.to_vec()) {
                             let _ = send_pty_control(
                                 &mut sink,
                                 &PtyServerControlFrame::PtyError {

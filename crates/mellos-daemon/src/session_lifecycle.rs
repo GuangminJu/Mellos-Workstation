@@ -2,15 +2,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mellos_adapters::adapter::{
-    LaunchPlan, LaunchRequest, LoopbackDaemonUrl, SecretEnvVar, SessionStartMode, resolve_adapter,
+    LaunchPlan, LaunchRequest, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
+use mellos_core::data::daemon_location::LoopbackDaemonUrl;
 use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::protocol::{PtyExitInfo, PtyId};
-use mellos_store::workspaces::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -93,6 +94,13 @@ impl Orchestrator {
         req: &WakeNodeRequest,
     ) -> Result<WakeNodeResponse, ApiError> {
         let _starting = self.start_order.of_unit(workspace_id, node_id).await;
+        if self.is_stopping() {
+            return Err(ApiError::unprocessable(
+                ApiErrorCode::AgentUnavailable,
+                "mellosd is stopping",
+                json!({ "node_id": node_id.as_str() }),
+            ));
+        }
         let now = now_timestamp_ms();
         let running = self.with_workspace_mut(workspace_id, |ws| {
             let node = ws

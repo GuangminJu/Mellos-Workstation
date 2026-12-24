@@ -4,8 +4,8 @@ use mellos_core::data::identity::Envelope;
 use mellos_core::data::message::{Message, MessageContent, MessageError, MessageId};
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_store::messages::MessageRepository;
-use mellos_store::workspaces::WorkspaceId;
 use serde_json::json;
 
 use crate::api_error::{ApiError, ApiErrorCode};
@@ -77,6 +77,9 @@ impl Orchestrator {
             },
         );
         let stopped = self.with_workspace(workspace_id, |ws| Ok(ws.emergency_brake_active))?;
+        if terminal.is_none() {
+            self.publish_node_runtime_changed(workspace_id, message.to_node());
+        }
         if terminal.is_none() && !stopped {
             let orchestrator = Arc::clone(self);
             let workspace_id = workspace_id.clone();

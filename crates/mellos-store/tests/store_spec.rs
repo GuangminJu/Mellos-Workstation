@@ -4,12 +4,14 @@ use mellos_core::data::paths::RepoRoot;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_store::db::StoreConnection;
+use mellos_store::error::StoreError;
 use mellos_store::inbox::{InboxMessage, InboxRepository};
 use mellos_store::messages::MessageRepository;
 use mellos_store::migrations::CURRENT_SCHEMA_VERSION;
 use mellos_store::sessions::{SessionRecord, SessionRepository};
-use mellos_store::workspaces::{WorkspaceId, WorkspaceRecord, WorkspaceRepository};
+use mellos_store::workspaces::{WorkspaceRecord, WorkspaceRepository};
 
 fn text(raw: &str) -> NonEmptyText {
     NonEmptyText::parse(raw).unwrap()
@@ -199,4 +201,254 @@ fn a_message_the_emergency_stop_held_in_version_5_moves_to_the_inbox() {
     assert_eq!(message.from_unit, Some(node("root")));
     assert!(message.waits_out_stop);
     assert!(message.rendered.ends_with("\nstop the build"));
+}
+
+#[test]
+fn peer_messages_with_across_direction_round_trip() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let ws = seed_workspace(&store);
+    let messages = MessageRepository::new(store.conn());
+    let peer = message(
+        "msg_peer",
+        "physics",
+        "rendering",
+        MessageDirection::Across,
+        30,
+    );
+    messages.insert(&ws, &peer).unwrap();
+
+    assert_eq!(
+        messages
+            .list_recent(&ws, Some(&node("rendering")), 10)
+            .unwrap(),
+        [peer]
+    );
+}
+
+#[test]
+fn removing_inbox_messages_is_atomic_when_a_delete_fails_mid_batch() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let ws = seed_workspace(&store);
+    let inbox = InboxRepository::new(store.conn());
+    let sim = node("sim");
+    let first = inbox
+        .add(
+            &ws,
+            &sim,
+            &InboxMessage {
+                from_unit: Some(node("root")),
+                waits_out_stop: true,
+                rendered: "first".to_owned(),
+            },
+        )
+        .unwrap();
+    let second = inbox
+        .add(
+            &ws,
+            &sim,
+            &InboxMessage {
+                from_unit: Some(node("root")),
+                waits_out_stop: true,
+                rendered: "second".to_owned(),
+            },
+        )
+        .unwrap();
+
+    inbox.remove(&[]).unwrap();
+    assert_eq!(inbox.list(&ws, &sim).unwrap().len(), 2);
+
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_second_delete
+             BEFORE DELETE ON inbox
+             WHEN OLD.rendered = 'second'
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated delete failure');
+             END;",
+        )
+        .unwrap();
+
+    assert!(inbox.remove(&[first, second]).is_err());
+    let remaining: Vec<String> = inbox
+        .list(&ws, &sim)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.message.rendered)
+        .collect();
+    assert_eq!(remaining, ["first", "second"]);
+
+    store
+        .conn()
+        .execute_batch("DROP TRIGGER temp.fail_second_delete;")
+        .unwrap();
+    store
+        .atomically(|s| InboxRepository::new(s.conn()).remove(&[first, second]))
+        .unwrap();
+    assert_eq!(inbox.list(&ws, &sim).unwrap(), []);
+}
+
+#[test]
+fn atomically_rolls_back_on_error_and_supports_nested_savepoints() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let ws = seed_workspace(&store);
+    let sim = node("sim");
+    let item = |label: &str| InboxMessage {
+        from_unit: None,
+        waits_out_stop: false,
+        rendered: label.to_owned(),
+    };
+
+    // Top-level rollback discards partial writes.
+    let err: Result<(), StoreError> = store.atomically(|s| {
+        InboxRepository::new(s.conn()).add(&ws, &sim, &item("rolled_back"))?;
+        Err(StoreError::NotFound { table: "inbox" })
+    });
+    assert!(matches!(err, Err(StoreError::NotFound { table: "inbox" })));
+    assert_eq!(
+        InboxRepository::new(store.conn()).list(&ws, &sim).unwrap(),
+        []
+    );
+
+    // Nested inner rollback leaves outer writes intact so outer can commit.
+    store
+        .atomically(|outer| {
+            InboxRepository::new(outer.conn()).add(&ws, &sim, &item("outer_kept"))?;
+            let inner: Result<(), StoreError> = outer.atomically(|inner| {
+                InboxRepository::new(inner.conn()).add(&ws, &sim, &item("inner_rolled_back"))?;
+                Err(StoreError::NotFound { table: "inbox" })
+            });
+            assert!(inner.is_err());
+            InboxRepository::new(outer.conn()).add(&ws, &sim, &item("outer_after"))?;
+            Ok(())
+        })
+        .unwrap();
+    let rendered: Vec<String> = InboxRepository::new(store.conn())
+        .list(&ws, &sim)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.message.rendered)
+        .collect();
+    assert_eq!(rendered, ["outer_kept", "outer_after"]);
+
+    // Outer rollback also discards an already-released nested savepoint.
+    let outer_err: Result<(), StoreError> = store.atomically(|outer| {
+        outer.atomically(|inner| {
+            InboxRepository::new(inner.conn()).add(&ws, &sim, &item("inner_committed"))?;
+            Ok(())
+        })?;
+        Err(StoreError::NotFound { table: "inbox" })
+    });
+    assert!(outer_err.is_err());
+    let after: Vec<String> = InboxRepository::new(store.conn())
+        .list(&ws, &sim)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.message.rendered)
+        .collect();
+    assert_eq!(after, ["outer_kept", "outer_after"]);
+}
+
+#[test]
+fn mark_dormant_updates_timestamp_and_mark_running_dormant_preserves_terminal_states() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let ws = seed_workspace(&store);
+    let sessions = SessionRepository::new(store.conn());
+
+    let seed = |unit: &str, state: NodeRuntimeState, updated: u64| {
+        sessions
+            .upsert(&SessionRecord {
+                workspace_id: ws.clone(),
+                node_id: node(unit),
+                agent: AgentKind::Agy,
+                session_id: None,
+                runtime_state: state,
+                status_summary: None,
+                status_at: None,
+                updated_at: at(updated),
+            })
+            .unwrap();
+    };
+    seed("u_removed", NodeRuntimeState::Working, 100);
+    seed("u_working", NodeRuntimeState::Working, 100);
+    seed("u_waiting", NodeRuntimeState::Waiting, 100);
+    seed("u_blocked", NodeRuntimeState::Blocked, 100);
+    seed("u_failed", NodeRuntimeState::Failed, 100);
+    seed("u_crashed", NodeRuntimeState::Crashed, 100);
+    seed("u_dormant", NodeRuntimeState::Dormant, 100);
+
+    sessions
+        .mark_dormant(&ws, &node("u_removed"), at(200))
+        .unwrap();
+    let affected = sessions.mark_running_dormant(at(300)).unwrap();
+    assert_eq!(affected, 4);
+
+    let by_unit: std::collections::BTreeMap<String, (NodeRuntimeState, TimestampMs)> = sessions
+        .list_for_workspace(&ws)
+        .unwrap()
+        .into_iter()
+        .map(|s| {
+            (
+                s.node_id.as_str().to_owned(),
+                (s.runtime_state, s.updated_at),
+            )
+        })
+        .collect();
+    assert_eq!(by_unit["u_removed"], (NodeRuntimeState::Dormant, at(200)));
+    assert_eq!(by_unit["u_working"], (NodeRuntimeState::Dormant, at(300)));
+    assert_eq!(by_unit["u_waiting"], (NodeRuntimeState::Dormant, at(300)));
+    assert_eq!(by_unit["u_blocked"], (NodeRuntimeState::Dormant, at(300)));
+    assert_eq!(by_unit["u_failed"], (NodeRuntimeState::Dormant, at(300)));
+    assert_eq!(by_unit["u_crashed"], (NodeRuntimeState::Crashed, at(100)));
+    assert_eq!(by_unit["u_dormant"], (NodeRuntimeState::Dormant, at(100)));
+}
+
+#[test]
+fn emergency_brake_updates_workspace_and_rejects_missing_id() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let ws = seed_workspace(&store);
+    let workspaces = WorkspaceRepository::new(store.conn());
+
+    let reason = text("boss stopped work");
+    workspaces
+        .update_emergency_brake(&ws, true, Some(&reason), at(9_000))
+        .unwrap();
+    let updated = workspaces.get(&ws).unwrap().unwrap();
+    assert!(updated.emergency_brake_active);
+    assert_eq!(updated.emergency_brake_reason, Some(reason));
+    assert_eq!(updated.updated_at, at(9_000));
+
+    let missing = WorkspaceId::parse("ws_missing").unwrap();
+    assert!(workspaces.get(&missing).unwrap().is_none());
+    assert!(matches!(
+        workspaces.update_emergency_brake(&missing, false, None, at(9_500)),
+        Err(StoreError::NotFound {
+            table: "workspaces"
+        })
+    ));
+}
+
+#[test]
+fn unsupported_schema_versions_are_rejected_on_open() {
+    for bad_version in [2_u32, 99_u32] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mellos.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+                 INSERT INTO schema_migrations VALUES ({bad_version}, 0);"
+            ))
+            .unwrap();
+        }
+        let err = StoreConnection::open(&path).unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::UnsupportedSchemaVersion {
+                found,
+                oldest: 3,
+                current: CURRENT_SCHEMA_VERSION
+            } if found == bad_version
+        ));
+    }
 }

@@ -5,8 +5,9 @@ use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::NodeId;
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::protocol::PtyId;
-use mellos_store::workspaces::{WorkspaceId, WorkspaceRepository};
+use mellos_store::workspaces::WorkspaceRepository;
 use serde::{Deserialize, Serialize};
 
 use crate::api_error::ApiError;

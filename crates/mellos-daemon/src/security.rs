@@ -7,7 +7,7 @@ use mellos_core::data::node::NodeId;
 use mellos_core::data::secret::{DaemonKey, SessionToken};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
 
 use crate::api_error::ApiError;
 use crate::id_gen::{generate_secret_hex_256, now_timestamp_ms};

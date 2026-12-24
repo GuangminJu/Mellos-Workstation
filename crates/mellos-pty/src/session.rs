@@ -3,19 +3,21 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, ChildKiller, MasterPty};
 use thiserror::Error;
 use tokio::sync::{broadcast, watch};
 
+use crate::initial_dsr::{CONPTY_DSR_REPLY, InitialDsrFilter};
+use crate::input_injection::is_typed_input;
 use crate::job_object::JobObject;
 use crate::private_modes::PrivateModeHistory;
 use crate::protocol::{
     PtyChunk, PtyDimensions, PtyExitInfo, PtyExitReason, PtyId, PtyServerControlFrame,
 };
 use crate::ring_buffer::{ReplaySnapshot, RingBuffer};
-use crate::shutdown::{ShutdownClaim, ShutdownGate, ShutdownPhase};
+use crate::shutdown::{ShutdownClaim, ShutdownGate, ShutdownGateError, ShutdownPhase};
 use crate::spawn::{SpawnError, SpawnSpec, spawn_conpty};
 
 const READER_CHUNK_BYTES: usize = 8 * 1024;
@@ -83,15 +85,21 @@ impl OutputHub {
         (snapshot, live)
     }
 
-    /// The retained output, led by the modes the program had switched before it: a terminal
-    /// shown only the retained part would otherwise not know of the alternate screen, mouse
-    /// reporting or bracketed paste the program turned on earlier.
+    /// The retained output, aligned to a UTF-8 boundary first and led by the modes the program
+    /// had switched before it: a terminal shown only the retained part would otherwise not know
+    /// of the alternate screen, mouse reporting, or bracketed paste turned on earlier.
     fn snapshot(&self) -> ReplaySnapshot {
-        let mut snapshot = self.ring.snapshot();
-        let mut bytes = self.modes.settled_sequence();
-        bytes.append(&mut snapshot.bytes);
-        snapshot.bytes = bytes;
-        snapshot
+        let raw = self.ring.snapshot();
+        let aligned = raw.utf8_aligned_bytes();
+        let preamble = self.modes.settled_sequence();
+        let mut bytes = Vec::with_capacity(preamble.len() + aligned.len());
+        bytes.extend_from_slice(&preamble);
+        bytes.extend_from_slice(aligned);
+        ReplaySnapshot {
+            bytes,
+            truncated: raw.truncated,
+            total_bytes_written: raw.total_bytes_written,
+        }
     }
 }
 
@@ -140,7 +148,19 @@ struct ActivePtyHandles {
     child_killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
-/// Atomic subscription handle returned to each attached client (Studio, `--popup`, or `mellos attach`).
+#[derive(Debug, Default, Clone, Copy)]
+struct InputTimestamps {
+    last_input_at: Option<Instant>,
+    last_typed_at: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputSource {
+    User,
+    Program,
+}
+
+/// Atomic subscription handle returned to each attached terminal client.
 pub struct PtySubscription {
     pub snapshot: ReplaySnapshot,
     pub live: broadcast::Receiver<PtyChunk>,
@@ -183,7 +203,7 @@ impl fmt::Debug for PtySubscription {
 }
 
 /// Live ConPTY session supporting multi-client fan-out, 512 KB replay, Job Object isolation,
-/// non-blocking owned input writes, and idempotent shutdown.
+/// non-blocking owned input writes, and idempotent RAII shutdown.
 pub struct PtySession {
     id: PtyId,
     child_pid: Option<u32>,
@@ -191,11 +211,9 @@ pub struct PtySession {
     dimensions: Mutex<PtyDimensions>,
     output_hub: Arc<Mutex<OutputHub>>,
     gate: Arc<ShutdownGate<ActivePtyHandles>>,
-    exit_tx: watch::Sender<Option<PtyExitInfo>>,
     exit_rx: watch::Receiver<Option<PtyExitInfo>>,
     shutdown_requested: Arc<AtomicBool>,
-    last_input_at: Mutex<Option<std::time::Instant>>,
-    last_typed_at: Mutex<Option<std::time::Instant>>,
+    input_timestamps: Mutex<InputTimestamps>,
 }
 
 impl fmt::Debug for PtySession {
@@ -242,11 +260,9 @@ impl PtySession {
             dimensions: Mutex::new(spawned.dimensions),
             output_hub: Arc::clone(&output_hub),
             gate: Arc::clone(&gate),
-            exit_tx,
             exit_rx,
             shutdown_requested: Arc::clone(&shutdown_requested),
-            last_input_at: Mutex::new(None),
-            last_typed_at: Mutex::new(None),
+            input_timestamps: Mutex::new(InputTimestamps::default()),
         });
 
         spawn_writer_thread(spawned.writer, writer_rx)?;
@@ -256,9 +272,12 @@ impl PtySession {
             Arc::clone(&reader_done),
             initial_dsr_tx,
         )?;
+        // Pass only the handles the waiter needs rather than `Arc<PtySession>`, so dropping the
+        // last external `Arc<PtySession>` triggers `PtySession::drop` and shuts down cleanly.
         spawn_waiter_thread(
             spawned.child,
-            Arc::clone(&session),
+            gate,
+            exit_tx,
             shutdown_requested,
             reader_done,
         )?;
@@ -329,76 +348,89 @@ impl PtySession {
         hub.snapshot()
     }
 
-    /// Transfers owned input bytes to the dedicated ConPTY writer thread without blocking the caller.
-    pub fn write_input(&self, bytes: Vec<u8>) -> Result<(), PtySessionError> {
-        if crate::input_injection::is_typed_input(&bytes) {
-            *self
-                .last_typed_at
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(std::time::Instant::now());
-        }
-        self.write_keys_of_another_program(bytes)
+    /// Transfers input coming from a person's terminal client to the ConPTY writer thread.
+    ///
+    /// Updates `last_input_at` on successful enqueue, and updates `last_typed_at` when the
+    /// payload is human-typed input (`is_typed_input`) rather than an emulator query reply.
+    pub fn write_user_input(&self, bytes: Vec<u8>) -> Result<(), PtySessionError> {
+        self.enqueue_input(bytes, InputSource::User)
     }
 
-    /// Writes input that is not the person at this terminal typing: `last_typed_at` stays as
-    /// it was.
-    pub fn write_keys_of_another_program(&self, bytes: Vec<u8>) -> Result<(), PtySessionError> {
+    /// Transfers programmatic input (such as Mellos collect calls or a superior pressing keys)
+    /// to the ConPTY writer thread.
+    ///
+    /// Updates `last_input_at` on successful enqueue without touching `last_typed_at`.
+    pub fn write_program_input(&self, bytes: Vec<u8>) -> Result<(), PtySessionError> {
+        self.enqueue_input(bytes, InputSource::Program)
+    }
+
+    fn enqueue_input(&self, bytes: Vec<u8>, source: InputSource) -> Result<(), PtySessionError> {
         if bytes.is_empty() {
             return Ok(());
         }
-        *self
-            .last_input_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+        let typed = matches!(source, InputSource::User) && is_typed_input(&bytes);
         let send_result = self
             .gate
             .with_running(|handles| handles.writer_tx.try_send(bytes))
             .map_err(|err| match err {
-                crate::shutdown::ShutdownGateError::NotRunning { phase } => {
-                    PtySessionError::NotRunning {
-                        pty_id: self.id.clone(),
-                        phase,
-                    }
-                }
+                ShutdownGateError::NotRunning { phase } => PtySessionError::NotRunning {
+                    pty_id: self.id.clone(),
+                    phase,
+                },
             })?;
 
         match send_result {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let now = Instant::now();
+                let mut timestamps = self
+                    .input_timestamps
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                timestamps.last_input_at = Some(now);
+                if typed {
+                    timestamps.last_typed_at = Some(now);
+                }
+                Ok(())
+            }
             Err(mpsc::TrySendError::Full(_)) => Err(PtySessionError::WriteQueueFull),
             Err(mpsc::TrySendError::Disconnected(_)) => Err(PtySessionError::WriteChannelClosed),
         }
     }
 
-    /// When input was last written to the terminal, by a person or by Mellos.
+    /// When input was last accepted by the terminal, whether from a person or a program.
     #[must_use]
-    pub fn last_input_at(&self) -> Option<std::time::Instant> {
-        *self
-            .last_input_at
+    pub fn last_input_at(&self) -> Option<Instant> {
+        self.input_timestamps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_input_at
     }
 
-    /// When input that `is_typed_input` was last written to the terminal.
+    /// When human-typed input (`write_user_input` matching `is_typed_input`) was last accepted.
     #[must_use]
-    pub fn last_typed_at(&self) -> Option<std::time::Instant> {
-        *self
-            .last_typed_at
+    pub fn last_typed_at(&self) -> Option<Instant> {
+        self.input_timestamps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_typed_at
     }
 
     /// Resizes the active ConPTY grid to validated `PtyDimensions`.
+    ///
+    /// Serialized on `self.dimensions` so concurrent calls commit in the same order they reach
+    /// ConPTY and never leave cached dimensions out of sync.
     pub fn resize(&self, next: PtyDimensions) -> Result<(), PtySessionError> {
+        let mut dims = self
+            .dimensions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.gate
             .with_running(|handles| handles.master.resize(next.to_portable()))
             .map_err(|err| match err {
-                crate::shutdown::ShutdownGateError::NotRunning { phase } => {
-                    PtySessionError::NotRunning {
-                        pty_id: self.id.clone(),
-                        phase,
-                    }
-                }
+                ShutdownGateError::NotRunning { phase } => PtySessionError::NotRunning {
+                    pty_id: self.id.clone(),
+                    phase,
+                },
             })?
             .map_err(|err| PtySessionError::ResizeFailed {
                 cols: next.cols(),
@@ -406,10 +438,6 @@ impl PtySession {
                 reason: err.to_string(),
             })?;
 
-        let mut dims = self
-            .dimensions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *dims = next;
         Ok(())
     }
@@ -420,27 +448,7 @@ impl PtySession {
     /// Job Object tree and closes ConPTY strictly once.
     pub fn shutdown(&self) -> ShutdownClaim {
         self.shutdown_requested.store(true, Ordering::SeqCst);
-        self.release_handles(true)
-    }
-
-    fn release_handles(&self, terminate_processes: bool) -> ShutdownClaim {
-        self.gate.shutdown_with(|mut handles| {
-            // 1. Close writer channel so the dedicated writer thread exits cleanly.
-            drop(handles.writer_tx);
-
-            // 2. If shutting down explicitly, terminate the entire Win32 Job Object tree and child.
-            if terminate_processes {
-                let _ = handles.job_object.terminate(1);
-                let _ = handles.child_killer.kill();
-            }
-
-            // 3. Drop ConPTY master once (ClosePseudoConsole flushes remaining bytes to the live
-            //    reader thread and then closes the output pipe so the reader reaches EOF).
-            drop(handles.master);
-
-            // 4. Drop JobObject handle (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE cleans up any stragglers).
-            drop(handles.job_object);
-        })
+        release_handles(&self.gate, true)
     }
 
     /// Returns whether the spawned child PID is still registered inside this session's Job Object.
@@ -457,6 +465,29 @@ impl Drop for PtySession {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
+}
+
+fn release_handles(
+    gate: &ShutdownGate<ActivePtyHandles>,
+    terminate_processes: bool,
+) -> ShutdownClaim {
+    gate.shutdown_with(|mut handles| {
+        // 1. Close writer channel so the dedicated writer thread exits cleanly.
+        drop(handles.writer_tx);
+
+        // 2. If shutting down explicitly, terminate the entire Win32 Job Object tree and child.
+        if terminate_processes {
+            let _ = handles.job_object.terminate(1);
+            let _ = handles.child_killer.kill();
+        }
+
+        // 3. Drop ConPTY master once (ClosePseudoConsole flushes remaining bytes to the live
+        //    reader thread and then closes the output pipe so the reader reaches EOF).
+        drop(handles.master);
+
+        // 4. Drop JobObject handle (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE cleans up any stragglers).
+        drop(handles.job_object);
+    })
 }
 
 fn spawn_writer_thread(
@@ -480,85 +511,6 @@ fn spawn_writer_thread(
             name: "mellos-pty-writer",
             reason: err.to_string(),
         })
-}
-
-const CONPTY_DSR_QUERY: &[u8] = b"\x1b[6n";
-const CONPTY_DSR_REPLY: &[u8] = b"\x1b[1;1R";
-const CONPTY_DSR_SCAN_LIMIT_BYTES: usize = 256;
-
-/// Pure startup filter detecting ConPTY's initial `PSEUDOCONSOLE_INHERIT_CURSOR` DSR query
-/// (`\x1b[6n`), even if split across consecutive pipe reads, so headless spawns unblock and
-/// ring-buffer replays never emit phantom CPR input.
-#[derive(Debug)]
-pub struct InitialDsrFilter {
-    active: bool,
-    carry: Vec<u8>,
-    scanned_bytes: usize,
-}
-
-impl InitialDsrFilter {
-    pub const fn new(active: bool) -> Self {
-        Self {
-            active,
-            carry: Vec::new(),
-            scanned_bytes: 0,
-        }
-    }
-
-    /// Processes an incoming chunk, returning `(bytes_to_publish, should_send_cpr_reply)`.
-    pub fn process(&mut self, incoming: &[u8]) -> (Vec<u8>, bool) {
-        if !self.active {
-            return (incoming.to_vec(), false);
-        }
-
-        let mut combined = Vec::with_capacity(self.carry.len() + incoming.len());
-        combined.extend_from_slice(&self.carry);
-        combined.extend_from_slice(incoming);
-        self.carry.clear();
-
-        if let Some(pos) = combined
-            .windows(CONPTY_DSR_QUERY.len())
-            .position(|w| w == CONPTY_DSR_QUERY)
-        {
-            self.active = false;
-            let mut cleaned =
-                Vec::with_capacity(combined.len().saturating_sub(CONPTY_DSR_QUERY.len()));
-            cleaned.extend_from_slice(&combined[..pos]);
-            cleaned.extend_from_slice(&combined[pos + CONPTY_DSR_QUERY.len()..]);
-            return (cleaned, true);
-        }
-
-        self.scanned_bytes = self.scanned_bytes.saturating_add(incoming.len());
-        if self.scanned_bytes >= CONPTY_DSR_SCAN_LIMIT_BYTES {
-            self.active = false;
-            return (combined, false);
-        }
-
-        // Hold back only a trailing prefix that could start `\x1b[6n` (up to 3 bytes).
-        let suffix_len = longest_dsr_prefix_suffix(&combined);
-        if suffix_len > 0 {
-            let split = combined.len() - suffix_len;
-            self.carry.extend_from_slice(&combined[split..]);
-            combined.truncate(split);
-        }
-        (combined, false)
-    }
-
-    /// Flushes any held prefix bytes when the stream reaches EOF.
-    pub fn finish(&mut self) -> Vec<u8> {
-        self.active = false;
-        std::mem::take(&mut self.carry)
-    }
-}
-
-fn longest_dsr_prefix_suffix(buf: &[u8]) -> usize {
-    let max_prefix = (CONPTY_DSR_QUERY.len() - 1).min(buf.len());
-    for len in (1..=max_prefix).rev() {
-        if buf.ends_with(&CONPTY_DSR_QUERY[..len]) {
-            return len;
-        }
-    }
-    0
 }
 
 fn spawn_reader_thread(
@@ -596,7 +548,7 @@ fn spawn_reader_thread(
                         let (payload, send_reply) = dsr_filter.process(raw);
                         if send_reply && let Some(tx) = initial_dsr_tx.take() {
                             let _ = tx.try_send(CONPTY_DSR_REPLY.to_vec());
-                        } else if !dsr_filter.active {
+                        } else if !dsr_filter.is_active() {
                             let _ = initial_dsr_tx.take();
                         }
                         if !payload.is_empty() {
@@ -618,7 +570,8 @@ fn spawn_reader_thread(
 
 fn spawn_waiter_thread(
     mut child: Box<dyn Child + Send + Sync>,
-    session: Arc<PtySession>,
+    gate: Arc<ShutdownGate<ActivePtyHandles>>,
+    exit_tx: watch::Sender<Option<PtyExitInfo>>,
     shutdown_requested: Arc<AtomicBool>,
     reader_done: Arc<ReaderDoneSignal>,
 ) -> Result<(), PtySessionError> {
@@ -651,13 +604,38 @@ fn spawn_waiter_thread(
 
             // Release ConPTY master once so Windows ConPTY flushes buffered stdout and closes
             // the pipe cleanly while the reader thread drains all trailing output.
-            let _ = session.release_handles(false);
+            let _ = release_handles(&gate, false);
             let _ = reader_done.wait_timeout(READER_DRAIN_WAIT_TIMEOUT);
-            let _ = session.exit_tx.send(Some(exit_info));
+            let _ = exit_tx.send(Some(exit_info));
         })
         .map(|_| ())
         .map_err(|err| PtySessionError::ThreadSpawnFailed {
             name: "mellos-pty-waiter",
             reason: err.to_string(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use super::OutputHub;
+    use crate::ring_buffer::RingBuffer;
+
+    #[test]
+    fn snapshot_aligns_truncated_utf8_before_prepending_settled_modes() {
+        // Capacity 5 holds the trailing 5 bytes of "你好" (6 UTF-8 bytes), cutting off 0xE4
+        // and leaving two orphaned continuation bytes [0xBD, 0xA0] before "好".
+        let mut hub = OutputHub::new(RingBuffer::new(NonZeroUsize::new(5).expect("non-zero")), 8);
+        hub.publish(b"\x1b[?1049h\x1b[?2004h");
+        hub.publish("你好".as_bytes());
+
+        let snapshot = hub.snapshot();
+        assert!(snapshot.truncated);
+        assert_eq!(
+            std::str::from_utf8(&snapshot.bytes).expect("snapshot must remain valid UTF-8"),
+            "\x1b[?1049h\x1b[?2004h好"
+        );
+        assert_eq!(snapshot.utf8_aligned_bytes(), snapshot.bytes.as_slice());
+    }
 }

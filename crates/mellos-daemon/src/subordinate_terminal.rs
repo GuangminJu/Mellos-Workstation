@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use mellos_core::data::node::NodeId;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::screen_text::screen_text;
 use mellos_pty::session::PtySession;
 use mellos_pty::terminal_key::TerminalKey;
-use mellos_store::workspaces::WorkspaceId;
 use serde::Serialize;
 use serde_json::json;
 
@@ -53,7 +53,7 @@ impl Orchestrator {
         let session = self.subordinate_terminal(workspace_id, caller, unit)?;
         for key in keys {
             session
-                .write_keys_of_another_program(key.input_bytes())
+                .write_program_input(key.input_bytes())
                 .map_err(|err| {
                     ApiError::unprocessable(
                         ApiErrorCode::InvalidRequest,

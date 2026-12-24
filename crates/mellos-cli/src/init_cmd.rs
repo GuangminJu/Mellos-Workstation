@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use mellos_core::data::node::{AgentKind, AgentKindError};
 use mellos_core::data::text::{NonEmptyText, TextError};
-use mellos_core::rules::unit_files::new_workspace_files;
+use mellos_core::rules::unit_files::{
+    CHARTER_FILE_NAME, MELLOS_DIR_NAME, NODE_TOML_FILE_NAME, PROJECT_TOML_FILE_NAME,
+    new_workspace_files,
+};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -50,8 +53,8 @@ pub fn run_init_command(options: &InitOptions) -> Result<InitOutcome, InitError>
         source,
     })?;
 
-    let mellos_dir = options.path.join(".mellos");
-    let project_toml_path = mellos_dir.join("project.toml");
+    let mellos_dir = options.path.join(MELLOS_DIR_NAME);
+    let project_toml_path = mellos_dir.join(PROJECT_TOML_FILE_NAME);
     if !options.force && project_toml_path.exists() {
         return Err(InitError::AlreadyInitialized {
             path: project_toml_path,
@@ -65,9 +68,9 @@ pub fn run_init_command(options: &InitOptions) -> Result<InitOutcome, InitError>
     })?;
     let mut written_files = Vec::new();
     for (filename, content) in [
-        ("project.toml", &files.project_toml),
-        ("node.toml", &files.root.node_toml),
-        ("CHARTER.md", &files.root.charter_md),
+        (PROJECT_TOML_FILE_NAME, &files.project_toml),
+        (NODE_TOML_FILE_NAME, &files.root.node_toml),
+        (CHARTER_FILE_NAME, &files.root.charter_md),
     ] {
         let dest = mellos_dir.join(filename);
         write_file(&dest, content)?;

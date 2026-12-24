@@ -84,7 +84,8 @@ fn list_or_none(ids: &[NodeId]) -> String {
         .join(", ")
 }
 
-/// What one unit wants to say; `Message::between` turns it into a message once the tree agrees.
+/// What one unit wants to say; `Message::to_superior`, `Message::to_subordinate` and
+/// `Message::to_peer` turn it into a message once the tree agrees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageContent {
     pub id: MessageId,

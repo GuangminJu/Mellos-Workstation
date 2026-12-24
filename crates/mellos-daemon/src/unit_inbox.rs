@@ -7,11 +7,11 @@ use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::message::Message;
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::protocol::PtyId;
 use mellos_store::error::StoreError;
 use mellos_store::inbox::{InboxEntry, InboxMessage, InboxRepository, InboxSeq};
 use mellos_store::messages::MessageRepository;
-use mellos_store::workspaces::WorkspaceId;
 
 use crate::api_error::ApiError;
 use crate::boss_actions::emergency_stop_notice;
@@ -115,6 +115,12 @@ impl Orchestrator {
         node_id: &NodeId,
     ) -> Result<Vec<InboxEntry>, ApiError> {
         Ok(InboxRepository::new(self.lock_store().conn()).list(workspace_id, node_id)?)
+    }
+
+    pub(crate) fn stored_inbox_count(&self, workspace_id: &WorkspaceId, node_id: &NodeId) -> usize {
+        InboxRepository::new(self.lock_store().conn())
+            .list(workspace_id, node_id)
+            .map_or(0, |entries| entries.len())
     }
 
     pub(crate) fn messages_were_read(&self, read: &[InboxSeq]) -> Result<(), StoreError> {

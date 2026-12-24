@@ -1,4 +1,5 @@
 use mellos_core::data::identity::Envelope;
+use mellos_core::data::language::BossLanguage;
 use mellos_core::data::message::{
     Message, MessageContent, MessageDirection, MessageError, MessageId,
 };
@@ -8,8 +9,11 @@ use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::{TreeError, TreeTopology};
 use mellos_core::parse::node_parser::{NodeParseError, parse_node_toml};
-use mellos_core::parse::project_parser::{ProjectParseError, parse_project_toml};
-use mellos_core::rules::charter_compiler::{BriefInput, compile_session_brief};
+use mellos_core::parse::project_parser::{
+    ProjectParseError, parse_project_toml, render_project_toml,
+};
+use mellos_core::rules::charter_compiler::{BriefError, BriefInput, compile_session_brief};
+use mellos_core::rules::path_ownership::resolve_dir_owner;
 
 fn unit(dir: &str, id: &str) -> ManagedNode {
     let text = format!(
@@ -239,12 +243,135 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             node_instructions: None,
             superior_charters: Vec::new(),
             mellos_command: "mellos".to_owned(),
-            boss_language: None,
+            boss_language: Some(BossLanguage::SimplifiedChinese),
             coding_case_files: Vec::new(),
         },
     )
     .unwrap();
     assert!(root_brief.contains("Your superior is the BOSS"));
+    assert!(root_brief.contains("Simplified Chinese (简体中文)"));
     assert!(!root_brief.contains("tell-superior"));
     assert!(!root_brief.contains("Mellos Coding"));
+
+    let leaf_brief = compile_session_brief(
+        &tree,
+        &BriefInput {
+            project_name: NonEmptyText::parse("GTA7").unwrap(),
+            node_id: id("physics"),
+            node_charter: None,
+            node_instructions: None,
+            superior_charters: Vec::new(),
+            mellos_command: "mellos".to_owned(),
+            boss_language: None,
+            coding_case_files: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(leaf_brief.contains("You have no subordinates."));
+    assert!(!leaf_brief.contains("tell-subordinate"));
+    assert!(!leaf_brief.contains("read-screen"));
+
+    assert_eq!(
+        compile_session_brief(
+            &tree,
+            &BriefInput {
+                project_name: NonEmptyText::parse("GTA7").unwrap(),
+                node_id: id("missing"),
+                node_charter: None,
+                node_instructions: None,
+                superior_charters: Vec::new(),
+                mellos_command: "mellos".to_owned(),
+                boss_language: None,
+                coding_case_files: Vec::new(),
+            },
+        ),
+        Err(BriefError::NodeNotFound {
+            node_id: id("missing")
+        })
+    );
+}
+
+#[test]
+fn tree_and_dir_owner_resolution_match_directories_case_insensitively() {
+    let dup = TreeTopology::build(vec![
+        unit("", "root"),
+        unit("Source/Sim", "sim"),
+        unit("source/sim", "sim-dup"),
+    ]);
+    assert_eq!(
+        dup,
+        Err(TreeError::DuplicateDirectoryPath {
+            dir: RelDirPath::parse("source/sim").unwrap()
+        })
+    );
+
+    let tree = TreeTopology::build(vec![
+        unit("", "root"),
+        unit("Source/Sim", "sim"),
+        unit("source/sim/Physics", "physics"),
+    ])
+    .unwrap();
+    assert_eq!(tree.parent_of(&id("physics")), Some(&id("sim")));
+    assert_eq!(
+        tree.get_by_dir(&RelDirPath::parse("SOURCE/SIM").unwrap())
+            .map(ManagedNode::id),
+        Some(&id("sim"))
+    );
+
+    let exact = resolve_dir_owner(&tree, &RelDirPath::parse("source/sim").unwrap());
+    assert_eq!(exact.owner_id, id("sim"));
+    assert_eq!(exact.owner_dir.as_str(), "Source/Sim");
+
+    let nested = resolve_dir_owner(&tree, &RelDirPath::parse("SOURCE/SIM/Other/Sub").unwrap());
+    assert_eq!(nested.owner_id, id("sim"));
+    assert_eq!(nested.owner_dir.as_str(), "Source/Sim");
+
+    let root_owned = resolve_dir_owner(&tree, &RelDirPath::parse("Docs/Guides").unwrap());
+    assert_eq!(root_owned.owner_id, id("root"));
+    assert!(root_owned.owner_dir.is_root());
+}
+
+#[test]
+fn project_and_node_parsers_roundtrip_and_report_schema_and_field_errors() {
+    let project = parse_project_toml("schema_version = 1\nname = \"GTA7\"\n").unwrap();
+    let rendered = render_project_toml(&project);
+    assert_eq!(parse_project_toml(&rendered).unwrap(), project);
+
+    assert_eq!(
+        parse_project_toml("schema_version = 2\nname = \"GTA7\"\n"),
+        Err(ProjectParseError::UnsupportedSchemaVersion { version: 2 })
+    );
+    assert_eq!(
+        parse_project_toml("schema_version = 1\nname = \"   \"\n"),
+        Err(ProjectParseError::EmptyProjectName)
+    );
+
+    assert_eq!(
+        parse_node_toml(
+            RelDirPath::root(),
+            "schema_version = 9\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"claude\"\n",
+        ),
+        Err(NodeParseError::UnsupportedSchemaVersion { version: 9 })
+    );
+    assert_eq!(
+        parse_node_toml(
+            RelDirPath::root(),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"  \"\nagent = \"claude\"\n",
+        ),
+        Err(NodeParseError::EmptyDisplayName)
+    );
+    assert!(matches!(
+        parse_node_toml(
+            RelDirPath::root(),
+            "schema_version = 1\nid = \"Bad/ID\"\ndisplay_name = \"Root\"\nagent = \"claude\"\n",
+        ),
+        Err(NodeParseError::InvalidNodeId { .. })
+    ));
+    assert!(matches!(
+        parse_node_toml(
+            RelDirPath::root(),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"Bad Agent\"\n",
+        ),
+        Err(NodeParseError::InvalidAgent { .. })
+    ));
 }

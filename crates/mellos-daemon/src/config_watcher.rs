@@ -2,11 +2,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use mellos_core::data::paths::RepoRoot;
-use mellos_store::workspaces::WorkspaceId;
+use mellos_core::data::workspace::WorkspaceId;
+use mellos_core::rules::unit_files::{MELLOS_DIR_NAME, is_workspace_config_file_name};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
-
-use crate::workspace_loader::UnitText;
 
 /// Stops watching when dropped.
 pub struct ConfigWatcherHandle {
@@ -41,12 +40,10 @@ fn is_mellos_config_path(path: &Path) -> bool {
     let in_mellos_dir = path
         .parent()
         .and_then(Path::file_name)
-        .is_some_and(|dir| dir.eq_ignore_ascii_case(".mellos"));
+        .is_some_and(|dir| dir.eq_ignore_ascii_case(MELLOS_DIR_NAME));
     let is_read_file = path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            matches!(name, "project.toml" | "node.toml") || UnitText::is_file_name(name)
-        });
+        .is_some_and(is_workspace_config_file_name);
     in_mellos_dir && is_read_file
 }

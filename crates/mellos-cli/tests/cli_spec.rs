@@ -1,29 +1,28 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use clap::Parser;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use mellos_adapters::adapter::LoopbackDaemonUrl;
+use clap::{CommandFactory, Parser};
+use mellos_core::data::daemon_location::LoopbackDaemonUrl;
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::tree::TreeTopology;
 use mellos_core::parse::node_parser::parse_node_toml;
 use mellos_core::parse::project_parser::parse_project_toml;
 
-use mellos_cli::attach_cmd::{
-    AttachError, KeyAction, LocalInputEvent, attach_pty, drive_pty_ws_stream, encode_key_event,
-};
-use mellos_cli::credentials::{RedactedDaemonKey, RedactedSessionToken, RedactedWsTicket};
+use mellos_cli::credentials::{RedactedDaemonKey, RedactedSessionToken};
 use mellos_cli::daemon_client::{
-    AgentDaemonClient, BossDaemonClient, DaemonClientError, DaemonDiscovery, OpenPathResponse,
+    AgentDaemonClient, AgentToolResponse, BossDaemonClient, DaemonClientError, DaemonDiscovery,
+    OpenPathResponse,
 };
 use mellos_cli::init_cmd::{InitError, InitOptions, run_init_command};
 use mellos_cli::open_cmd::{
     OpenCommandOutcome, OpenOptions, build_desktop_launch_args, normalize_open_path,
     run_open_command,
 };
-use mellos_cli::shell_cmds::{IdeTarget, run_ide_snippet};
 use mellos_cli::tool_catalog::all_tools;
-use mellos_cli::tool_cmds::{ToolInvocation, execute_tool_invocation};
-use mellos_cli::{Cli, CliCommand};
+use mellos_cli::tool_cmds::{ToolCommand, ToolInvocation, execute_tool_invocation};
+use mellos_cli::{
+    CLAUDE_READS_ERROR_OUTPUT, Cli, CliCommand, parse_agent_choice, render_agent_tool_response,
+};
 use serde_json::json;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,6 +49,12 @@ async fn spawn_one_shot_http_server(
     (format!("http://{addr}"), handle)
 }
 
+#[derive(Debug, Parser)]
+struct ToolOnlyCli {
+    #[command(subcommand)]
+    _tool: ToolCommand,
+}
+
 #[test]
 fn credentials_redacted_and_discovery_enforces_loopback() {
     let key = RedactedDaemonKey::parse("daemon_key_0123456789abcdef").unwrap();
@@ -60,26 +65,12 @@ fn credentials_redacted_and_discovery_enforces_loopback() {
     assert_eq!(format!("{tok:?}"), "RedactedSessionToken([REDACTED])");
     assert!(!format!("{tok:?}").contains("987654"));
 
-    let ticket = RedactedWsTicket::parse("wst_secret+slash/123").unwrap();
-    assert_eq!(format!("{ticket:?}"), "RedactedWsTicket([REDACTED])");
-    assert!(!format!("{ticket:?}").contains("slash"));
-
     let boss = BossDaemonClient::new(
         LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
         key,
     )
     .unwrap();
-    let pty_id = mellos_pty::protocol::PtyId::parse("pty_01").unwrap();
-    let connect_url = boss.ws_pty_connect_url(&pty_id, &ticket);
-    assert_eq!(
-        connect_url,
-        "ws://127.0.0.1:47890/ws/pty/pty_01?ticket=wst_secret%2Bslash%2F123"
-    );
-    let redacted_url = boss.ws_pty_redacted_url(&pty_id);
-    assert_eq!(
-        redacted_url,
-        "ws://127.0.0.1:47890/ws/pty/pty_01?ticket=[REDACTED]"
-    );
+    assert_eq!(boss.base_url().as_str(), "http://127.0.0.1:47890");
 
     let err = DaemonDiscovery::parse_json(
         r#"{"host":"0.0.0.0","port":47890,"pid":123,"protocol_version":"1.0"}"#,
@@ -96,7 +87,7 @@ fn credentials_redacted_and_discovery_enforces_loopback() {
 }
 
 #[test]
-fn every_tool_command_is_in_the_catalog_with_its_input_schema() {
+fn tool_catalog_matches_every_public_tool_command_and_required_arguments() {
     let catalog = all_tools();
     let names: Vec<&str> = catalog.iter().map(|tool| tool.name).collect();
     assert_eq!(
@@ -111,14 +102,73 @@ fn every_tool_command_is_in_the_catalog_with_its_input_schema() {
             "confirm_started",
             "report_status",
             "create_unit",
+            "set_agent",
             "get_tree"
         ]
     );
-    let report = catalog
+
+    let cmd = ToolOnlyCli::command();
+    let mut public_cli_tools = BTreeSet::new();
+    for sub in cmd.get_subcommands() {
+        let cli_name = sub.get_name();
+        let tool_name = cli_name.replace('-', "_");
+        if sub.is_hide_set() {
+            assert!(
+                !catalog.iter().any(|entry| entry.name == tool_name),
+                "hidden hook command '{cli_name}' must not appear in tool_catalog"
+            );
+            continue;
+        }
+
+        public_cli_tools.insert(tool_name.clone());
+        let entry = catalog
+            .iter()
+            .find(|entry| entry.name == tool_name)
+            .unwrap_or_else(|| {
+                panic!("public ToolCommand '{cli_name}' is missing from tool_catalog")
+            });
+        assert!(
+            entry.command.starts_with(&format!("mellos {cli_name}")),
+            "tool_catalog command '{}' does not match CLI subcommand '{cli_name}'",
+            entry.command
+        );
+
+        let cli_required: BTreeSet<String> = sub
+            .get_arguments()
+            .filter(|arg| arg.is_required_set())
+            .map(|arg| arg.get_id().as_str().replace('-', "_"))
+            .collect();
+        let schema_required: BTreeSet<String> = entry.input_schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            cli_required, schema_required,
+            "required fields drifted between ToolCommand and tool_catalog for '{tool_name}'"
+        );
+    }
+
+    let catalog_set: BTreeSet<String> = catalog.iter().map(|t| t.name.to_owned()).collect();
+    assert_eq!(catalog_set, public_cli_tools);
+
+    let press_keys = catalog
         .iter()
-        .find(|tool| tool.name == "report_status")
+        .find(|tool| tool.name == "press_keys")
         .unwrap();
-    assert_eq!(report.input_schema["required"], json!(["summary"]));
+    assert!(
+        press_keys.description.contains("text to type"),
+        "press_keys description should document text-to-type support: {}",
+        press_keys.description
+    );
+}
+
+#[test]
+fn removed_subcommands_and_flags_are_rejected_by_cli() {
+    assert!(Cli::try_parse_from(["mellos", "attach", "pty_01"]).is_err());
+    assert!(Cli::try_parse_from(["mellos", "ide-snippet", "vscode"]).is_err());
+    assert!(Cli::try_parse_from(["mellos", "open", ".", "--terminal"]).is_err());
 }
 
 #[tokio::test]
@@ -166,7 +216,70 @@ async fn a_tool_command_is_forwarded_to_the_daemon_with_the_agent_token() {
 }
 
 #[test]
-fn init_writes_a_workspace_that_loads() {
+fn agent_tool_rendering_respects_hook_exit_codes_and_text_formats() {
+    let wait_call = render_agent_tool_response(
+        "wait_for_messages",
+        &AgentToolResponse {
+            ok: true,
+            tool: "wait_for_messages".to_owned(),
+            result: json!({ "call": "[MELLOS] run mellos inbox" }),
+        },
+    );
+    assert_eq!(wait_call.exit_code, CLAUDE_READS_ERROR_OUTPUT);
+    assert_eq!(wait_call.stdout, None);
+    assert_eq!(
+        wait_call.stderr.as_deref(),
+        Some("[MELLOS] run mellos inbox")
+    );
+
+    let wait_replaced = render_agent_tool_response(
+        "wait_for_messages",
+        &AgentToolResponse {
+            ok: true,
+            tool: "wait_for_messages".to_owned(),
+            result: json!({ "call": null }),
+        },
+    );
+    assert_eq!(wait_replaced.exit_code, 0);
+    assert_eq!(wait_replaced.stdout, None);
+    assert_eq!(wait_replaced.stderr, None);
+
+    let activity = render_agent_tool_response(
+        "program_activity",
+        &AgentToolResponse {
+            ok: true,
+            tool: "program_activity".to_owned(),
+            result: json!({ "noted": true }),
+        },
+    );
+    assert_eq!(activity.exit_code, 0);
+    assert_eq!(activity.stdout, None);
+
+    let compaction = render_agent_tool_response(
+        "compaction",
+        &AgentToolResponse {
+            ok: true,
+            tool: "compaction".to_owned(),
+            result: json!({ "brief_change": "charter updated" }),
+        },
+    );
+    assert_eq!(compaction.exit_code, 0);
+    assert_eq!(compaction.stdout.as_deref(), Some("charter updated"));
+
+    let inbox = render_agent_tool_response(
+        "inbox",
+        &AgentToolResponse {
+            ok: true,
+            tool: "inbox".to_owned(),
+            result: json!({ "messages": ["msg one", "msg two"] }),
+        },
+    );
+    assert_eq!(inbox.exit_code, 0);
+    assert_eq!(inbox.stdout.as_deref(), Some("msg one\n\nmsg two"));
+}
+
+#[test]
+fn init_writes_a_workspace_that_loads_and_console_choice_accepts_custom_agents() {
     let dir = tempdir().unwrap();
     let options = InitOptions {
         path: dir.path().to_path_buf(),
@@ -189,10 +302,20 @@ fn init_writes_a_workspace_that_loads() {
 
     let second = run_init_command(&options);
     assert!(matches!(second, Err(InitError::AlreadyInitialized { .. })));
+
+    assert_eq!(parse_agent_choice("").unwrap(), None);
+    assert_eq!(parse_agent_choice("1").unwrap().as_deref(), Some("claude"));
+    assert_eq!(parse_agent_choice("2").unwrap().as_deref(), Some("codex"));
+    assert_eq!(parse_agent_choice("3").unwrap().as_deref(), Some("agy"));
+    assert_eq!(
+        parse_agent_choice("My-Custom_Agent").unwrap().as_deref(),
+        Some("my-custom_agent")
+    );
+    assert!(parse_agent_choice("bad agent name!").is_err());
 }
 
 #[tokio::test]
-async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach() {
+async fn open_command_routes_unmanaged_directory_with_agent_flag_guidance() {
     let dir = tempdir().unwrap();
     let normalized = normalize_open_path(dir.path()).unwrap();
     assert!(!normalized.contains('\\'));
@@ -211,7 +334,6 @@ async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach(
         &OpenOptions {
             path: dir.path().to_path_buf(),
             popup: false,
-            terminal: false,
         },
         Path::new("mellos.exe"),
     )
@@ -224,10 +346,15 @@ async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach(
             .to_ascii_lowercase()
             .contains("x-mellos-key: boss_key_0123456789abcdef")
     );
-    assert!(matches!(
-        outcome,
-        OpenCommandOutcome::UnmanagedDirectory { .. }
-    ));
+    match outcome {
+        OpenCommandOutcome::UnmanagedDirectory { guidance, .. } => {
+            assert!(
+                guidance.contains("--agent"),
+                "unmanaged guidance must include required --agent flag: {guidance}"
+            );
+        }
+        other => panic!("expected unmanaged directory outcome, got {other:?}"),
+    }
 
     // Verify desktop launch args strictly match apps/desktop/src-tauri/src/window_launch.rs.
     let live_reply = json!({
@@ -267,25 +394,10 @@ async fn open_command_routes_unmanaged_directory_and_key_encoder_handles_detach(
             "Source/GameCore/Combat",
         ]
     );
-
-    // Verify terminal raw key encoding for attach mode.
-    assert_eq!(
-        encode_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL)),
-        KeyAction::Detach
-    );
-    assert_eq!(
-        encode_key_event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-        KeyAction::SendBytes(vec![0x03])
-    );
-    assert_eq!(
-        encode_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
-        KeyAction::SendBytes(b"\x1b[A".to_vec())
-    );
 }
 
 #[test]
-fn shell_commands_generate_ide_snippets_and_install_uninstall_on_scratch_key() {
-    // Verify bare `--popup` flag parses cleanly via clap.
+fn shell_commands_install_icon_when_desktop_present_and_clean_up_on_scratch_key() {
     let parsed_install = Cli::try_parse_from(["mellos", "shell-install", "--popup"]).unwrap();
     assert!(matches!(
         parsed_install.command,
@@ -297,18 +409,11 @@ fn shell_commands_generate_ide_snippets_and_install_uninstall_on_scratch_key() {
         CliCommand::ShellInstall { popup: false, .. }
     ));
 
-    let exe = Path::new(r"C:\Tools\Mellos\mellos.exe");
-    let snippets = run_ide_snippet(exe, IdeTarget::All).unwrap();
-    assert_eq!(snippets.len(), 3);
-    assert!(snippets[0].content.contains("--popup"));
-    assert!(snippets[1].content.contains("$FileDir$"));
-    assert!(snippets[2].content.contains("$(ItemDir)"));
-
     #[cfg(windows)]
     {
         use mellos_cli::shell_cmds::{run_shell_install, run_shell_status, run_shell_uninstall};
         use winreg::RegKey;
-        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 
         struct ScratchGuard(String);
         impl Drop for ScratchGuard {
@@ -324,142 +429,40 @@ fn shell_commands_generate_ide_snippets_and_install_uninstall_on_scratch_key() {
         );
         let _guard = ScratchGuard(scratch_base.clone());
 
-        assert!(run_shell_install(exe, true, Some(&scratch_base)).is_err());
+        let missing_exe = Path::new(r"C:\Tools\Mellos\mellos.exe");
+        assert!(run_shell_install(missing_exe, true, Some(&scratch_base)).is_err());
+
         let install_dir = tempfile::tempdir().unwrap();
         std::fs::write(install_dir.path().join("mellos-open.exe"), b"").unwrap();
-        let exe = &install_dir.path().join("mellos.exe");
-        let installed = run_shell_install(exe, true, Some(&scratch_base)).unwrap();
-        assert_eq!(installed.installed_subkeys.len(), 8);
+        let exe = install_dir.path().join("mellos.exe");
 
-        let status = run_shell_status(exe, true, Some(&scratch_base)).unwrap();
+        // Without sibling mellos-desktop.exe, Icon value is omitted.
+        let installed = run_shell_install(&exe, false, Some(&scratch_base)).unwrap();
+        assert_eq!(installed.installed_subkeys.len(), 4);
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let verb_key = hkcu
+            .open_subkey_with_flags(
+                format!(r"{scratch_base}\Directory\shell\MellosOpen"),
+                KEY_READ,
+            )
+            .unwrap();
+        assert!(verb_key.get_value::<String, _>("Icon").is_err());
+        let status = run_shell_status(&exe, false, Some(&scratch_base)).unwrap();
         assert!(status.fully_installed);
+        assert_eq!(status.stale_subkeys, Vec::<String>::new());
+
+        // With sibling mellos-desktop.exe, Icon points to mellos-desktop.exe,0.
+        let desktop_exe = install_dir.path().join("mellos-desktop.exe");
+        std::fs::write(&desktop_exe, b"").unwrap();
+        let installed = run_shell_install(&exe, true, Some(&scratch_base)).unwrap();
+        assert_eq!(installed.installed_subkeys.len(), 8);
+        let icon: String = verb_key.get_value("Icon").unwrap();
+        assert_eq!(icon, format!("{},0", desktop_exe.display()));
+        let status = run_shell_status(&exe, true, Some(&scratch_base)).unwrap();
+        assert!(status.fully_installed);
+        assert_eq!(status.stale_subkeys, Vec::<String>::new());
 
         let removed = run_shell_uninstall(Some(&scratch_base)).unwrap();
         assert_eq!(removed.removed_subkeys.len(), 4);
     }
-}
-
-#[tokio::test]
-async fn attach_ws_driver_streams_binary_replay_resize_input_and_exit_frame() {
-    use futures_util::{SinkExt, StreamExt};
-    use mellos_pty::protocol::{PtyDimensions, PtyId, PtyServerControlFrame};
-    use tokio_tungstenite::tungstenite::Message;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let server_task = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-
-        // Expect initial Resize control frame.
-        let resize_msg = ws.next().await.unwrap().unwrap();
-        let resize_text = resize_msg.into_text().unwrap();
-        assert!(resize_text.contains(r#""type":"Resize""#));
-        assert!(resize_text.contains(r#""cols":100"#));
-
-        // Send ReplayBegin -> binary replay -> ReplayEnd.
-        let begin = serde_json::to_string(&PtyServerControlFrame::ReplayBegin {
-            bytes: 12,
-            truncated: false,
-        })
-        .unwrap();
-        ws.send(Message::Text(begin.into())).await.unwrap();
-        ws.send(Message::Binary(b"REPLAY_LINE\n".to_vec().into()))
-            .await
-            .unwrap();
-        let end = serde_json::to_string(&PtyServerControlFrame::ReplayEnd {
-            cols: 100,
-            rows: 30,
-            live: true,
-        })
-        .unwrap();
-        ws.send(Message::Text(end.into())).await.unwrap();
-
-        // Receive binary keystrokes from client and echo back, then emit PtyExited.
-        let input_msg = ws.next().await.unwrap().unwrap();
-        let input_bytes = input_msg.into_data();
-        assert_eq!(input_bytes.as_ref(), b"ls\r");
-
-        ws.send(Message::Binary(b"LIVE_OUT\n".to_vec().into()))
-            .await
-            .unwrap();
-        let exited = serde_json::to_string(&PtyServerControlFrame::PtyExited {
-            exit_code: Some(0),
-            reason: "process_exited".to_owned(),
-        })
-        .unwrap();
-        ws.send(Message::Text(exited.into())).await.unwrap();
-    });
-
-    let ws_url = format!("ws://{addr}/ws/pty/pty_ws_test?ticket=wst_demo");
-    let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
-    tx.send(LocalInputEvent::Bytes(b"ls\r".to_vec()))
-        .await
-        .unwrap();
-
-    let mut rendered_stdout = Vec::new();
-    let outcome = drive_pty_ws_stream(
-        &PtyId::parse("pty_ws_test").unwrap(),
-        ws_stream,
-        rx,
-        &mut rendered_stdout,
-        Some(PtyDimensions::clamped(100, 30)),
-    )
-    .await
-    .unwrap();
-
-    server_task.await.unwrap();
-    assert!(!outcome.detached_by_user);
-    assert_eq!(outcome.exit_code, Some(0));
-    assert_eq!(outcome.exit_reason.as_deref(), Some("process_exited"));
-    assert_eq!(rendered_stdout, b"REPLAY_LINE\nLIVE_OUT\n");
-}
-
-#[tokio::test]
-async fn attach_pty_redacts_ws_ticket_when_websocket_connect_fails() {
-    use mellos_pty::protocol::PtyId;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    // Serve 1: POST /api/v1/auth/ws-ticket returning a secret ticket.
-    // Serve 2: reject the WS upgrade with HTTP 403 so connect_async fails.
-    let server = tokio::spawn(async move {
-        let (mut s1, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 4096];
-        let _ = s1.read(&mut buf).await.unwrap();
-        let body =
-            r#"{"ticket":"wst_super_secret_ticket_xyz","expires_at":"2026-12-19T04:00:00Z"}"#;
-        let reply1 = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        s1.write_all(reply1.as_bytes()).await.unwrap();
-
-        let (mut s2, _) = listener.accept().await.unwrap();
-        let _ = s2.read(&mut buf).await.unwrap();
-        let reply2 = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        s2.write_all(reply2.as_bytes()).await.unwrap();
-    });
-
-    let client = BossDaemonClient::new(
-        LoopbackDaemonUrl::parse(&format!("http://{addr}")).unwrap(),
-        RedactedDaemonKey::parse("boss_key_0123456789abcdef").unwrap(),
-    )
-    .unwrap();
-
-    let err = attach_pty(&client, &PtyId::parse("pty_denied").unwrap())
-        .await
-        .unwrap_err();
-    server.await.unwrap();
-
-    let rendered = err.to_string();
-    assert!(matches!(err, AttachError::WebSocketConnect { .. }));
-    assert!(rendered.contains("ticket=[REDACTED]"), "got: {rendered}");
-    assert!(
-        !rendered.contains("wst_super_secret_ticket_xyz"),
-        "ws ticket leaked into error message: {rendered}"
-    );
 }

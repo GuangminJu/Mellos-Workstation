@@ -12,11 +12,11 @@ use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::TreeTopology;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_store::db::StoreConnection;
 use mellos_store::error::StoreError;
 use mellos_store::inbox::InboxRepository;
 use mellos_store::sessions::{SessionRecord, SessionRepository};
-use mellos_store::workspaces::WorkspaceId;
 
 use crate::api_error::ApiError;
 use crate::id_gen::now_timestamp_ms;
@@ -132,6 +132,7 @@ impl Orchestrator {
         let store = self.lock_store();
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notify_shutdown();
         if let Err(err) =
             SessionRepository::new(store.conn()).mark_running_dormant(now_timestamp_ms())
         {
@@ -139,7 +140,7 @@ impl Orchestrator {
         }
     }
 
-    fn is_stopping(&self) -> bool {
+    pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
