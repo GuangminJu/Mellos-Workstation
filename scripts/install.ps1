@@ -113,5 +113,9 @@ if ($stopped | Where-Object ProcessName -EQ 'mellosd') {
     if ($LASTEXITCODE -ne 0) { throw "daemon start failed with exit code $LASTEXITCODE" }
 }
 
+if ($stopped | Where-Object ProcessName -EQ 'mellos-desktop') {
+    Start-Process (Join-Path $InstallDir 'mellos-desktop.exe')
+}
+
 $names = ($changed | ForEach-Object { Split-Path -Leaf $_ }) -join ', '
 Write-Host "Installed to $InstallDir. Replaced: $(if ($names) { $names } else { 'nothing, all were current' })"

@@ -66,8 +66,11 @@ These are all the keys there are in `project.toml` and `node.toml`. A key or sec
 not listed here is an error naming the key and the file; every unit has an agent. The
 workspace configuration loader reads no other file under `.mellos`.
 
-Two subsystem files also live under `<unit dir>/.mellos/`:
+Three subsystem entries also live under `<unit dir>/.mellos/`:
 - `codex-thread`: written and read by Codex units to record the unit's Codex thread id.
+- `agy-conversation`: written and read by `agy` units to record the unit's `conversation_id`
+  across directory moves or renames (falling back to `agy`'s own
+  `~/.gemini/antigravity-cli/cache/last_conversations.json` when absent).
 - `pages/`: design map pages maintained by `mellos map` (Mellos Mapping).
 
 A change to the configuration files on disk takes effect by itself. If the changed files do
@@ -96,7 +99,7 @@ A unit whose `node.toml` names a registered custom agent runs it via the termina
 
 Mellos keeps the brief in its own data folder (`briefs/<workspace>/<unit>/`), outside the
 project. An agent whose program takes standing instructions from files (Claude: `BRIEF.md`; agy:
-`AGENTS.md` and `GEMINI.md`) reads it there, on a fresh and on a continued session alike, and
+`AGENTS.md` and `GEMINI.md`, alongside `.agents/hooks.json` for its hooks) reads it there, on a fresh and on a continued session alike, and
 keeps it when its conversation is compacted. Any other agent (Codex, custom agents) gets the
 same text as its first message. When a text on disk (`CHARTER.md`, `INSTRUCTIONS.md`), the
 unit tree, or the BOSS's language changes, Mellos rewrites the brief files of the running
@@ -185,8 +188,11 @@ Every other path that existed before is gone.
   "agent": string, "listed_in_codex_app": bool,
   // Of a running unit: what its program says it is doing, never what the agent says.
   // Claude Code runs a Mellos command at the start and at each kind of end of a turn; the
-  // Codex app server names the turns it starts and completes; agy reports its state in its
-  // terminal output (OSC 7501). "Working" until the program has said anything.
+  // Codex app server names the turns it starts and completes; agy fuses structured HTTP
+  // reports from its session-only `--settings` title command (`mellos report-agy-state`) with
+  // lossless OSC 7501 (`AGY_CLI_OSC7501_MESSAGES=brief`) to detect post-idle `ask_question`
+  // blocking without startup auth false positives, and latches "Failed" on error turns from
+  // its `Stop` hook until a new turn starts. "Working" until the program has said anything.
   // "Waiting": at its input line. "Blocked": stopped on a question for a person.
   // "Failed": its turn ended in an error and the program still runs.
   "runtime_state": "Dormant" | "Working" | "Waiting" | "Blocked" | "Failed" | "Crashed",
@@ -215,13 +221,14 @@ Every other path that existed before is gone.
 | `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
 
-Internal hook tools on the same endpoint (hidden CLI subcommands called by Claude Code session
-hooks, not by the agent):
+Internal hook tools on the same endpoint (hidden CLI subcommands called by Claude Code and
+`agy` session hooks / title command, not by the agent):
 
 | Tool | Input | What it does |
 |---|---|---|
 | `wait_for_messages` | `{ "turn" }` | Answers when messages wait for the caller, or with nothing when a newer call waits instead. `turn` is `runs`, `ended`, `broken_off`, or `interrupted`. |
-| `program_activity` | `{ "is" }` | Reports what the unit's program is doing (`working`, `at_input`, `interrupted`, or `failed`), updating its `runtime_state` (and marking an interrupted turn). |
+| `program_activity` | `{ "is" (or "activity"), "source"?, "conversation_id"? }` | Reports what the unit's program is doing (`working`, `at_input`, `blocked`, `interrupted`, or `failed`), updating its `runtime_state` (marking an interrupted turn and recording `.mellos/agy-conversation` when `conversation_id` is present). Called by Claude Code hooks (`mellos report-program-activity`) and `agy`'s `--settings` title command (`mellos report-agy-state`, `source: "agy_title"`). |
+| `agy_hook` | `{ "event", "conversation_id"?, "termination_reason"?, "continuation_active"?, "fully_idle"? }` | Called by `agy`'s `PreInvocation` and `Stop` hooks (`mellos agy-hook pre-invocation\|stop`); records `conversation_id` to `.mellos/agy-conversation`, updates out-of-band state (latching `Failed` on `ERROR` / `MAX_TOKEN_BUDGET_EXCEEDED` and marking `USER_CANCELED` interrupted), and atomically collects deliverable inbox messages (`{ "messages": [string] }`) to inject directly into the model call or continue a turn. |
 | `compaction` | `{}` | Answers `{ "brief_change": string \| null }`: tells Claude after a compaction when its brief on disk has changed since launch. |
 
 Local unit command (does not call the daemon): `mellos map <read|view|declare|update|batch|remove> [--input <file|-> | --schema]`
@@ -237,14 +244,25 @@ ends with messages unread, their senders are told that the messages wait until i
 
 How a message is given depends on how the agent runs (`LaunchPlan`):
 
-- In its terminal (agy, custom agents): Mellos types one fixed line into the terminal, as a paste followed by Enter, that tells the
+- Custom agents (in their terminal): Mellos types one fixed line into the terminal, as a paste followed by Enter, that tells the
   agent to run `mellos inbox`, which prints what waits and takes it out. What others wrote
   never passes through the terminal's input line. One such line covers every message that
   arrives before the agent collects; the next message after that gets a new line. An agent
   that may open on a choice screen gets nothing typed until its start is confirmed (a key
-  typed by the BOSS, the Ready button, or `confirm_started`). agy shows its input line while it
-  loads the conversation it resumes and drops what is typed there, so nothing is typed while
-  the row above that line says so.
+  typed by the BOSS, the Ready button, or `confirm_started`).
+- agy (hybrid hooks and idle terminal wakeup): `agy` 1.6.4 is launched with `--add-dir`
+  pointing to its private brief folder (`AGENTS.md`, `GEMINI.md`, and `.agents/hooks.json`),
+  session-only `--settings` (`trustedWorkspaces` and `title` command `mellos report-agy-state`),
+  `AGY_CLI_OSC7501=on`, `AGY_CLI_OSC7501_MESSAGES=brief`, and `AGY_CLI_DISABLE_AUTO_UPDATE=1`.
+  While a turn runs, its `PreInvocation` and `Stop` hooks call `mellos agy-hook` to collect
+  waiting messages and emergency-stop notices directly into the model invocation
+  (`injectSteps` / `decision: "continue"`, capped at 3 consecutive `Stop` continuations) with
+  zero terminal pasting; nothing is pasted while working or blocked. Only when `agy` is idle at
+  its input line (or resting after a failed turn on a new message) and the conversation-loading
+  banner above the input box (`Loading conv`) has cleared does Mellos paste the fixed short
+  `mellos inbox` wakeup line. Its conversation id is kept in `<unit dir>/.mellos/agy-conversation`
+  (falling back to `~/.gemini/antigravity-cli/cache/last_conversations.json`), so resumption
+  survives moving or renaming the project.
 - Claude Code: nothing is typed. Claude is started with hooks, given on the command line for
   that session only, that run `mellos wait-for-messages` in the background when the session
   starts, when a turn starts or ends, and after `mellos inbox`. When messages wait, the newest
@@ -285,7 +303,8 @@ Units come back by themselves. When Mellos ends without having been asked to (an
 crash), the units that were running start again when it next opens the project, superiors first,
 each in its conversation; one that was in a turn is told that it was cut off and goes on. Units
 that were running when Mellos was asked to stop (`mellos daemon stop`, the tray) stay stopped.
-agy units start one after another, because two that start at once can break each other's start.
+`agy` 1.6.4 handles local state file contention and runs with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so
+`agy` units start concurrently rather than one after another.
 
 ## Events (`/ws/events`)
 

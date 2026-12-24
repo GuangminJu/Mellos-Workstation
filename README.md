@@ -55,7 +55,7 @@ pnpm build
 .\scripts\install.ps1
 ```
 
-脚本会同步 `practice/` 子模块（需 `node` 运行 `scripts/bundle-cases.mjs`），编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它按文件哈希只替换有变化的程序：若 `mellosd.exe` 未变化则不中断正在运行的 Agent；若替换了 `mellosd.exe`，会先停掉后台服务，装好后重新启动，原来在运行的单元会自己回来（见“后台运行”）。
+脚本会同步 `practice/` 子模块（需 `node` 运行 `scripts/bundle-cases.mjs`），编译 `mellos.exe`、`mellos-open.exe`（右键菜单运行它，不带终端窗口）、`mellosd.exe`、`mellos-desktop.exe`，放进 `%LOCALAPPDATA%\Programs\Mellos Workstation`，并注册资源管理器右键菜单“Open in Mellos Workstation”（Windows 11 上在“显示更多选项”里）。更新时重新运行脚本，它按文件哈希只替换有变化的程序：若 `mellosd.exe` 未变化则不中断正在运行的 Agent；若替换了 `mellosd.exe` 或桌面端，会先停掉对应进程，装好后自动重启后台服务与桌面端，原来在运行的单元和项目窗口会自己回来（见“后台运行”）。
 
 ## 使用
 
@@ -84,7 +84,8 @@ mellos daemon stop          # 停掉后台服务和全部 Agent
 ### 消息怎么送到 Agent
 
 - **Claude：** 消息先放进这个单元的收件箱，Mellos 用这个会话自带的后台钩子把一句“去取消息”交给 Claude（在 2.1.355 上试过），Agent 运行 `mellos inbox` 取走，不会弹出要你放行的窗口。输入框不被占用，你正在打的字不受影响。
-- **agy 和其他命令行 Agent：** 同样先进收件箱，但那句“去取消息”是 Mellos 打进终端的。
+- **agy：** 同样先进收件箱。运行中通过私有 brief 目录里的 `PreInvocation` / `Stop` 钩子直接把消息零粘贴注入模型调用，不占用输入框；只有在完全空闲时才往终端发一句“去取消息”轻踢唤醒。状态由 `--settings` 会话级 `title` 命令经 HTTP 结构化上报，并与无损 OSC 7501 互补。
+- **其他命令行 Agent：** 同样先进收件箱，那句“去取消息”由 Mellos 打进终端。
 - **Codex：** 每个 Codex 单元有 Mellos 为它启动的一个 Codex app server，消息直接作为一轮对话送进去，不经过终端输入。
 
 ### Agent 能用的命令
@@ -119,6 +120,7 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 - `CHARTER.md`：这个单元负责什么，自由文本，Agent 启动时会读到自己和所有上级的。改了它，这个单元和它下面所有正在运行的单元都会被通知。
 - `INSTRUCTIONS.md`：你对这个单元本人的要求（遇到什么情况该怎么做），自由文本。只有它自己读得到，改了也只通知它自己。
 - `codex-thread`：只有 Codex 单元有，记着这个单元的 Codex 对话的编号。下次启动接着这个对话，项目目录搬了地方也一样。想让单元接另一个对话，把里面换成那个对话的编号再启动它。
+- `agy-conversation`：只有 `agy` 单元有，记着这个单元的 `agy` 对话编号，项目目录移动或改名后仍能续聊；文件缺失时回退按目录查找 `last_conversations.json`。
 
 `node.toml` 里还可以写 `listed_in_codex_app`：这个单元的 Codex 对话要不要出现在你自己的 Codex 应用的对话列表里（那个列表会同步到你的其他设备）。不写的话只有最上面的单元出现。
 
