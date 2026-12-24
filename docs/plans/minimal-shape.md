@@ -1,14 +1,14 @@
 # Mellos Workstation: the minimal shape
 
-This replaces the earlier architecture and wire-protocol documents. Where they disagree with
-this file, this file is right and the other text is to be deleted.
+The product and interface specification of Mellos Workstation. Code follows this file; when
+the two disagree, one of them is changed in the same piece of work.
 
 ## What the product is
 
 1. One agent terminal per directory unit. The BOSS (the person) talks only to the root unit.
 2. Adjacent levels pass messages without the BOSS carrying them: a unit tells its direct
-   superior, one of its direct subordinates, or a peer under the same superior, and Mellos types the message into that unit's
-   terminal. A superior that cannot answer a question asks its own superior. The root's
+   superior, one of its direct subordinates, or a peer under the same superior, and Mellos
+   delivers the message to that unit's agent. A superior that cannot answer a question asks its own superior. The root's
    superior is the BOSS, whom it asks in its own terminal.
 3. The BOSS sees every unit at a glance: whether it is running, what it says it is doing, and
    the recent messages between units.
@@ -26,8 +26,9 @@ orders (rounds, structured rejection, groups, completion), waivers, directory-de
 approvals, file-ownership checks, contract / frozen / sandbox modes and allowed dependencies,
 scope gate and diff gate, the build runner and error attribution, metrics and anti-demo
 findings, voice (TTS, push-to-talk, watch), participation depth, git integration (worktrees,
-merge, branch watcher, cold-start diff), handoff and agent switch, the topology view, the
-decision timeline, the "apply pending configuration" gate, and the crates `mellos-metrics` and
+merge, branch watcher, cold-start diff), session handoff, the topology view, the
+decision timeline, the "apply pending configuration" gate, the CLI commands `mellos ide-snippet`,
+`mellos attach`, and `mellos open --terminal`, and the crates `mellos-metrics` and
 `mellos-voice`.
 
 ## Files on disk
@@ -61,49 +62,85 @@ it is to go about things. No other unit is shown it. The BOSS writes it in the i
 the unit may write it in its own directory; a superior that wants something of a subordinate
 tells it in a message.
 
-These are all the keys there are. A key or section that is not listed here is an error naming
-the key and the file; every unit has an agent. Mellos itself reads no other file under `.mellos`.
+These are all the keys there are in `project.toml` and `node.toml`. A key or section that is
+not listed here is an error naming the key and the file; every unit has an agent. The
+workspace configuration loader reads no other file under `.mellos`.
 
-A change to these files on disk takes effect by itself. If the changed files do not load, the
-running configuration stays and the error is shown in the tree snapshot (`topology_error`).
+Two subsystem files also live under `<unit dir>/.mellos/`:
+- `codex-thread`: written and read by Codex units to record the unit's Codex thread id.
+- `pages/`: design map pages maintained by `mellos map` (Mellos Mapping).
+
+A change to the configuration files on disk takes effect by itself. If the changed files do
+not load, the running configuration stays and the error is shown in the tree snapshot
+(`topology_error`).
+
+### Custom agents (`%USERPROFILE%\.mellos\agents.toml`)
+
+Custom CLI agents are registered outside the repository in `%USERPROFILE%\.mellos\agents.toml`
+(or the path in `MELLOS_AGENTS_TOML`), loaded when `mellosd` starts:
+
+```toml
+schema_version = 1
+
+[agents.my-agent]
+program = "my-agent-cli"
+start_args = ["--dir", "{dir}"]       # optional; `{dir}` expands to the unit's directory
+continue_args = ["--continue"]        # optional; omit when resuming is unsupported
+env = { FOO = "bar" }                 # optional; `MELLOS_*` keys are forbidden
+```
+
+Unknown keys are rejected, and built-in agent names (`claude`, `codex`, `agy`) are reserved.
+A unit whose `node.toml` names a registered custom agent runs it via the terminal `LaunchPlan`.
 
 ## The session brief
 
 Mellos keeps the brief in its own data folder (`briefs/<workspace>/<unit>/`), outside the
 project. An agent whose program takes standing instructions from files (Claude: `BRIEF.md`; agy:
 `AGENTS.md` and `GEMINI.md`) reads it there, on a fresh and on a continued session alike, and
-keeps it when its conversation is compacted. Any other agent (Codex) gets the same text as its
-first message. When a text on disk changes, Mellos rewrites the files of the running agents: agy
-reads them again at its next turn; Claude reads them only at launch, so it is told of the change
-when its conversation has been compacted, by when the message about the change may be gone. The
-brief says, in this order:
+keeps it when its conversation is compacted. Any other agent (Codex, custom agents) gets the
+same text as its first message. When a text on disk (`CHARTER.md`, `INSTRUCTIONS.md`), the
+unit tree, or the BOSS's language changes, Mellos rewrites the brief files of the running
+agents: agy reads them again at its next turn; Claude reads them only at launch, so it is told
+of the change when its conversation has been compacted, by when the message about the change
+may be gone. The brief says, in this order:
 
-- who it is: its unit, its directory, its superior (a unit, or the BOSS for the root) and its
-  direct subordinates;
-- how it works, in one short section, the same for every unit. It starts from two motives: its
-  time is limited and its own, and it wants to make something really good with it. What follows
-  most often is written out, because agents stopped doing what a shorter text left unsaid:
-  check first, turn down what makes nothing better, do not walk past a real fault, cure the
-  cause, show it early, talk like a person. What cannot follow is given as agreed: who owns a
-  file, and that values come from above and code from the owner;
-- its charter, the instructions written for it alone when there are any, and the charters of
-  the units above it; when one of these changes on disk while the agent runs, by the interface
-  or by hand, Mellos sends the agent the new text. A changed charter is told to its unit and
-  every unit below; changed instructions are told to their unit only;
-- of values (what somebody tunes by looking at the result: a camera's height, a speed, a price):
-  a superior changes one anywhere below it directly, without a message, and never the code; the
-  owner keeps each in one place apart from the logic, so that this is possible;
-- how to talk: `tell_superior` for questions and results, `tell_subordinate` for plans and
-  assignments, `tell_peer` for what a peer should know now; answer what you can answer yourself, and pass up what you cannot, with your own
-  view attached; the root asks the BOSS in its terminal;
-- to call `report_status`, with a line on what it is doing, when that changes;
-- how software is built, for the units whose work it is: the files of the Mellos Coding cases,
-  to be read before writing code, and `mellos map`, which keeps a map of the design (Mellos
-  Mapping) in the unit's `.mellos/pages`. The same for every agent; both come with Mellos and
-  are not installed into the person's own agents. Left out when they are not installed;
-- the BOSS profile lines (language) from `BossLanguage::agent_instruction`;
-- that an emergency stop message means stop and wait for the BOSS;
-- the path of the `mellos` command.
+- **Who you are**: its unit, its directory, its superior (a unit, or the BOSS for the root),
+  its peers (other units under the same superior), and its direct subordinates;
+- **How you work**: one short section, the same for every unit. It starts from two motives:
+  its time is limited and its own, and it wants to make something really good with it. What
+  follows most often is written out, because agents stopped doing what a shorter text left
+  unsaid: check first, turn down what makes nothing better, do not walk past a real fault,
+  cure the cause, show it early, and talk like a person (including analogies and "what-ifs"
+  when expressing an idea or feeling). What cannot follow is given as agreed: who owns a
+  file, and values (numbers or settings tuned by looking at the result, such as a camera's
+  height, a speed, or a price — a superior changes them anywhere below directly, without a
+  message, and never touches the code; the owner keeps each in one place apart from the code).
+  A unit with subordinates also gets a short paragraph on deciding direction and values,
+  having buried values pulled out of code, and giving recurring work an owner;
+- **Your charter, instructions, and superior charters**: its charter, the instructions written
+  for it alone when there are any, and the charters of the units above it; when one of these
+  changes on disk while the agent runs, by the interface or by hand, Mellos sends the agent
+  the new text. A changed charter is told to its unit and every unit below; changed
+  instructions are told to their unit only;
+- **Commands**: how to talk (`tell-superior` for questions, objections, and results, with the
+  root asking the BOSS in its terminal; `tell-peer` for what a peer should know now;
+  `tell-subordinate` for plans and assignments), `report-status` (a line on what it is doing
+  whenever that changes), `create-unit`, `set-agent`, `get-tree`, and `tools`; answer what you
+  can answer yourself, and pass up what you cannot with your own view attached. A unit with
+  subordinates is also told how to inspect and unstick a silent subordinate with
+  `read-screen`, `press-keys`, `confirm-started`, or `set-agent`;
+- **When you design, write or review software**: included for every unit whenever Mellos's
+  building practice is installed beside the program (left out when not installed; the section
+  heading scopes it to software work rather than introducing a per-unit config flag). It asks
+  the unit to build bottom-up, read all Mellos Coding case files before touching code and
+  again after compaction, and keep design maps with `mellos map` in the unit's `.mellos/pages/`
+  for work spanning several modules. Both come with Mellos and are not installed into the
+  person's own agents;
+- **The BOSS**: the language instruction from `BossLanguage::agent_instruction` (when chosen);
+- **Emergency stop**: that an emergency stop message means stop at once, change nothing more,
+  and wait for the BOSS;
+- **The mellos command**: the path of the `mellos` command, message envelope headers, and
+  running `mellos inbox` when a `[MELLOS]` line says messages are waiting.
 
 ## HTTP, BOSS credential (`X-Mellos-Key`)
 
@@ -145,7 +182,7 @@ Every other path that existed before is gone.
 
 // Node
 { "id", "parent_id": string | null, "children": [string], "rel_dir", "display_name",
-  "agent": string | null, "listed_in_codex_app": bool,
+  "agent": string, "listed_in_codex_app": bool,
   // Of a running unit: what its program says it is doing, never what the agent says.
   // Claude Code runs a Mellos command at the start and at each kind of end of a turn; the
   // Codex app server names the turns it starts and completes; agy reports its state in its
@@ -159,7 +196,7 @@ Every other path that existed before is gone.
   "queued_terminal_messages": number, "session_id": string | null }
 
 // Message
-{ "id", "from_node", "to_node", "direction": "up" | "down", "body", "created_at" }
+{ "id", "from_node", "to_node", "direction": "up" | "down" | "across", "body", "created_at" }
 ```
 
 ## Agent tools (`POST /api/v1/agent/tool/{name}`, agent token)
@@ -176,8 +213,19 @@ Every other path that existed before is gone.
 | `report_status` | `{ "summary" }` | Records, in a line, what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
-| `wait_for_messages` | `{ "turn" }` | Answers when messages wait for the caller, or with nothing when a newer call waits instead. `turn` is `runs`, `ended` or `broken_off`. Called by the hooks of a Claude Code session, not by the agent. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
+
+Internal hook tools on the same endpoint (hidden CLI subcommands called by Claude Code session
+hooks, not by the agent):
+
+| Tool | Input | What it does |
+|---|---|---|
+| `wait_for_messages` | `{ "turn" }` | Answers when messages wait for the caller, or with nothing when a newer call waits instead. `turn` is `runs`, `ended`, `broken_off`, or `interrupted`. |
+| `program_activity` | `{ "is" }` | Reports what the unit's program is doing (`working`, `at_input`, `interrupted`, or `failed`), updating its `runtime_state` (and marking an interrupted turn). |
+| `compaction` | `{}` | Answers `{ "brief_change": string \| null }`: tells Claude after a compaction when its brief on disk has changed since launch. |
+
+Local unit command (does not call the daemon): `mellos map <read|view|declare|update|batch|remove> [--input <file|-> | --schema]`
+runs Mellos Mapping's MCP server for one call against `<unit dir>/.mellos/pages/` (located via `MELLOS_UNIT_DIR`).
 
 Sending a message stores it, puts it into the recipient's inbox, and publishes `MessageSent`.
 The recipient's agent gets it in the existing envelope format, saying who it is from and which
@@ -260,15 +308,21 @@ window when there is none. Closing a window does not stop agents; the tray icon 
 windows and is the way to quit.
 
 The view: the unit tree on the left, the selected unit's terminal in the middle, and on the
-right the selected unit's status, its recent messages, and its two texts, the charter and the
-instructions, each labelled with who is shown it; the BOSS can rewrite both there. The tree shows for each unit the name of its directory, the unit's name when
-that differs, its agent, whether it is running, how many messages wait in its inbox, and its
-status summary; two buttons open every directory or close all but the root. The terminal
-keeps a scrollback with a scroll bar and two buttons that jump to its ends. The top bar holds
-the project's name, the emergency stop, and the language selector; a bottom line shows
-the daemon's connection and version, the project's path, and how many units are in each
-state. A control whose meaning an icon carries shows the icon alone, with its name as the
-tooltip. The window has no input
-line of its own: the BOSS types in the terminal, and an image pasted there is saved and its
-path is typed in.
+right the selected unit's status, agent selector (restarting a running unit in a fresh
+conversation on change), Codex app listing toggle (`listed_in_codex_app`, shown for Codex
+units), its recent messages, and its two texts, the charter and the instructions, each
+labelled with who is shown it; the BOSS can rewrite both there. The left pane switches between
+two views — units only (each under its superior) or every folder of the project on disk
+(unmanaged directories offer a Make unit action) — and has two buttons that open every
+directory or close all but the root. Each unit row shows the name of its directory, the unit's
+name when that differs, its agent, whether it is running, how many messages wait in its inbox,
+and its status summary. The terminal keeps a scrollback with a scroll bar and bottom-right
+controls: a keyboard diagnostic button (`KeyRecord`) that copies the recent key, IME, and
+sent-sequence log to the clipboard without recording typed text, plus two buttons that jump to
+the ends of scrollback; clicking a web address in the terminal opens it in the default browser
+while dragging still selects text. The top bar holds the project's name, the emergency stop,
+and the language selector; a bottom line shows the daemon's connection and version, the
+project's path, and how many units are in each state. A control whose meaning an icon carries
+shows the icon alone, with its name as the tooltip. The window has no input line of its own:
+the BOSS types in the terminal, and an image pasted there is saved and its path is typed in.
 The quick popup window stays. Every text goes through `t()` with a Chinese entry.
