@@ -1,16 +1,21 @@
 mod daemon_config;
 mod daemon_launcher;
+mod daemon_stop;
 #[cfg(windows)]
 mod taskbar_identity;
 mod tray;
 mod web_page;
 mod window_launch;
 
+use std::time::Duration;
+
+use serde::Serialize;
 use tauri::utils::config::Color;
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::daemon_config::DaemonConnectionPayload;
-use crate::daemon_launcher::{DaemonLaunchReport, DEFAULT_DAEMON_LAUNCH_TIMEOUT};
+use crate::daemon_launcher::DEFAULT_DAEMON_LAUNCH_TIMEOUT;
+use crate::tray::TrayLanguage;
 use crate::web_page::WebAddress;
 use crate::window_launch::{
     build_popup_label, build_popup_relative_url, build_project_label, build_project_relative_url,
@@ -18,18 +23,20 @@ use crate::window_launch::{
 };
 
 const FOCUS_EVENT_NAME: &str = "mellos://focus-target";
+const LANGUAGE_CHANGED_EVENT_NAME: &str = "mellos://language-changed";
 
 /// The window that finds the open projects and opens a window for each; it stays, empty, only
 /// when there is none.
 const LAUNCHER_LABEL: &str = "main";
 
-#[tauri::command]
-async fn ensure_daemon_running() -> Result<DaemonLaunchReport, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        daemon_launcher::ensure_daemon_running(DEFAULT_DAEMON_LAUNCH_TIMEOUT)
-    })
-    .await
-    .map_err(|err| err.to_string())
+/// If the hidden launcher has neither opened a project nor shown itself by then, bring it forward
+/// so a stalled frontend boot is never invisible.
+const LAUNCHER_REVEAL_FALLBACK: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LanguageChangedEvent {
+    language: String,
 }
 
 #[tauri::command]
@@ -40,6 +47,33 @@ async fn read_daemon_connection() -> Result<DaemonConnectionPayload, String> {
     })
     .await
     .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn sync_ui_language(app: AppHandle, language: String) -> Result<(), String> {
+    let parsed = TrayLanguage::parse(&language)
+        .ok_or_else(|| format!("unsupported language: {language}"))?;
+    tray::set_language(&app, parsed);
+    Ok(())
+}
+
+#[tauri::command]
+fn change_ui_language(
+    app: AppHandle,
+    caller: WebviewWindow,
+    language: String,
+) -> Result<(), String> {
+    let parsed = TrayLanguage::parse(&language)
+        .ok_or_else(|| format!("unsupported language: {language}"))?;
+    tray::set_language(&app, parsed);
+    let caller_label = caller.label();
+    let payload = LanguageChangedEvent { language };
+    for (label, _) in app.webview_windows() {
+        if label != caller_label {
+            let _ = app.emit_to(label.as_str(), LANGUAGE_CHANGED_EVENT_NAME, payload.clone());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -76,9 +110,7 @@ fn ensure_popup_window(
 ) -> Result<(), String> {
     let label = build_popup_label(workspace, node);
     if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
+        bring_forward(&existing);
         return Ok(());
     }
 
@@ -91,6 +123,8 @@ fn ensure_popup_window(
         .always_on_top(true)
         .resizable(true)
         .decorations(false)
+        .theme(Some(Theme::Dark))
+        .background_color(Color(0x0c, 0x0e, 0x12, 0xff))
         .build()
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -110,7 +144,8 @@ async fn open_project_window(
 }
 
 /// Called by the launcher window with the projects the daemon has open: each gets its window,
-/// and the launcher goes. With no project it stays and shows that there is none.
+/// and the launcher goes only when every project opened cleanly. With no project or any failure,
+/// the launcher stays visible so the user sees the state or error.
 #[tauri::command]
 async fn open_project_windows(
     app: AppHandle,
@@ -125,14 +160,15 @@ async fn open_project_windows(
         bring_forward(&launcher);
         return Ok(());
     }
-    // Every project gets its window before a failure with one of them is reported.
     let failures: Vec<String> = workspaces
         .iter()
-        .filter_map(|workspace| ensure_project_window(&app, workspace, None, None).err())
+        .filter_map(|workspace| open_one_project_window(&app, workspace, None, None).err())
         .collect();
     if failures.is_empty() {
+        let _ = launcher.destroy();
         Ok(())
     } else {
+        bring_forward(&launcher);
         Err(failures.join("; "))
     }
 }
@@ -161,7 +197,7 @@ fn main_window_builder<'a>(
 
 /// Shows the window of `workspace`, making it when the project has none yet. A project has
 /// one window, with a taskbar button of its own.
-fn ensure_project_window(
+fn open_one_project_window(
     app: &AppHandle,
     workspace: &NonEmptyId,
     node: Option<&NonEmptyId>,
@@ -188,17 +224,24 @@ fn ensure_project_window(
     let window = main_window_builder(app, &label, url)
         .build()
         .map_err(|err| err.to_string())?;
-    let identity = own_taskbar_button(&window, workspace);
+    if let Err(reason) = own_taskbar_button(&window, workspace) {
+        tray::show_taskbar_problem(app, workspace.as_str(), &reason);
+    }
     bring_forward(&window);
+    Ok(())
+}
+
+fn ensure_project_window(
+    app: &AppHandle,
+    workspace: &NonEmptyId,
+    node: Option<&NonEmptyId>,
+    clicked_path: Option<&NonEmptyId>,
+) -> Result<(), String> {
+    open_one_project_window(app, workspace, node, clicked_path)?;
     if let Some(launcher) = app.get_webview_window(LAUNCHER_LABEL) {
         let _ = launcher.destroy();
     }
-    identity.map_err(|reason| {
-        format!(
-            "the window of {} shares a taskbar button: {reason}",
-            workspace.as_str()
-        )
-    })
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -209,7 +252,11 @@ fn own_taskbar_button(window: &WebviewWindow, workspace: &NonEmptyId) -> Result<
         &taskbar_identity::TaskbarIdentity {
             id: &format!("dev.mellos.workstation.{}", workspace.as_str()),
             display_name: "Mellos Workstation",
-            relaunch_command: &format!("\"{}\" --workspace {}", exe.display(), workspace.as_str()),
+            relaunch_command: &format!(
+                "\"{}\" --workspace \"{}\"",
+                exe.display(),
+                workspace.as_str()
+            ),
             icon_resource: &format!("{},0", exe.display()),
         },
     )
@@ -238,8 +285,20 @@ fn show_open_projects(app: &AppHandle) -> Result<(), String> {
     }
     main_window_builder(app, LAUNCHER_LABEL, "index.html".to_owned())
         .build()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    schedule_launcher_reveal_fallback(app.clone());
+    Ok(())
+}
+
+fn schedule_launcher_reveal_fallback(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(LAUNCHER_REVEAL_FALLBACK);
+        if let Some(launcher) = app.get_webview_window(LAUNCHER_LABEL) {
+            if !launcher.is_visible().unwrap_or(true) {
+                bring_forward(&launcher);
+            }
+        }
+    });
 }
 
 /// Opens windows for something that happened in a handler of the app's own message loop.
@@ -294,8 +353,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            ensure_daemon_running,
             read_daemon_connection,
+            sync_ui_language,
+            change_ui_language,
             open_popup_window,
             set_window_always_on_top,
             open_web_page,

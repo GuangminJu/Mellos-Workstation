@@ -211,6 +211,35 @@ export async function subscribeFocusTargetBridge(
   return unlisten;
 }
 
+/** Tells the desktop shell which UI language is active so the tray matches it. */
+export async function syncDesktopLanguage(language: string): Promise<void> {
+  if (!detectTauriRuntime()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('sync_ui_language', { language }).catch(() => {});
+}
+
+/** Updates the tray and notifies every other open window to reload with the new language. */
+export async function changeDesktopLanguage(language: string): Promise<void> {
+  if (!detectTauriRuntime()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('change_ui_language', { language }).catch(() => {});
+}
+
+export async function subscribeLanguageChangedBridge(
+  onLanguageChanged: (language: string) => void,
+): Promise<() => void> {
+  if (!detectTauriRuntime()) {
+    return () => {};
+  }
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  return getCurrentWebviewWindow().listen<unknown>('mellos://language-changed', (event) => {
+    const rec = asRecord(event.payload, 'tauri.language');
+    if (!rec.ok) return;
+    const language = readString(rec.value, 'language', 'tauri.language');
+    if (language.ok) onLanguageChanged(language.value);
+  });
+}
+
 export type DesktopWindow = import('@tauri-apps/api/window').Window;
 
 /** The desktop window this page is shown in, or `null` in a browser. */

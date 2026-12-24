@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -10,24 +11,115 @@ import {
 } from 'lucide-react';
 import type { NodeId } from '../domain/identifiers';
 import type { MessageDirection, UnitMessage } from '../domain/message';
-import { AGENT_KINDS, findUnit, type UnitCharter, type UnitNode, type UnitTree } from '../domain/tree';
+import {
+  AGENT_KINDS,
+  findUnit,
+  isUnitRunning,
+  type UnitCharter,
+  type UnitNode,
+  type UnitTree,
+} from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
 import { RuntimeBadge } from './RuntimeBadge';
 import { UnitTextPanel } from './UnitTextPanel';
 
-const DIRECTION_MARK: Record<MessageDirection, { readonly Icon: LucideIcon; readonly title: string }> = {
-  up: { Icon: ArrowUp, title: 'To its superior' },
-  down: { Icon: ArrowDown, title: 'To a subordinate' },
-  across: { Icon: ArrowLeftRight, title: 'To a peer' },
+const DIRECTION_ICON: Record<MessageDirection, LucideIcon> = {
+  up: ArrowUp,
+  down: ArrowDown,
+  across: ArrowLeftRight,
 };
 
+function directionTitle(direction: MessageDirection): string {
+  switch (direction) {
+    case 'up':
+      return t('To its superior');
+    case 'down':
+      return t('To a subordinate');
+    case 'across':
+      return t('To a peer');
+  }
+}
+
 function DirectionMark({ direction }: { readonly direction: MessageDirection }) {
-  const { Icon, title } = DIRECTION_MARK[direction];
+  const Icon = DIRECTION_ICON[direction];
   return (
-    <span className="message-direction" title={t(title)}>
+    <span className="message-direction" title={directionTitle(direction)}>
       <Icon size={12} />
     </span>
+  );
+}
+
+interface AgentControlProps {
+  readonly node: UnitNode;
+  readonly onChangeAgent: (node: UnitNode, agent: string) => void;
+}
+
+function AgentControl({ node, onChangeAgent }: AgentControlProps) {
+  const [pendingAgent, setPendingAgent] = useState<string | null>(null);
+  const running = isUnitRunning(node);
+  const options = [...new Set([...(node.agent ? [node.agent] : []), ...AGENT_KINDS])];
+
+  function handleSelect(nextAgent: string) {
+    if (!nextAgent || nextAgent === node.agent) {
+      setPendingAgent(null);
+      return;
+    }
+    if (running) {
+      setPendingAgent(nextAgent);
+      return;
+    }
+    onChangeAgent(node, nextAgent);
+  }
+
+  return (
+    <div className="agent-control">
+      <select
+        className="control-select"
+        aria-label={t('Agent')}
+        title={t(
+          'Which agent runs this unit. Changing it while the unit runs ends that conversation and starts the new agent.',
+        )}
+        value={pendingAgent ?? node.agent ?? ''}
+        onChange={(event) => handleSelect(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && pendingAgent !== null) {
+            setPendingAgent(null);
+          }
+        }}
+      >
+        {options.map((kind) => (
+          <option key={kind} value={kind}>
+            {kind}
+          </option>
+        ))}
+      </select>
+      {pendingAgent !== null && (
+        <div className="agent-confirm" role="alert">
+          <span className="agent-confirm-text">
+            {t('Restart this unit with {agent}? Its current conversation will end.', {
+              agent: pendingAgent,
+            })}
+          </span>
+          <div className="agent-confirm-actions">
+            <button
+              type="button"
+              className="btn sm danger"
+              onClick={() => {
+                const chosen = pendingAgent;
+                setPendingAgent(null);
+                onChangeAgent(node, chosen);
+              }}
+            >
+              {t('Switch')}
+            </button>
+            <button type="button" className="btn sm" onClick={() => setPendingAgent(null)}>
+              {t('Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -88,31 +180,19 @@ export function UnitInspector({
             </span>
           )}
           <dl className="status-facts">
-            <dt>id</dt>
+            <dt>{t('ID')}</dt>
             <dd className="mono">{node.id}</dd>
-            <dt>dir</dt>
+            <dt>{t('Directory')}</dt>
             <dd className="mono">{node.rel_dir ? `${node.rel_dir}/` : './'}</dd>
-            <dt>pty</dt>
+            <dt>{t('PTY')}</dt>
             <dd className="mono">{node.active_pty_id ?? '—'}</dd>
-            <dt>session</dt>
+            <dt>{t('Session')}</dt>
             <dd className="mono">{node.session_id ?? '—'}</dd>
-            <dt>inbox</dt>
+            <dt>{t('Inbox')}</dt>
             <dd className="mono tabular">{node.queued_terminal_messages}</dd>
-            <dt>agent</dt>
+            <dt>{t('Agent')}</dt>
             <dd>
-              <select
-                className="control-select"
-                aria-label="Agent"
-                title={t('Which agent runs this unit. Changing it while the unit runs ends that conversation and starts the new agent.')}
-                value={node.agent ?? ''}
-                onChange={(event) => onChangeAgent(node, event.target.value)}
-              >
-                {[...new Set([...(node.agent ? [node.agent] : []), ...AGENT_KINDS])].map((kind) => (
-                  <option key={kind} value={kind}>
-                    {kind}
-                  </option>
-                ))}
-              </select>
+              <AgentControl key={`${node.id}:${node.agent ?? ''}`} node={node} onChangeAgent={onChangeAgent} />
             </dd>
             {node.agent === 'codex' && (
               <>
@@ -134,9 +214,9 @@ export function UnitInspector({
                 </dd>
               </>
             )}
-            <dt>{t('Superior').toLowerCase()}</dt>
-            <dd>{superior ? unitLink(superior.id) : 'BOSS'}</dd>
-            <dt>{t('Subordinates').toLowerCase()}</dt>
+            <dt>{t('Superior')}</dt>
+            <dd>{superior ? unitLink(superior.id) : t('BOSS')}</dd>
+            <dt>{t('Subordinates')}</dt>
             <dd>
               {node.children.length === 0
                 ? t('none')

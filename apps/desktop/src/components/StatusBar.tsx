@@ -9,11 +9,24 @@ export interface StatusBarProps {
   readonly tree: TreeSnapshot | null;
 }
 
+function connectionPhaseLabel(phase: WorkstationState['connectionPhase']): string {
+  switch (phase) {
+    case 'connecting':
+      return t('mellosd connecting');
+    case 'connected':
+      return t('mellosd connected');
+    case 'offline':
+      return t('mellosd offline');
+    case 'preview':
+      return t('mellosd preview');
+  }
+}
+
 /** One line of facts about the daemon and the open project. */
 export function StatusBar({ connectionPhase, daemonVersion, tree }: StatusBarProps) {
   return (
     <footer className="statusbar">
-      <span className={`statusbar-link ${connectionPhase}`}>mellosd {connectionPhase}</span>
+      <span className={`statusbar-link ${connectionPhase}`}>{connectionPhaseLabel(connectionPhase)}</span>
       {daemonVersion && <span title={t('Version of the running daemon')}>{daemonVersion}</span>}
       {tree && (
         <>

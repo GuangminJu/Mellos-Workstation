@@ -11,7 +11,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { desktopWindow, openQuickPopupWindow } from './api/tauriBridge';
+import { changeDesktopLanguage, desktopWindow, openQuickPopupWindow } from './api/tauriBridge';
 import type { WorkstationSession } from './app/workstationSessionTypes';
 import { CreateUnitModal } from './components/CreateUnitModal';
 import { StatusBar } from './components/StatusBar';
@@ -49,10 +49,14 @@ const TREE_MODE_ICON: Record<UnitTreeMode, LucideIcon> = {
   directories: FolderTree,
 };
 
-const TREE_MODE_HINT: Record<UnitTreeMode, string> = {
-  units: 'Only the units, each under its superior',
-  directories: 'Every folder of the project, as it lies on disk',
-};
+function treeModeHint(mode: UnitTreeMode): string {
+  switch (mode) {
+    case 'units':
+      return t('Only the units, each under its superior');
+    case 'directories':
+      return t('Every folder of the project, as it lies on disk');
+  }
+}
 
 export function WorkstationShell({ route, session }: WorkstationShellProps) {
   const webglPoolRef = useRef<WebglContextPool | null>(null);
@@ -88,12 +92,14 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   if (route.kind === 'popup') {
     return (
       <div className="app-shell">
-        <NoticeBanner session={session} />
         <QuickPopupView
           workspaceId={route.workspaceId}
           nodeId={route.nodeId}
           clickedPath={route.clickedPath}
           node={tree ? findUnit(tree, route.nodeId) : null}
+          connectionPhase={state.connectionPhase}
+          treeLoaded={tree !== null}
+          banners={<StatusBanners session={session} />}
           client={session.client}
           webglPool={webglPool}
           previewLines={session.previewTranscripts?.get(route.nodeId) ?? null}
@@ -136,69 +142,18 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         activeWorkspace={workspace}
         onToggleEmergencyBrake={session.toggleEmergencyBrake}
         onChangeLanguage={(language) => {
-          void saveLanguage(language).then((saved) => {
-            if (saved.ok) window.location.reload();
-            else session.reportError(saved.error);
+          void saveLanguage(language).then(async (saved) => {
+            if (!saved.ok) {
+              session.reportError(saved.error);
+              return;
+            }
+            await changeDesktopLanguage(language);
+            window.location.reload();
           });
         }}
       />
 
-      {workspace?.emergency_brake_active && (
-        <div className="connection-banner brake">
-          <span className="banner-text">
-            <OctagonAlert size={14} />
-            {t(
-              'EMERGENCY STOP — every agent was told to stop and wait for you. Messages between units are held until you release it.',
-            )}
-            {workspace.emergency_brake_reason && ` (${workspace.emergency_brake_reason})`}
-          </span>
-          <button
-            type="button"
-            className="btn sm icon-only danger"
-            title={t('Release')}
-            aria-label={t('Release')}
-            onClick={session.toggleEmergencyBrake}
-          >
-            <LockOpen size={12} />
-          </button>
-        </div>
-      )}
-
-      {state.connectionPhase === 'offline' && (
-        <div className="connection-banner offline">
-          <span className="banner-text">
-            <WifiOff size={14} />
-            {state.connectionDetail ?? t('Disconnected from mellosd.')}
-          </span>
-          <button
-            type="button"
-            className="btn sm icon-only"
-            title={t('Retry')}
-            aria-label={t('Retry')}
-            onClick={session.retryConnection}
-          >
-            <RefreshCw size={12} />
-          </button>
-        </div>
-      )}
-
-      {state.connectionPhase === 'connecting' && (
-        <div className="connection-banner waiting">
-          <span>{state.connectionDetail ?? t('Connecting to mellosd…')}</span>
-        </div>
-      )}
-
-      {tree?.topology_error && (
-        <div className="connection-banner offline">
-          <span>
-            {t('The unit files on disk do not load, so the last good tree is shown: {error}', {
-              error: tree.topology_error,
-            })}
-          </span>
-        </div>
-      )}
-
-      <NoticeBanner session={session} />
+      <StatusBanners session={session} />
 
       <div className="workspace-body">
         <aside className="left-pane">
@@ -206,15 +161,16 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             <div className="mode-switch" role="tablist">
               {UNIT_TREE_MODES.map((mode) => {
                 const ModeIcon = TREE_MODE_ICON[mode];
+                const hint = treeModeHint(mode);
                 return (
                   <button
                     key={mode}
                     type="button"
                     role="tab"
                     aria-selected={mode === treeMode}
-                    aria-label={t(TREE_MODE_HINT[mode])}
+                    aria-label={hint}
                     className={mode === treeMode ? 'selected' : ''}
-                    title={t(TREE_MODE_HINT[mode])}
+                    title={hint}
                     onClick={() => setTreeMode(mode)}
                   >
                     <ModeIcon size={13} />
@@ -315,20 +271,82 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
   );
 }
 
-function NoticeBanner({ session }: { readonly session: WorkstationSession }) {
-  const notice = session.state.lastNotice;
-  if (!notice) return null;
+function StatusBanners({ session }: { readonly session: WorkstationSession }) {
+  const { state } = session;
+  const { tree } = state;
+  const workspace = tree?.workspace ?? null;
+  const notice = state.lastNotice;
+
   return (
-    <div className={`connection-banner ${notice.kind === 'error' ? 'offline' : 'info'}`}>
-      <span>{notice.text}</span>
-      <button
-        type="button"
-        className="btn icon-only sm"
-        onClick={session.clearNotice}
-        aria-label={t('Dismiss notification')}
-      >
-        <X size={12} />
-      </button>
-    </div>
+    <>
+      {workspace?.emergency_brake_active && (
+        <div className="connection-banner brake">
+          <span className="banner-text">
+            <OctagonAlert size={14} />
+            {t(
+              'EMERGENCY STOP — every agent was told to stop and wait for you. Messages between units are held until you release it.',
+            )}
+            {workspace.emergency_brake_reason && ` (${workspace.emergency_brake_reason})`}
+          </span>
+          <button
+            type="button"
+            className="btn sm icon-only danger"
+            title={t('Release')}
+            aria-label={t('Release')}
+            onClick={session.toggleEmergencyBrake}
+          >
+            <LockOpen size={12} />
+          </button>
+        </div>
+      )}
+
+      {state.connectionPhase === 'offline' && (
+        <div className="connection-banner offline">
+          <span className="banner-text">
+            <WifiOff size={14} />
+            {state.connectionDetail ?? t('Disconnected from mellosd.')}
+          </span>
+          <button
+            type="button"
+            className="btn sm icon-only"
+            title={t('Retry')}
+            aria-label={t('Retry')}
+            onClick={session.retryConnection}
+          >
+            <RefreshCw size={12} />
+          </button>
+        </div>
+      )}
+
+      {state.connectionPhase === 'connecting' && (
+        <div className="connection-banner waiting">
+          <span>{state.connectionDetail ?? t('Connecting to mellosd…')}</span>
+        </div>
+      )}
+
+      {tree?.topology_error && (
+        <div className="connection-banner offline">
+          <span>
+            {t('The unit files on disk do not load, so the last good tree is shown: {error}', {
+              error: tree.topology_error,
+            })}
+          </span>
+        </div>
+      )}
+
+      {notice && (
+        <div className={`connection-banner ${notice.kind === 'error' ? 'offline' : 'info'}`}>
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            className="btn icon-only sm"
+            onClick={session.clearNotice}
+            aria-label={t('Dismiss notification')}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+    </>
   );
 }

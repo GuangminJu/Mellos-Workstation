@@ -22,22 +22,32 @@
   border-color: var(--accent-cyan-border);
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
+.agent-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
 }
 
-.pill.cyan {
-  background: var(--accent-cyan-soft);
-  border: 1px solid var(--accent-cyan-border);
-  color: #7dd3fc;
+.agent-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--state-waiting-border);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.agent-confirm-text {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fde68a;
+}
+
+.agent-confirm-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .btn {
@@ -736,4 +746,9 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
+}
+
+.popup-empty {
+  flex: 1;
+  justify-content: center;
 }

@@ -6,7 +6,7 @@ import { UI_LANGUAGES, type UiLanguage } from './translate';
 
 const LANGUAGE_PATH = '/api/v1/settings/language';
 
-function systemLanguage(): UiLanguage {
+export function systemLanguage(): UiLanguage {
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 }
 

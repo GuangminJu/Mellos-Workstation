@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Minus, SquareTerminal } from 'lucide-react';
 import { t } from '../i18n/translate';
 
@@ -36,10 +37,11 @@ function CodexMark({ size }: { readonly size: number }) {
 }
 
 function AgyMark({ size }: { readonly size: number }) {
+  const gradientId = useId();
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
       <defs>
-        <linearGradient id="agy-mark" x1="0" y1="1" x2="1" y2="0">
+        <linearGradient id={gradientId} x1="0" y1="1" x2="1" y2="0">
           <stop offset="0" stopColor="#4285f4" />
           <stop offset="0.55" stopColor="#a56bf5" />
           <stop offset="1" stopColor="#f0715a" />
@@ -48,7 +50,7 @@ function AgyMark({ size }: { readonly size: number }) {
       <path
         d="M3.5 20.5 C7 20.5 8.2 4 12 4 C15.8 4 17 20.5 20.5 20.5"
         fill="none"
-        stroke="url(#agy-mark)"
+        stroke={`url(#${gradientId})`}
         strokeWidth="3.2"
         strokeLinecap="round"
       />

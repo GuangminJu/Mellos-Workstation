@@ -49,6 +49,10 @@ impl DaemonKey {
     pub fn into_ipc_secret(self) -> String {
         self.secret
     }
+
+    pub(crate) fn as_header_value(&self) -> &str {
+        &self.secret
+    }
 }
 
 impl fmt::Debug for DaemonKey {
@@ -57,7 +61,7 @@ impl fmt::Debug for DaemonKey {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConfigError {
     MissingLocalAppData,
     InvalidPort,

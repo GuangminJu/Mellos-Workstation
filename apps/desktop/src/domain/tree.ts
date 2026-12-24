@@ -67,6 +67,14 @@ export function rootUnit(tree: UnitTree): UnitNode | null {
   return tree.nodes.find((node) => node.parent_id === null) ?? null;
 }
 
+/** Whether the unit currently has a live agent process or active turn that switching would cut off. */
+export function isUnitRunning(node: UnitNode): boolean {
+  return (
+    node.active_pty_id !== null ||
+    (node.runtime_state !== 'Dormant' && node.runtime_state !== 'Crashed')
+  );
+}
+
 export interface UnitCharter {
   readonly node_id: NodeId;
   readonly charter_md: string | null;

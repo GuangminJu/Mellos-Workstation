@@ -3,8 +3,9 @@ import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/layout.css';
 import './styles/components.css';
+import { subscribeLanguageChangedBridge, syncDesktopLanguage } from './api/tauriBridge';
 import { App } from './App';
-import { loadLanguage } from './i18n/languageSetting';
+import { loadLanguage, systemLanguage } from './i18n/languageSetting';
 import { setUiLanguage } from './i18n/translate';
 import { parseLaunchRoute } from './rules/launchMode';
 
@@ -34,7 +35,15 @@ function renderApp(): void {
   }
 }
 
-void loadLanguage().then((language) => {
-  setUiLanguage(language);
-  renderApp();
+void subscribeLanguageChangedBridge(() => {
+  window.location.reload();
 });
+
+void loadLanguage()
+  .catch(() => systemLanguage())
+  .then((language) => {
+    setUiLanguage(language);
+    document.documentElement.lang = language;
+    void syncDesktopLanguage(language);
+    renderApp();
+  });

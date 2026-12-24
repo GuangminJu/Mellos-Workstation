@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ServerEvent } from '../domain/events';
 import type { IsoTimestamp, MessageId, NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitMessage } from '../domain/message';
-import type { TreeSnapshot, UnitNode } from '../domain/tree';
+import { isUnitRunning, type TreeSnapshot, type UnitNode } from '../domain/tree';
 import { flattenUnitTree, foldedBy, withToggledDir } from '../rules/unitTreeLayout';
 import {
   INITIAL_WORKSTATION_STATE,
@@ -181,5 +181,14 @@ describe('unit tree rows', () => {
   it('names each unit row by the directory the unit is responsible for', () => {
     const names = flattenUnitTree(TREE, foldedBy('units-open'), 'units').map((row) => row.name);
     expect(names).toEqual(['', 'source', 'core']);
+  });
+
+  it('identifies whether a unit is running for agent-switch confirmation', () => {
+    const dormant = unit(CORE, SOURCE, []);
+    expect(isUnitRunning(dormant)).toBe(false);
+    expect(isUnitRunning({ ...dormant, runtime_state: 'Crashed' })).toBe(false);
+    expect(isUnitRunning({ ...dormant, runtime_state: 'Working' })).toBe(true);
+    expect(isUnitRunning({ ...dormant, runtime_state: 'Waiting' })).toBe(true);
+    expect(isUnitRunning({ ...dormant, active_pty_id: 'pty_1' as UnitNode['active_pty_id'] })).toBe(true);
   });
 });

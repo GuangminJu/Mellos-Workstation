@@ -16,9 +16,11 @@ export type PtyServerControlFrame =
   | { readonly type: 'PtyError'; readonly code: string; readonly message: string }
   | { readonly type: 'Pong'; readonly ts: number };
 
-export type PtyClientControlFrame =
-  | { readonly type: 'Resize'; readonly cols: number; readonly rows: number }
-  | { readonly type: 'RequestReplay' };
+export type PtyClientControlFrame = {
+  readonly type: 'Resize';
+  readonly cols: number;
+  readonly rows: number;
+};
 
 export function decodePtyServerControlFrame(
   raw: unknown,

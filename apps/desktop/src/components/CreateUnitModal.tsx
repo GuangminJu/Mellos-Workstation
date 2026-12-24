@@ -84,7 +84,7 @@ export function CreateUnitModal({ superior, existingRelDir, onCreate, onClose }:
             />
           </label>
           <label className="field-label">
-            Agent
+            {t('Agent')}
             <select className="control-select" value={agent} onChange={(event) => setAgent(event.target.value)}>
               {AGENT_KINDS.map((kind) => (
                 <option key={kind} value={kind}>

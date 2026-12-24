@@ -146,10 +146,6 @@ export class DirectPtySocket {
     this.sendControl({ type: 'Resize', cols: clampedCols, rows: clampedRows });
   }
 
-  public requestReplay(): void {
-    this.sendControl({ type: 'RequestReplay' });
-  }
-
   public dispose(): void {
     this.disposed = true;
     this.backoff.cancel();

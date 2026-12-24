@@ -1,30 +1,54 @@
-import { AgentIcon } from '../components/AgentIcon';
-import { WindowControls } from '../components/WindowControls';
-import { useState } from 'react';
-import { ExternalLink, Pin } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { ExternalLink, Pin, Terminal as TerminalIcon } from 'lucide-react';
 import { focusMainStudioWindow, setPopupAlwaysOnTop } from '../api/tauriBridge';
+import { AgentIcon } from '../components/AgentIcon';
 import { RuntimeBadge } from '../components/RuntimeBadge';
 import { UnitConversation, type UnitConversationProps } from '../components/UnitConversation';
 import { WakeButton } from '../components/WakeButton';
+import { WindowControls } from '../components/WindowControls';
 import type { NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
 import { t } from '../i18n/translate';
+import type { WorkstationState } from '../state/workstationState';
 
 export interface QuickPopupViewProps extends Omit<UnitConversationProps, 'slotId' | 'node'> {
   readonly workspaceId: WorkspaceId;
   readonly nodeId: NodeId;
   readonly clickedPath: string | null;
   readonly node: UnitNode | null;
+  readonly connectionPhase: WorkstationState['connectionPhase'];
+  readonly treeLoaded: boolean;
+  readonly banners?: ReactNode;
   readonly onWakeNode: (nodeId: NodeId) => void;
 }
 
 export function QuickPopupView(props: QuickPopupViewProps) {
-  const { workspaceId, nodeId, clickedPath, node, onWakeNode, ...conversation } = props;
+  const {
+    workspaceId,
+    nodeId,
+    clickedPath,
+    node,
+    connectionPhase,
+    treeLoaded,
+    banners,
+    onWakeNode,
+    ...conversation
+  } = props;
   const [pinned, setPinned] = useState(true);
 
   function togglePin() {
     setPinned(!pinned);
     void setPopupAlwaysOnTop(!pinned);
+  }
+
+  function missingNodeMessage(): string {
+    if (connectionPhase === 'offline') {
+      return t('Waiting for mellosd to reconnect.');
+    }
+    if (!treeLoaded) {
+      return t('Loading unit…');
+    }
+    return t('Unit {id} was not found in this workspace.', { id: nodeId });
   }
 
   return (
@@ -60,8 +84,14 @@ export function QuickPopupView(props: QuickPopupViewProps) {
           <WindowControls />
         </div>
       </header>
-      {node && (
+      {banners}
+      {node ? (
         <UnitConversation slotId={`popup:${workspaceId}:${nodeId}`} node={node} {...conversation} />
+      ) : (
+        <div className="empty-state popup-empty">
+          <TerminalIcon size={22} />
+          <span>{missingNodeMessage()}</span>
+        </div>
       )}
     </div>
   );
