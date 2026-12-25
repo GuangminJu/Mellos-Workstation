@@ -170,6 +170,7 @@ impl CodexThread {
         let UnitConversation {
             working_dir,
             which,
+            model,
             record,
         } = conversation;
         let working_dir = working_dir.as_path();
@@ -191,11 +192,14 @@ impl CodexThread {
         };
         let thread = if let Some(thread) = earlier {
             connection
-                .ask(&ClientRequest::thread_resume(&thread, working_dir), unseen)
+                .ask(
+                    &ClientRequest::thread_resume(&thread, working_dir, model.as_ref()),
+                    unseen,
+                )
                 .await?;
             thread
         } else {
-            let request = ClientRequest::thread_start(working_dir);
+            let request = ClientRequest::thread_start(working_dir, model.as_ref());
             ThreadId::of_opened_thread(request.method, &connection.ask(&request, unseen).await?)?
         };
         record.write(&thread).map_err(CodexThreadError::Record)?;

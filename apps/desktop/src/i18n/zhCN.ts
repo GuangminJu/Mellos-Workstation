@@ -98,6 +98,16 @@ export const zhCN: Readonly<Record<string, string>> = {
   Session: '会话',
   Inbox: '信箱',
   Agent: 'Agent',
+  Model: '模型',
+  'Optional model override for this unit only. Changing it while the unit runs restarts it in the same conversation without changing any other unit.':
+    '仅对当前单元生效的模型覆盖。单元运行时修改会在同一对话中重启，不会影响其他单元。',
+  'Agent default': '使用默认模型',
+  Apply: '应用',
+  'Reset to default': '恢复默认',
+  'Restart this unit with model {model}? Its conversation will continue.':
+    '要改用模型 {model} 重启这个单元吗？原有对话将会继续。',
+  'Restart this unit with the default model? Its conversation will continue.':
+    '要恢复默认模型并重启这个单元吗？原有对话将会继续。',
   BOSS: 'BOSS',
   Superior: '上级',
   Subordinates: '下级',

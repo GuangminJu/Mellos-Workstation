@@ -32,6 +32,7 @@ pub mod unit_codex_app_listing;
 mod unit_conversation;
 pub mod unit_creation;
 mod unit_inbox;
+pub mod unit_model;
 pub mod unit_replies;
 mod unit_restart;
 pub mod unit_text_change;

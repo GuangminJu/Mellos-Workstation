@@ -104,6 +104,7 @@ fn tool_catalog_matches_every_public_tool_command_and_required_arguments() {
             "report_status",
             "create_unit",
             "set_agent",
+            "set_model",
             "get_tree"
         ]
     );
@@ -162,6 +163,56 @@ fn tool_catalog_matches_every_public_tool_command_and_required_arguments() {
         press_keys.description.contains("text to type"),
         "press_keys description should document text-to-type support: {}",
         press_keys.description
+    );
+}
+
+#[test]
+fn set_model_cli_parses_model_or_clear_exclusively() {
+    let set_model_cli = Cli::try_parse_from([
+        "mellos",
+        "set-model",
+        "--to",
+        "backend",
+        "--model",
+        "gemini-4-carbon-medium",
+    ])
+    .expect("set-model --model parses");
+    let CliCommand::Tool(tool_cmd) = set_model_cli.command else {
+        panic!("expected tool command");
+    };
+    let inv: ToolInvocation = tool_cmd.into();
+    assert_eq!(inv.tool_name, "set_model");
+    assert_eq!(
+        inv.payload,
+        json!({ "to": "backend", "model": "gemini-4-carbon-medium" })
+    );
+
+    let clear_model_cli =
+        Cli::try_parse_from(["mellos", "set-model", "--to", "backend", "--clear"])
+            .expect("set-model --clear parses");
+    let CliCommand::Tool(clear_cmd) = clear_model_cli.command else {
+        panic!("expected tool command");
+    };
+    let clear_inv: ToolInvocation = clear_cmd.into();
+    assert_eq!(clear_inv.tool_name, "set_model");
+    assert_eq!(clear_inv.payload, json!({ "to": "backend", "model": null }));
+
+    assert!(
+        Cli::try_parse_from(["mellos", "set-model", "--to", "backend"]).is_err(),
+        "set-model must require either --model or --clear"
+    );
+    assert!(
+        Cli::try_parse_from([
+            "mellos",
+            "set-model",
+            "--to",
+            "backend",
+            "--model",
+            "sonnet",
+            "--clear",
+        ])
+        .is_err(),
+        "set-model must reject --model and --clear together"
     );
 }
 

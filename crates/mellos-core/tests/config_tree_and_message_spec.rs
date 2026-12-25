@@ -44,6 +44,45 @@ fn only_the_root_is_listed_in_the_codex_app_unless_the_unit_file_says_otherwise(
     );
 }
 
+#[test]
+fn unit_model_round_trips_in_node_toml_and_rejects_flag_injection_or_control_chars() {
+    use mellos_core::data::node::{ModelName, ModelNameError};
+    use mellos_core::parse::node_parser::render_node_toml;
+
+    assert_eq!(ModelName::parse("   "), Err(ModelNameError::Empty));
+    assert_eq!(
+        ModelName::parse("--dangerously-skip-permissions"),
+        Err(ModelNameError::StartsWithDash)
+    );
+    assert_eq!(
+        ModelName::parse("sonnet\n--other"),
+        Err(ModelNameError::ControlChar)
+    );
+    assert!(matches!(
+        ModelName::parse(&"a".repeat(200)),
+        Err(ModelNameError::TooLong { .. })
+    ));
+
+    let base = unit("Source/Sim", "sim");
+    assert_eq!(base.model(), None);
+    assert!(!render_node_toml(&base).contains("model ="));
+
+    let model = ModelName::parse("gemini-4-carbon-medium").unwrap();
+    let overridden = base.with_model(Some(model.clone()));
+    let saved = render_node_toml(&overridden);
+    assert!(saved.contains("model = \"gemini-4-carbon-medium\""), "{saved}");
+    assert_eq!(
+        parse_node_toml(RelDirPath::parse("Source/Sim").unwrap(), &saved).unwrap(),
+        overridden
+    );
+
+    let invalid = parse_node_toml(
+        RelDirPath::root(),
+        "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"agy\"\nmodel = \"--bad\"\n",
+    );
+    assert!(matches!(invalid, Err(NodeParseError::InvalidModel { .. })));
+}
+
 fn id(raw: &str) -> NodeId {
     NodeId::parse(raw).unwrap()
 }

@@ -162,6 +162,7 @@ describe('directory tree with project docs', () => {
     display_name: id,
     listed_in_codex_app: false,
     agent: 'agy',
+    model: null,
     runtime_state: 'Dormant',
     status_summary: null,
     status_at: null,

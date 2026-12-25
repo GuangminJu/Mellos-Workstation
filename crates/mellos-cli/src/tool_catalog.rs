@@ -128,7 +128,7 @@ fn own_unit_tools() -> Vec<ToolDescriptor> {
         },
         ToolDescriptor {
             name: "create_unit",
-            command: "mellos create-unit --rel-dir <dir> --display-name <name> --agent <agent> --mission <text>",
+            command: "mellos create-unit --rel-dir <dir> --display-name <name> --agent <agent> [--model <model>] --mission <text>",
             description: "Make a directory inside your own unit a new unit that reports to you; the directory is created when it does not exist. rel_dir is relative to the repository root.",
             input_schema: json!({
                 "type": "object",
@@ -136,6 +136,7 @@ fn own_unit_tools() -> Vec<ToolDescriptor> {
                     "rel_dir": { "type": "string", "minLength": 1 },
                     "display_name": { "type": "string", "minLength": 1 },
                     "agent": { "type": "string", "minLength": 1 },
+                    "model": { "type": ["string", "null"] },
                     "mission": { "type": "string" }
                 },
                 "required": ["rel_dir", "display_name", "agent", "mission"]
@@ -152,6 +153,19 @@ fn own_unit_tools() -> Vec<ToolDescriptor> {
                     "agent": { "type": "string", "minLength": 1 }
                 },
                 "required": ["to", "agent"]
+            }),
+        },
+        ToolDescriptor {
+            name: "set_model",
+            command: "mellos set-model --to <unit> (--model <model> | --clear)",
+            description: "Change which model runs one of your direct subordinates (or clear it to use the agent CLI's default). One that is running is restarted in the same conversation without touching any other unit's global settings.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 },
+                    "model": { "type": ["string", "null"] }
+                },
+                "required": ["to"]
             }),
         },
         ToolDescriptor {

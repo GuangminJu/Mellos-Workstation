@@ -48,6 +48,7 @@ schema_version = 1
 id = "simulation"
 display_name = "Simulation"
 agent = "claude"
+model = "sonnet"             # optional; session-only override, never edits global CLI settings
 listed_in_codex_app = true   # optional
 ```
 
@@ -139,10 +140,11 @@ may be gone. The brief says, in this order:
 - **Commands**: how to talk (`tell-superior` for questions, objections, and results, with the
   root asking the BOSS in its terminal; `tell-peer` for what a peer should know now;
   `tell-subordinate` for plans and assignments), `report-status` (a line on what it is doing
-  whenever that changes), `create-unit`, `set-agent`, `get-tree`, and `tools`; answer what you
+  whenever that changes), `create-unit`, `set-agent`, `set-model`, `get-tree`, and `tools`; answer what you
   can answer yourself, and pass up what you cannot with your own view attached. A unit with
   subordinates is also told how to inspect and unstick a silent subordinate with
-  `read-screen`, `press-keys`, `confirm-started`, or `set-agent`;
+  `read-screen`, `press-keys`, `confirm-started`, `set-model`, or `set-agent` (never typing
+  `/model` into an `agy` terminal, since `agy` saves `/model` globally);
 - **When you design, write or review software**: included for every unit whenever Mellos's
   building practice is installed beside the program (left out when not installed; the section
   heading scopes it to software work rather than introducing a per-unit config flag). It asks
@@ -200,12 +202,13 @@ automatically enables outer bidirectional translation.
 | `POST /api/v1/workspaces/open` | `{ "repo_root" }` | `{ "workspace" }`; refused when the directory has no `.mellos/project.toml` (only `mellos init --agent` makes one) |
 | `GET /api/v1/workspaces/{id}/tree` | | `TreeSnapshot` |
 | `PUT /api/v1/workspaces/{id}/emergency-brake` | unchanged | unchanged |
-| `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "mission" }` | `{ "node_id" }` |
+| `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "model"?, "mission" }` | `{ "node_id" }` |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/wake` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/boss-message` | `{ "message", "clicked_path"?, "attachment_ids"? }` | `{ "delivered": bool, "pty_id": string \| null, "interrupted_wait"?: bool }` (`interrupted_wait: true` when Claude was stopped by Esc and waits for terminal input) |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/screenshot` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready` | unchanged | unchanged |
-| `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml`; a running unit is restarted with the new agent in a fresh conversation |
+| `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml` (clearing any previous agent's `model`); a running unit is restarted with the new agent in a fresh conversation |
+| `PUT /api/v1/workspaces/{id}/nodes/{node}/model` | `{ "model": string \| null }` | `{ "node_id", "model": string \| null }`; rewrites the unit's `node.toml`; a running unit is restarted in the same conversation with the new model (`null` clears to default) |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/codex-app-listing` | `{ "listed": bool }` | `{ "node_id" }`; rewrites the unit's `node.toml`; takes effect when the unit's agent next starts |
 | `GET /api/v1/workspaces/{id}/nodes/{node}/charter` | | `{ "node_id", "charter_md": string \| null, "instructions_md": string \| null }` |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/charter` | `{ "charter_md" }` | The same as the `GET`, after the unit's `CHARTER.md` was replaced. |
@@ -231,7 +234,7 @@ Every other path that existed before is gone.
 
 // Node
 { "id", "parent_id": string | null, "children": [string], "rel_dir", "display_name",
-  "agent": string, "listed_in_codex_app": bool,
+  "agent": string, "model": string | null, "listed_in_codex_app": bool,
   // Of a running unit: what its program says it is doing, never what the agent says.
   // Claude Code runs a Mellos command at the start and at each kind of end of a turn; the
   // Codex app server names the turns it starts and completes; agy fuses structured HTTP

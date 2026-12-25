@@ -271,6 +271,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             onSelectDocPath={setSelectedDocPath}
             onSelectNode={session.selectNode}
             onChangeAgent={session.setUnitAgent}
+            onChangeModel={session.setUnitModel}
             onChangeCodexAppListing={session.setUnitCodexAppListing}
             onSaveCharter={session.saveCharter}
             onSaveInstructions={session.saveInstructions}

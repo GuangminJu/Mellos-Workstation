@@ -229,6 +229,10 @@ impl AgentAdapter for AgyAdapter {
             "--no-server".to_owned(),
             "--dangerously-skip-permissions".to_owned(),
         ];
+        if let Some(model) = &request.model {
+            args.push("--model".to_owned());
+            args.push(model.as_str().to_owned());
+        }
         if request.start_mode == SessionStartMode::ContinueLastInDir {
             let conversation = self
                 .last_conversation(&request.working_dir)

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use mellos_adapters::adapter::SessionStartMode;
 use mellos_adapters::codex_app_server::ThreadId;
+use mellos_core::data::node::ModelName;
 use mellos_core::rules::unit_files::{AGY_CONVERSATION_FILE_NAME, CODEX_THREAD_FILE_NAME};
 
 use crate::runtime_files::atomic_write_bytes;
@@ -24,6 +25,7 @@ pub(crate) enum ThreadToOpen {
 pub(crate) struct UnitConversation {
     pub working_dir: PathBuf,
     pub which: ThreadToOpen,
+    pub model: Option<ModelName>,
     pub record: ConversationRecord,
 }
 

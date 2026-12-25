@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mellos_core::data::node::{AgentKind, NodeId};
+use mellos_core::data::node::{AgentKind, ModelName, NodeId};
 use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, ProgramActivity};
 use mellos_core::data::text::NonEmptyText;
 use mellos_pty::protocol::PtyId;
@@ -53,6 +53,13 @@ struct WaitInput {
 struct SetAgentInput {
     to: String,
     agent: String,
+}
+
+#[derive(Deserialize)]
+struct SetModelInput {
+    to: String,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -143,13 +150,7 @@ impl Orchestrator {
             }
             "press_keys" => {
                 let input: PressKeysInput = parse_input(payload)?;
-                let keys = input
-                    .keys
-                    .iter()
-                    .map(|key| TerminalKey::parse_typed(key))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|err| ApiError::invalid_request(err.to_string()))?
-                    .concat();
+                let keys = parse_terminal_keys(&input.keys)?;
                 self.press_subordinate_keys(workspace_id, caller, &unit_id(&input.to)?, &keys)?;
                 json!({ "pressed": input.keys })
             }
@@ -190,6 +191,14 @@ impl Orchestrator {
                 self.set_subordinate_agent(workspace_id, caller, &unit, agent)
                     .await?;
                 json!({ "unit": unit, "agent": input.agent })
+            }
+            "set_model" => {
+                let input: SetModelInput = parse_input(payload)?;
+                let model = parse_optional_model(input.model.as_deref())?;
+                let unit = unit_id(&input.to)?;
+                self.set_subordinate_model(workspace_id, caller, &unit, model.clone())
+                    .await?;
+                json!({ "unit": unit, "model": model })
             }
             "get_tree" => {
                 let snapshot = self.get_tree_snapshot(workspace_id)?;
@@ -401,4 +410,23 @@ fn unit_id(raw: &str) -> Result<NodeId, ApiError> {
 
 fn message_body(raw: &str) -> Result<NonEmptyText, ApiError> {
     NonEmptyText::parse(raw).map_err(|_| ApiError::invalid_request("body cannot be empty"))
+}
+
+fn parse_optional_model(raw: Option<&str>) -> Result<Option<ModelName>, ApiError> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            ModelName::parse(value)
+                .map_err(|err| ApiError::invalid_request(format!("invalid model '{value}': {err}")))
+        })
+        .transpose()
+}
+
+fn parse_terminal_keys(raw_keys: &[String]) -> Result<Vec<TerminalKey>, ApiError> {
+    raw_keys
+        .iter()
+        .map(|key| TerminalKey::parse_typed(key))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parts| parts.concat())
+        .map_err(|err| ApiError::invalid_request(err.to_string()))
 }

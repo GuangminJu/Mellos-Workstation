@@ -5,7 +5,7 @@ use mellos_adapters::adapter::{
     LaunchPlan, LaunchRequest, SecretEnvVar, SessionStartMode, resolve_adapter,
 };
 use mellos_core::data::daemon_location::LoopbackDaemonUrl;
-use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
+use mellos_core::data::node::{AgentKind, CodexAppListing, ModelName, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
@@ -51,8 +51,16 @@ pub struct ConfirmTerminalReadyResponse {
     pub queued_terminal_messages: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExistingSession {
+    KeepRunning,
+    RestartContinuing,
+    RestartFresh,
+}
+
 struct PreparedNodeLaunch {
     agent: AgentKind,
+    model: Option<ModelName>,
     launch_id: NonEmptyText,
     plan: LaunchPlan,
     working_dir: PathBuf,
@@ -76,11 +84,42 @@ impl Orchestrator {
         node_id: &NodeId,
         req: &WakeNodeRequest,
     ) -> Result<WakeNodeResponse, ApiError> {
+        let existing = if req.force_fresh_session {
+            ExistingSession::RestartFresh
+        } else {
+            ExistingSession::KeepRunning
+        };
+        self.run_wake(workspace_id, node_id, req, existing).await
+    }
+
+    /// Restarts the unit's agent while continuing its existing conversation (used when a
+    /// launch-time setting like `model` changes for the same agent).
+    pub(crate) async fn restart_unit_continuing(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+    ) -> Result<WakeNodeResponse, ApiError> {
+        self.run_wake(
+            workspace_id,
+            node_id,
+            &WakeNodeRequest::default(),
+            ExistingSession::RestartContinuing,
+        )
+        .await
+    }
+
+    async fn run_wake(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        req: &WakeNodeRequest,
+        existing: ExistingSession,
+    ) -> Result<WakeNodeResponse, ApiError> {
         let orchestrator = Arc::clone(self);
         let (workspace_id, node_id, req) = (workspace_id.clone(), node_id.clone(), req.clone());
         tokio::spawn(async move {
             orchestrator
-                .wake_node_to_the_end(&workspace_id, &node_id, &req)
+                .wake_node_to_the_end(&workspace_id, &node_id, &req, existing)
                 .await
         })
         .await
@@ -92,6 +131,7 @@ impl Orchestrator {
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
         req: &WakeNodeRequest,
+        existing: ExistingSession,
     ) -> Result<WakeNodeResponse, ApiError> {
         let _starting = self.start_order.of_unit(workspace_id, node_id).await;
         if self.is_stopping() {
@@ -112,7 +152,7 @@ impl Orchestrator {
                 return Ok(None);
             };
             let alive_pty = live.active_pty_id.clone().filter(|pty_id| {
-                !req.force_fresh_session
+                existing == ExistingSession::KeepRunning
                     && self
                         .pty_registry
                         .get(pty_id)
@@ -137,7 +177,10 @@ impl Orchestrator {
         self.with_workspace(workspace_id, |ws| {
             self.persist_node_session_as(ws, node_id, NodeRuntimeState::Waiting, now)
         })?;
-        let started = self.spawn_node_pty(workspace_id, node_id, req, now).await;
+        let fresh_conversation = existing == ExistingSession::RestartFresh;
+        let started = self
+            .spawn_node_pty(workspace_id, node_id, req, fresh_conversation, now)
+            .await;
         if started.is_err() {
             self.with_workspace(workspace_id, |ws| {
                 self.persist_node_session(ws, node_id, now)
@@ -195,9 +238,10 @@ impl Orchestrator {
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
         req: &WakeNodeRequest,
+        fresh_conversation: bool,
         now: TimestampMs,
     ) -> Result<WakeNodeResponse, ApiError> {
-        let prep = self.prepare_launch(workspace_id, node_id, req, now)?;
+        let prep = self.prepare_launch(workspace_id, node_id, req, fresh_conversation, now)?;
         let OpeningMessages { brief, from_boss } = prep.opening;
         let StartedAgent {
             terminal: session,
@@ -210,6 +254,7 @@ impl Orchestrator {
                 prep.working_dir,
                 prep.start_mode,
                 prep.new_conversation_demanded,
+                prep.model,
                 prep.conversation,
                 prep.program_reads_brief,
                 brief,
@@ -274,6 +319,7 @@ impl Orchestrator {
         working_dir: PathBuf,
         start_mode: SessionStartMode,
         new_conversation_demanded: bool,
+        model: Option<ModelName>,
         conversation: ConversationRecord,
         program_reads_brief: bool,
         brief: crate::waiting_messages::QueuedMessage,
@@ -310,6 +356,7 @@ impl Orchestrator {
                     UnitConversation {
                         working_dir,
                         which,
+                        model,
                         record: conversation,
                     },
                     brief,
@@ -408,6 +455,7 @@ impl Orchestrator {
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
         req: &WakeNodeRequest,
+        fresh_conversation: bool,
         now: TimestampMs,
     ) -> Result<PreparedNodeLaunch, ApiError> {
         let focus_path = req
@@ -422,6 +470,7 @@ impl Orchestrator {
 
         let (
             agent,
+            model,
             codex_app_listing,
             working_dir,
             conversation,
@@ -445,6 +494,7 @@ impl Orchestrator {
             });
             Ok((
                 node.agent().clone(),
+                node.model().cloned(),
                 node.codex_app_listing(),
                 node_abs_dir(&ws.repo_root, node.dir()),
                 ConversationRecord::of_unit(&node_mellos_dir(&ws.repo_root, node.dir())),
@@ -468,7 +518,7 @@ impl Orchestrator {
             .map_err(|err| agent_unavailable(&err))?;
         let brief_folder = self.brief_folder(workspace_id, node_id);
         let program_reads_brief = self.write_launch_brief(&brief_folder, &brief_files)?;
-        let start_mode = if !req.force_fresh_session
+        let start_mode = if !fresh_conversation
             && adapter.has_conversation_to_continue(&working_dir, launched_here_before)
         {
             SessionStartMode::ContinueLastInDir
@@ -490,6 +540,7 @@ impl Orchestrator {
                     brief_folder,
                     daemon_url,
                     start_mode,
+                    model: model.clone(),
                     private_codex_index: self.private_codex_index(codex_app_listing),
                     mellos_program: self.mellos_bin.clone(),
                 },
@@ -499,11 +550,12 @@ impl Orchestrator {
 
         Ok(PreparedNodeLaunch {
             agent,
+            model,
             launch_id,
             plan,
             working_dir,
             start_mode,
-            new_conversation_demanded: req.force_fresh_session,
+            new_conversation_demanded: fresh_conversation,
             conversation,
             program_reads_brief,
             brief: brief.clone(),

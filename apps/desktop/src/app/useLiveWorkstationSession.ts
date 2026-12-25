@@ -360,6 +360,15 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       });
     },
 
+    setUnitModel(node, model) {
+      const at = target();
+      if (!at) return;
+      void at.client.setUnitModel(at.workspaceId, node.id, model).then((saved) => {
+        if (saved.ok) void loadTree(at.client, at.workspaceId, node.id);
+        else reportError(formatApiError(saved.error));
+      });
+    },
+
     setUnitCodexAppListing(node, listed) {
       const at = target();
       if (!at) return;

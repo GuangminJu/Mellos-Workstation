@@ -23,7 +23,7 @@ use mellos_adapters::translator::{
 use mellos_core::data::daemon_location::{
     InvalidDaemonUrl, LoopbackDaemonUrl, UNIT_DIR_ENV, translator_dir,
 };
-use mellos_core::data::node::{AgentKind, NodeId};
+use mellos_core::data::node::{AgentKind, ModelName, NodeId};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::rules::translation::TRANSLATOR_MODEL_ID;
 use mellos_core::rules::unit_files::{AGY_CONVERSATION_FILE_NAME, MELLOS_DIR_NAME};
@@ -37,6 +37,7 @@ fn request(start_mode: SessionStartMode) -> LaunchRequest {
         brief_folder: PathBuf::from("C:/Data/briefs/source--game-core"),
         daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:47890").unwrap(),
         start_mode,
+        model: None,
         private_codex_index: None,
         mellos_program: PathBuf::from("C:/Program Files/Mellos/mellos.exe"),
     }
@@ -84,6 +85,38 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> &'a str {
         .position(|arg| arg == flag)
         .unwrap_or_else(|| panic!("missing flag {flag} in {args:?}"));
     args[pos + 1].as_str()
+}
+
+#[test]
+fn built_in_agents_pass_model_only_when_configured() {
+    let claude = ClaudeAdapter::new(PathBuf::from("claude"), None);
+    let claude_default = launch_args(&claude, &request(SessionStartMode::Fresh)).unwrap();
+    assert!(!has(&claude_default, "--model"));
+    let claude_with_model = launch_args(
+        &claude,
+        &LaunchRequest {
+            model: Some(ModelName::parse("sonnet").unwrap()),
+            ..request(SessionStartMode::Fresh)
+        },
+    )
+    .unwrap();
+    assert_eq!(flag_value(&claude_with_model, "--model"), "sonnet");
+
+    let agy = AgyAdapter::new(PathBuf::from("agy"), None);
+    let agy_default = launch_args(&agy, &request(SessionStartMode::Fresh)).unwrap();
+    assert!(!has(&agy_default, "--model"));
+    let agy_with_model = launch_args(
+        &agy,
+        &LaunchRequest {
+            model: Some(ModelName::parse("gemini-4-carbon-medium").unwrap()),
+            ..request(SessionStartMode::Fresh)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        flag_value(&agy_with_model, "--model"),
+        "gemini-4-carbon-medium"
+    );
 }
 
 #[test]

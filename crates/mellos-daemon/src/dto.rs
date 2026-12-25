@@ -1,4 +1,4 @@
-use mellos_core::data::node::{AgentKind, CodexAppListing, ManagedNode, NodeId};
+use mellos_core::data::node::{AgentKind, CodexAppListing, ManagedNode, ModelName, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
@@ -37,6 +37,7 @@ pub struct WorkspaceSummaryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NodeRuntimeDto {
     pub agent: AgentKind,
+    pub model: Option<ModelName>,
     pub runtime_state: NodeRuntimeState,
     pub status_summary: Option<NonEmptyText>,
     pub status_at: Option<TimestampMs>,

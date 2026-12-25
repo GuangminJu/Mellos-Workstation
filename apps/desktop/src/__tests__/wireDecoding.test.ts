@@ -25,6 +25,7 @@ const ROOT_NODE = {
   display_name: 'GTA7',
   listed_in_codex_app: true,
   agent: 'claude',
+  model: null,
   runtime_state: 'Working',
   status_summary: 'Planning the traffic rewrite',
   status_at: '2026-12-19T08:30:00Z',
@@ -219,6 +220,17 @@ describe('daemon client', () => {
       value: { node_id: '.', charter_md: null, instructions_md: 'Ask first.' },
     });
     expect(charter.calls[0]?.url).toBe('http://daemon/api/v1/workspaces/ws_1/nodes/~root/charter');
+
+    const modelSet = clientRecording({ node_id: 'source/game-core', model: 'gemini-4-carbon-medium' });
+    expect(await modelSet.client.setUnitModel(workspaceId.value, nested.value, 'gemini-4-carbon-medium')).toEqual({
+      ok: true,
+      value: null,
+    });
+    expect(modelSet.calls[0]).toEqual({
+      url: 'http://daemon/api/v1/workspaces/ws_1/nodes/source%2Fgame-core/model',
+      method: 'PUT',
+      body: { model: 'gemini-4-carbon-medium' },
+    });
   });
 });
 

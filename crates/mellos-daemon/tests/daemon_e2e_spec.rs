@@ -1347,6 +1347,108 @@ async fn unit_exit_from_waiting_does_not_bounce_through_working() {
     fx.shutdown_daemon().await;
 }
 
+#[tokio::test]
+async fn per_unit_model_can_be_set_by_boss_or_direct_superior_and_clears_on_agent_switch() {
+    let mut fx = boot_fixture().await;
+
+    // 1. BOSS sets root model via HTTP route -> persisted in node.toml and exposed in tree snapshot.
+    let resp = fx
+        .client
+        .put(format!(
+            "{}/api/v1/workspaces/{}/nodes/~root/model",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({ "model": "gemini-4-carbon-medium" }))
+        .send()
+        .await
+        .expect("put root model");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["model"], "gemini-4-carbon-medium");
+
+    let root_toml = fs::read_to_string(fx.repo_dir.join(".mellos/node.toml")).expect("root toml");
+    assert!(
+        root_toml.contains("model = \"gemini-4-carbon-medium\""),
+        "{root_toml}"
+    );
+
+    let tree = fx.get_json("tree").await;
+    let nodes = tree["nodes"].as_array().expect("nodes");
+    let root_node = nodes.iter().find(|n| n["id"] == "root").expect("root");
+    assert_eq!(root_node["model"], "gemini-4-carbon-medium");
+    let source_node = nodes.iter().find(|n| n["id"] == "source").expect("source");
+    assert_eq!(source_node["model"], Value::Null);
+
+    // 2. Direct superior (`root`) sets model for `source` via agent tool `set_model`.
+    let root_token = fx.issue_agent_token("root");
+    let set_resp = call_agent_tool(
+        &fx,
+        &root_token,
+        "set_model",
+        json!({ "to": "source", "model": "gemini-4-neon-high" }),
+    )
+    .await;
+    assert_eq!(set_resp["result"]["model"], "gemini-4-neon-high");
+    let source_toml =
+        fs::read_to_string(fx.repo_dir.join("Source/.mellos/node.toml")).expect("source toml");
+    assert!(
+        source_toml.contains("model = \"gemini-4-neon-high\""),
+        "{source_toml}"
+    );
+
+    // 3. Non-direct superior (`root` targeting `source/game-core`) is rejected.
+    let denied = fx
+        .client
+        .post(format!("{}/api/v1/agent/tool/set_model", fx.base_url()))
+        .header("Authorization", format!("Bearer {root_token}"))
+        .json(&json!({ "to": "source/game-core", "model": "gemini-helium-high" }))
+        .send()
+        .await
+        .expect("call non-direct set_model");
+    assert_eq!(denied.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Clearing a unit's model removes `model` from node.toml.
+    let clear_resp = call_agent_tool(
+        &fx,
+        &root_token,
+        "set_model",
+        json!({ "to": "source", "model": null }),
+    )
+    .await;
+    assert_eq!(clear_resp["result"]["model"], Value::Null);
+    let source_toml_cleared =
+        fs::read_to_string(fx.repo_dir.join("Source/.mellos/node.toml")).expect("source toml");
+    assert!(
+        !source_toml_cleared.contains("model ="),
+        "{source_toml_cleared}"
+    );
+
+    // 5. Switching a unit's agent clears the old agent's model override so it never breaks the new CLI.
+    let switch_resp = fx
+        .client
+        .put(format!(
+            "{}/api/v1/workspaces/{}/nodes/~root/agent",
+            fx.base_url(),
+            fx.workspace_id
+        ))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({ "agent": "claude" }))
+        .send()
+        .await
+        .expect("put root agent");
+    assert_eq!(switch_resp.status(), StatusCode::OK);
+    let root_toml_after_agent =
+        fs::read_to_string(fx.repo_dir.join(".mellos/node.toml")).expect("root toml");
+    assert!(
+        !root_toml_after_agent.contains("model ="),
+        "switching agent must clear previous agent's model: {root_toml_after_agent}"
+    );
+
+    fx.shutdown_daemon().await;
+}
+
 async fn wait_for_tree(fx: &TestFixture, reached: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {

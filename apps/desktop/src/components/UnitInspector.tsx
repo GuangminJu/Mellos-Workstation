@@ -131,6 +131,121 @@ function AgentControl({ node, onChangeAgent }: AgentControlProps) {
   );
 }
 
+interface ModelControlProps {
+  readonly node: UnitNode;
+  readonly onChangeModel: (node: UnitNode, model: string | null) => void;
+}
+
+function ModelControl({ node, onChangeModel }: ModelControlProps) {
+  const currentModel = node.model ?? '';
+  const [draft, setDraft] = useState(currentModel);
+  const [pendingModel, setPendingModel] = useState<string | null | undefined>(undefined);
+  const running = isUnitRunning(node);
+
+  const normalizedDraft = draft.trim();
+  const nextValue = normalizedDraft.length > 0 ? normalizedDraft : null;
+  const isDirty = nextValue !== node.model;
+
+  function requestChange(targetModel: string | null) {
+    if (targetModel === node.model) {
+      setPendingModel(undefined);
+      setDraft(currentModel);
+      return;
+    }
+    if (running) {
+      setPendingModel(targetModel);
+      return;
+    }
+    onChangeModel(node, targetModel);
+  }
+
+  return (
+    <div className="agent-control">
+      <div className="model-input-row">
+        <input
+          type="text"
+          className="control-input"
+          aria-label={t('Model')}
+          title={t(
+            'Optional model override for this unit only. Changing it while the unit runs restarts it in the same conversation without changing any other unit.',
+          )}
+          placeholder={t('Agent default')}
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            if (pendingModel !== undefined) setPendingModel(undefined);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && isDirty) {
+              event.preventDefault();
+              requestChange(nextValue);
+            } else if (event.key === 'Escape') {
+              setDraft(currentModel);
+              setPendingModel(undefined);
+            }
+          }}
+        />
+        {isDirty && (
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => requestChange(nextValue)}
+          >
+            {t('Apply')}
+          </button>
+        )}
+        {!isDirty && node.model !== null && (
+          <button
+            type="button"
+            className="btn sm"
+            title={t('Reset to default')}
+            onClick={() => {
+              setDraft('');
+              requestChange(null);
+            }}
+          >
+            {t('Reset to default')}
+          </button>
+        )}
+      </div>
+      {pendingModel !== undefined && (
+        <div className="agent-confirm" role="alert">
+          <span className="agent-confirm-text">
+            {pendingModel !== null
+              ? t('Restart this unit with model {model}? Its conversation will continue.', {
+                  model: pendingModel,
+                })
+              : t('Restart this unit with the default model? Its conversation will continue.')}
+          </span>
+          <div className="agent-confirm-actions">
+            <button
+              type="button"
+              className="btn sm primary"
+              onClick={() => {
+                const chosen = pendingModel;
+                setPendingModel(undefined);
+                onChangeModel(node, chosen);
+              }}
+            >
+              {t('Switch')}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                setPendingModel(undefined);
+                setDraft(currentModel);
+              }}
+            >
+              {t('Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function MessageCard({
   message,
   translatedBody,
@@ -191,6 +306,7 @@ export interface UnitInspectorProps {
   readonly onSelectDocPath: (relPath: string) => void;
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onChangeAgent: (node: UnitNode, agent: string) => void;
+  readonly onChangeModel: (node: UnitNode, model: string | null) => void;
   readonly onChangeCodexAppListing: (node: UnitNode, listed: boolean) => void;
   readonly onSaveCharter: (node: UnitNode, charterMd: string) => Promise<boolean>;
   readonly onSaveInstructions: (node: UnitNode, instructionsMd: string) => Promise<boolean>;
@@ -209,6 +325,7 @@ export function UnitInspector({
   onSelectDocPath,
   onSelectNode,
   onChangeAgent,
+  onChangeModel,
   onChangeCodexAppListing,
   onSaveCharter,
   onSaveInstructions,
@@ -323,6 +440,14 @@ export function UnitInspector({
               key={`${node.id}:${node.agent ?? ''}`}
               node={node}
               onChangeAgent={onChangeAgent}
+            />
+          </dd>
+          <dt>{t('Model')}</dt>
+          <dd>
+            <ModelControl
+              key={`${node.id}:${node.agent ?? ''}:${node.model ?? ''}`}
+              node={node}
+              onChangeModel={onChangeModel}
             />
           </dd>
           {node.agent === 'codex' && (

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
+use mellos_core::data::node::{AgentKind, ManagedNode, ModelName, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::workspace::WorkspaceId;
@@ -20,6 +20,8 @@ pub struct NewUnitRequest {
     pub rel_dir: String,
     pub display_name: String,
     pub agent: String,
+    #[serde(default)]
+    pub model: Option<String>,
     pub mission: String,
 }
 
@@ -39,6 +41,16 @@ impl Orchestrator {
         let agent = AgentKind::parse(&req.agent).map_err(|err| {
             ApiError::invalid_request(format!("invalid agent '{}': {err}", req.agent))
         })?;
+        let model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                ModelName::parse(raw)
+                    .map_err(|err| ApiError::invalid_request(format!("invalid model '{raw}': {err}")))
+            })
+            .transpose()?;
 
         let (repo_root, node) = self.with_workspace(workspace_id, |ws| {
             let tree = &ws.config.topology;
@@ -61,7 +73,7 @@ impl Orchestrator {
                 .unwrap_or_else(generated_node_id);
             Ok((
                 ws.repo_root.clone(),
-                ManagedNode::new(id, display_name, dir.clone(), agent),
+                ManagedNode::new(id, display_name, dir.clone(), agent).with_model(model),
             ))
         })?;
 

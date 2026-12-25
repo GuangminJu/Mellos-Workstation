@@ -6,6 +6,7 @@ use crate::data::text::NonEmptyText;
 
 pub const MAX_NODE_ID_LEN: usize = 128;
 pub const MAX_AGENT_NAME_LEN: usize = 48;
+pub const MAX_MODEL_NAME_LEN: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NodeIdError {
@@ -162,6 +163,56 @@ impl std::fmt::Display for AgentKind {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ModelNameError {
+    #[error("model name cannot be empty")]
+    Empty,
+    #[error("model name exceeds maximum length of {max_len}")]
+    TooLong { max_len: usize },
+    #[error("model name cannot start with '-'")]
+    StartsWithDash,
+    #[error("model name cannot contain control characters")]
+    ControlChar,
+}
+
+/// Validated per-unit model identifier or display name passed directly to the unit's agent CLI
+/// (e.g. `gemini-4-carbon-medium`, `sonnet`, `o3`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ModelName(String);
+
+impl ModelName {
+    pub fn parse(raw: &str) -> Result<Self, ModelNameError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(ModelNameError::Empty);
+        }
+        if trimmed.len() > MAX_MODEL_NAME_LEN {
+            return Err(ModelNameError::TooLong {
+                max_len: MAX_MODEL_NAME_LEN,
+            });
+        }
+        if trimmed.starts_with('-') {
+            return Err(ModelNameError::StartsWithDash);
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(ModelNameError::ControlChar);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ModelName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Whether a unit's Codex conversation is in the list the user's own Codex app shows, which
 /// the app also carries to the user's other devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -191,6 +242,7 @@ pub struct ManagedNode {
     display_name: NonEmptyText,
     dir: RelDirPath,
     agent: AgentKind,
+    model: Option<ModelName>,
     codex_app_listing: CodexAppListing,
 }
 
@@ -203,6 +255,7 @@ impl ManagedNode {
             display_name,
             dir,
             agent,
+            model: None,
             codex_app_listing,
         }
     }
@@ -210,6 +263,11 @@ impl ManagedNode {
     #[must_use]
     pub fn with_agent(self, agent: AgentKind) -> Self {
         Self { agent, ..self }
+    }
+
+    #[must_use]
+    pub fn with_model(self, model: Option<ModelName>) -> Self {
+        Self { model, ..self }
     }
 
     #[must_use]
@@ -238,6 +296,11 @@ impl ManagedNode {
     #[must_use]
     pub const fn agent(&self) -> &AgentKind {
         &self.agent
+    }
+
+    #[must_use]
+    pub const fn model(&self) -> Option<&ModelName> {
+        self.model.as_ref()
     }
 
     #[must_use]

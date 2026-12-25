@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use mellos_core::data::daemon_location::{LoopbackDaemonUrl, UNIT_DIR_ENV};
-use mellos_core::data::node::{AgentKind, NodeId};
+use mellos_core::data::node::{AgentKind, ModelName, NodeId};
 use mellos_core::data::text::NonEmptyText;
 use thiserror::Error;
 
@@ -114,6 +114,8 @@ pub struct LaunchRequest {
     pub brief_folder: PathBuf,
     pub daemon_url: LoopbackDaemonUrl,
     pub start_mode: SessionStartMode,
+    /// Optional per-unit model override passed for this session alone (`None` uses the CLI's default).
+    pub model: Option<ModelName>,
     /// Set for a unit whose Codex conversation is to stay out of the user's Codex app: the
     /// folder where Codex then keeps its list of conversations in place of the user's own.
     pub private_codex_index: Option<PathBuf>,

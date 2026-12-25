@@ -52,11 +52,13 @@ impl Orchestrator {
                 .and_then(|pty_id| self.pty_registry.get(pty_id))
                 .is_some_and(|session| session.is_alive());
             let restart = running && current.agent() != &agent;
-            Ok((
-                ws.repo_root.clone(),
-                current.clone().with_agent(agent),
-                restart,
-            ))
+            let updated = if current.agent() == &agent {
+                current.clone().with_agent(agent)
+            } else {
+                // A model name belonging to the previous agent cannot carry over to a different CLI.
+                current.clone().with_agent(agent).with_model(None)
+            };
+            Ok((ws.repo_root.clone(), updated, restart))
         })?;
         write_node_toml(&repo_root, &node)
             .map_err(|err| ApiError::internal(format!("cannot write the unit's file: {err}")))?;

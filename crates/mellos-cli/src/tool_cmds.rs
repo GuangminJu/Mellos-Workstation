@@ -78,6 +78,9 @@ pub enum ToolCommand {
         display_name: String,
         #[arg(long)]
         agent: String,
+        /// Optional per-unit model override (omit to use the agent CLI's default).
+        #[arg(long)]
+        model: Option<String>,
         #[arg(long)]
         mission: String,
     },
@@ -88,6 +91,17 @@ pub enum ToolCommand {
         to: String,
         #[arg(long)]
         agent: String,
+    },
+    /// Change which model runs a direct subordinate, or clear the override back to default.
+    /// One that is running is restarted in the same conversation without changing global CLI settings.
+    SetModel {
+        #[arg(long)]
+        to: String,
+        #[arg(long, conflicts_with = "clear", required_unless_present = "clear")]
+        model: Option<String>,
+        /// Clear the per-unit model override so the unit uses its agent CLI's default model.
+        #[arg(long, conflicts_with = "model")]
+        clear: bool,
     },
     /// Show every unit with its superior, its subordinates and what it last reported.
     GetTree,
@@ -255,19 +269,30 @@ impl From<ToolCommand> for ToolInvocation {
                 rel_dir,
                 display_name,
                 agent,
+                model,
                 mission,
-            } => Self {
-                tool_name: "create_unit",
-                payload: json!({
+            } => {
+                let mut payload = json!({
                     "rel_dir": rel_dir,
                     "display_name": display_name,
                     "agent": agent,
                     "mission": mission,
-                }),
-            },
+                });
+                if let Some(model) = model {
+                    payload["model"] = Value::String(model);
+                }
+                Self {
+                    tool_name: "create_unit",
+                    payload,
+                }
+            }
             ToolCommand::SetAgent { to, agent } => Self {
                 tool_name: "set_agent",
                 payload: json!({ "to": to, "agent": agent }),
+            },
+            ToolCommand::SetModel { to, model, clear } => Self {
+                tool_name: "set_model",
+                payload: json!({ "to": to, "model": if clear { None } else { model } }),
             },
             ToolCommand::WaitForMessages { turn } => Self {
                 tool_name: WAIT_FOR_MESSAGES,

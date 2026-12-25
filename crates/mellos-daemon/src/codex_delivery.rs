@@ -373,6 +373,7 @@ mod tests {
             UnitConversation {
                 working_dir: temp.path().to_path_buf(),
                 which: ThreadToOpen::New,
+                model: None,
                 record: ConversationRecord::of_unit(temp.path()),
             },
         )

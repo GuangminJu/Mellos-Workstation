@@ -248,6 +248,10 @@ impl AgentAdapter for ClaudeAdapter {
             "--system-prompt-snapshot".to_owned(),
             "off".to_owned(),
         ];
+        if let Some(model) = &request.model {
+            args.push("--model".to_owned());
+            args.push(model.as_str().to_owned());
+        }
         if request.start_mode == SessionStartMode::ContinueLastInDir {
             args.push("--continue".to_owned());
         }

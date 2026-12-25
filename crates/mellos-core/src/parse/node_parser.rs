@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::data::node::{
-    AgentKind, AgentKindError, CodexAppListing, ManagedNode, NodeId, NodeIdError,
+    AgentKind, AgentKindError, CodexAppListing, ManagedNode, ModelName, ModelNameError, NodeId,
+    NodeIdError,
 };
 use crate::data::paths::RelDirPath;
 use crate::data::project::SchemaVersion;
@@ -23,6 +24,11 @@ pub enum NodeParseError {
         value: String,
         source: AgentKindError,
     },
+    #[error("invalid model '{value}': {source}")]
+    InvalidModel {
+        value: String,
+        source: ModelNameError,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -32,6 +38,9 @@ struct RawNodeFile {
     id: String,
     display_name: String,
     agent: String,
+    /// Optional per-unit model override; omitted means the agent CLI's own default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     /// Left out, the unit's place decides: see `CodexAppListing::default_in`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     listed_in_codex_app: Option<bool>,
@@ -53,8 +62,18 @@ pub fn parse_node_toml(dir: RelDirPath, text: &str) -> Result<ManagedNode, NodeP
         value: raw.agent.clone(),
         source,
     })?;
+    let model = raw
+        .model
+        .as_deref()
+        .map(|value| {
+            ModelName::parse(value).map_err(|source| NodeParseError::InvalidModel {
+                value: value.to_owned(),
+                source,
+            })
+        })
+        .transpose()?;
 
-    let node = ManagedNode::new(id, display_name, dir, agent);
+    let node = ManagedNode::new(id, display_name, dir, agent).with_model(model);
     Ok(match raw.listed_in_codex_app {
         Some(true) => node.with_codex_app_listing(CodexAppListing::Listed),
         Some(false) => node.with_codex_app_listing(CodexAppListing::Unlisted),
@@ -69,6 +88,7 @@ pub fn render_node_toml(node: &ManagedNode) -> String {
         id: node.id().as_str().to_owned(),
         display_name: node.display_name().as_str().to_owned(),
         agent: node.agent().as_str().to_owned(),
+        model: node.model().map(|model| model.as_str().to_owned()),
         listed_in_codex_app: (node.codex_app_listing() != CodexAppListing::default_in(node.dir()))
             .then_some(node.codex_app_listing() == CodexAppListing::Listed),
     })

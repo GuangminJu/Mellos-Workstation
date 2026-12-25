@@ -99,6 +99,7 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 | `report-status` | 用一句话记下自己正在做什么（工作中还是等待中由 Mellos 从程序本身看出来，不由 Agent 自己报） |
 | `create-unit` | 把自己目录下的一个目录设为下级单元 |
 | `set-agent` | 换直属下级用的 Agent |
+| `set-model` | 给直属下级单独指定或清除模型（运行中时续接同一对话重启，不改动全局 CLI 配置） |
 | `read-screen` / `press-keys` / `confirm-started` | 看直属下级的屏幕、在里面按键或打字、确认它已过了启动画面 |
 | `get-tree` | 看整棵单元树 |
 | `map` | 看或改自己这个单元的设计地图（见“单元怎么写软件”） |
@@ -116,7 +117,7 @@ Agent 在自己的终端里用 `mellos` 做这些事（`mellos tools` 列出全�
 
 每个单元的目录下有一个 `.mellos/`：
 
-- `node.toml`：`schema_version`、`id`、`display_name`、`agent`。
+- `node.toml`：`schema_version`、`id`、`display_name`、`agent`，可选 `model`（仅对本单元生效，启动时作为会话级 `--model` 传入，不改动全局设置）。
 - `CHARTER.md`：这个单元负责什么，自由文本，Agent 启动时会读到自己和所有上级的。改了它，这个单元和它下面所有正在运行的单元都会被通知。
 - `INSTRUCTIONS.md`：你对这个单元本人的要求（遇到什么情况该怎么做），自由文本。只有它自己读得到，改了也只通知它自己。
 - `codex-thread`：只有 Codex 单元有，记着这个单元的 Codex 对话的编号。下次启动接着这个对话，项目目录搬了地方也一样。想让单元接另一个对话，把里面换成那个对话的编号再启动它。

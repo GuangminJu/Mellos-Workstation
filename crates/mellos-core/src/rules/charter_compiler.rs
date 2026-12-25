@@ -246,7 +246,7 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
         out,
         "- `{mellos} report-status --summary \"...\"`: one line, whenever what you are doing \
          changes.\n\
-         - `{mellos} create-unit`, `{mellos} set-agent`, `{mellos} get-tree`; `{mellos} tools` \
+         - `{mellos} create-unit`, `{mellos} set-agent`, `{mellos} set-model`, `{mellos} get-tree`; `{mellos} tools` \
          lists every command with its arguments.\n\n\
          Work is finished only when whoever asked knows: say that it is done, how you know, and \
          anything else you found, in a few sentences. Answer yourself what you can answer; pass \
@@ -262,9 +262,14 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
              --keys 2 enter`, reading the screen again after each answer. Trust the folder and \
              its hooks, skip updates, install nothing. When it has just started and shows its \
              input line, run `{mellos} confirm-started --to <unit>`; it is told nothing before \
-             that. When its model refuses, give it another (`--keys \"/model sonnet\" enter`) or \
-             another agent with `set-agent`, which starts a new conversation. A sign-in, a limit \
-             or a choice you do not understand goes to your superior at once."
+             that. When its model refuses, hits a limit, or needs a different tier, you decide \
+             and switch it with `{mellos} set-model --to <unit> --model <model>` (or `--clear` for \
+             the agent's default) — it restarts the unit in the same conversation without touching \
+             any other unit's settings (run `agy models` to list `agy` model ids; never type \
+             `/model` into an `agy` terminal with `press-keys`, as `agy` saves `/model` globally \
+             for every unit). Or switch it to another agent with `set-agent`, which starts a new \
+             conversation. A sign-in, an account-wide limit or a choice you do not understand goes \
+             to your superior at once."
         );
     }
 }

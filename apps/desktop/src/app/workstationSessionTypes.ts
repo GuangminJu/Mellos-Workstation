@@ -48,6 +48,8 @@ export interface WorkstationSession {
   readonly createUnit: (request: NewUnitRequest) => Promise<boolean>;
   /** A running unit is restarted with the new agent. */
   readonly setUnitAgent: (node: UnitNode, agent: string) => void;
+  /** A running unit is restarted in the same conversation with the new model (`null` = default). */
+  readonly setUnitModel: (node: UnitNode, model: string | null) => void;
   /** Takes effect when the unit's agent next starts. */
   readonly setUnitCodexAppListing: (node: UnitNode, listed: boolean) => void;
   /** Resolves to whether the charter was saved. The agents that run under it are told of the change. */

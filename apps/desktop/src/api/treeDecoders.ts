@@ -65,6 +65,7 @@ export function decodeWorkspaceSummary(
 
 const RUNTIME_FIELDS = [
   'agent',
+  'model',
   'runtime_state',
   'status_summary',
   'status_at',
@@ -84,6 +85,11 @@ export function decodeUnitRuntimePatch(
     const agent = readNullableString(rec, 'agent', path);
     if (!agent.ok) return agent;
     patch.agent = agent.value;
+  }
+  if ('model' in rec) {
+    const model = readNullableString(rec, 'model', path);
+    if (!model.ok) return model;
+    patch.model = model.value;
   }
   if ('runtime_state' in rec) {
     const runtimeState = readEnum(rec, 'runtime_state', RUNTIME_STATES, path);

@@ -18,6 +18,7 @@ export interface UnitNode {
   /** Whether a Codex conversation of this unit shows in the user's own Codex app. */
   readonly listed_in_codex_app: boolean;
   readonly agent: string | null;
+  readonly model: string | null;
   readonly runtime_state: RuntimeState;
   /** What the unit's agent last said it is doing. */
   readonly status_summary: string | null;
@@ -34,6 +35,7 @@ export type UnitRuntimePatch = Partial<
   Pick<
     UnitNode,
     | 'agent'
+    | 'model'
     | 'runtime_state'
     | 'status_summary'
     | 'status_at'

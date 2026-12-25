@@ -197,6 +197,10 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
     },
 
+    setUnitModel() {
+      setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
+    },
+
     setUnitCodexAppListing() {
       setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
     },

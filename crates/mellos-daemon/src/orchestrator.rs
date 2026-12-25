@@ -325,6 +325,7 @@ impl Orchestrator {
         };
         NodeRuntimeDto {
             agent: node.agent().clone(),
+            model: node.model().cloned(),
             runtime_state: live.map_or(NodeRuntimeState::Dormant, |live| {
                 // A started unit counts as working until its program says what it is doing.
                 match (live.runtime_state, delivery.activity) {

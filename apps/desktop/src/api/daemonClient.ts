@@ -85,6 +85,7 @@ export interface DaemonClient {
   ): Promise<Result<{ readonly active: boolean; readonly reason: string | null }, ApiError>>;
   createUnit(workspaceId: WorkspaceId, request: NewUnitRequest): Promise<Result<NodeId, ApiError>>;
   setUnitAgent(workspaceId: WorkspaceId, nodeId: NodeId, agent: string): Promise<Result<null, ApiError>>;
+  setUnitModel(workspaceId: WorkspaceId, nodeId: NodeId, model: string | null): Promise<Result<null, ApiError>>;
   setUnitCodexAppListing(workspaceId: WorkspaceId, nodeId: NodeId, listed: boolean): Promise<Result<null, ApiError>>;
   wakeNode(workspaceId: WorkspaceId, nodeId: NodeId): Promise<Result<WakeOutcome, ApiError>>;
   /** Saves an image and answers with the path of the saved file. */
@@ -229,6 +230,10 @@ export function createHttpDaemonClient(options: {
 
     setUnitAgent(workspaceId, nodeId, agent) {
       return transport.requestJson('PUT', `${nodePath(workspaceId, nodeId)}/agent`, { agent }, () => ok(null));
+    },
+
+    setUnitModel(workspaceId, nodeId, model) {
+      return transport.requestJson('PUT', `${nodePath(workspaceId, nodeId)}/model`, { model }, () => ok(null));
     },
 
     setUnitCodexAppListing(workspaceId, nodeId, listed) {

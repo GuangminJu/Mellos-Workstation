@@ -8,7 +8,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use mellos_core::data::language::BossLanguage;
-use mellos_core::data::node::{AgentKind, CodexAppListing, NodeId};
+use mellos_core::data::node::{AgentKind, CodexAppListing, ModelName, NodeId};
 use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::rules::unit_files::UnitText;
 use serde::Deserialize;
@@ -108,6 +108,10 @@ fn node_routes() -> Router<Arc<Orchestrator>> {
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/agent",
             put(unit_agent_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/model",
+            put(unit_model_handler),
         )
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/codex-app-listing",
@@ -404,6 +408,35 @@ async fn unit_agent_handler(
     })?;
     orch.set_unit_agent(&ws_id, &node_id, agent).await?;
     Ok(Json(json!({ "node_id": node_id })))
+}
+
+#[derive(Deserialize)]
+struct UnitModelBody {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+async fn unit_model_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<UnitModelBody>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    let model = body
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            ModelName::parse(value)
+                .map_err(|err| ApiError::invalid_request(format!("invalid model '{value}': {err}")))
+        })
+        .transpose()?;
+    orch.set_unit_model(&ws_id, &node_id, model.clone()).await?;
+    Ok(Json(json!({ "node_id": node_id, "model": model })))
 }
 
 #[derive(Deserialize)]

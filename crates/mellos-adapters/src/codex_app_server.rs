@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use mellos_core::data::node::ModelName;
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -386,14 +387,18 @@ impl ClientRequest {
 
     /// Opens a new thread whose agent works in `working_dir` and never asks for permission.
     #[must_use]
-    pub fn thread_start(working_dir: &Path) -> Self {
+    pub fn thread_start(working_dir: &Path, model: Option<&ModelName>) -> Self {
+        let mut params = json!({
+            "cwd": working_dir.display().to_string(),
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+        });
+        if let Some(model) = model {
+            params["model"] = json!(model.as_str());
+        }
         Self {
             method: "thread/start",
-            params: json!({
-                "cwd": working_dir.display().to_string(),
-                "approvalPolicy": "never",
-                "sandbox": "danger-full-access",
-            }),
+            params,
         }
     }
 
@@ -414,16 +419,24 @@ impl ClientRequest {
     /// Loads a recorded thread; its agent works in `working_dir`, wherever the thread was
     /// recorded, and never asks for permission.
     #[must_use]
-    pub fn thread_resume(thread: &ThreadId, working_dir: &Path) -> Self {
+    pub fn thread_resume(
+        thread: &ThreadId,
+        working_dir: &Path,
+        model: Option<&ModelName>,
+    ) -> Self {
+        let mut params = json!({
+            "threadId": thread.as_str(),
+            "cwd": working_dir.display().to_string(),
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+            "excludeTurns": true,
+        });
+        if let Some(model) = model {
+            params["model"] = json!(model.as_str());
+        }
         Self {
             method: "thread/resume",
-            params: json!({
-                "threadId": thread.as_str(),
-                "cwd": working_dir.display().to_string(),
-                "approvalPolicy": "never",
-                "sandbox": "danger-full-access",
-                "excludeTurns": true,
-            }),
+            params,
         }
     }
 
@@ -484,6 +497,23 @@ mod tests {
             None,
             "a line still being printed is not read"
         );
+    }
+
+    #[test]
+    fn thread_start_and_resume_include_model_only_when_specified() {
+        let dir = Path::new("C:/Projects/Test");
+        let t = thread("th_42");
+        let model = ModelName::parse("gpt-5.4").unwrap();
+
+        let start_default = ClientRequest::thread_start(dir, None);
+        assert!(start_default.params.get("model").is_none());
+        let start_with_model = ClientRequest::thread_start(dir, Some(&model));
+        assert_eq!(start_with_model.params["model"], "gpt-5.4");
+
+        let resume_default = ClientRequest::thread_resume(&t, dir, None);
+        assert!(resume_default.params.get("model").is_none());
+        let resume_with_model = ClientRequest::thread_resume(&t, dir, Some(&model));
+        assert_eq!(resume_with_model.params["model"], "gpt-5.4");
     }
 
     #[test]
