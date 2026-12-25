@@ -62,11 +62,21 @@ $changed = @($programs | Where-Object {
 # Windows refuses to overwrite a running program. The command-line program and the Explorer
 # entry's opener run only for a moment at a time; the other two stay up and are stopped. Stopping the daemon ends its agent
 # sessions; it is ended rather than asked to stop, because units it was asked to stop stay stopped.
-$stopped = @($changed | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } |
-    Where-Object { $_ -notin 'mellos', 'mellos-open' } |
-    ForEach-Object { Get-Process $_ -ErrorAction SilentlyContinue })
+$stopped = @()
+$stoppedNames = @()
+foreach ($program in $changed) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($program)
+    if ($name -in 'mellos', 'mellos-open') { continue }
+    $procs = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
+    if ($procs) {
+        # Record names before stopping: .NET clears ProcessName once a process exits and
+        # PowerShell swallows the resulting InvalidOperationException as $null.
+        $stoppedNames += $name
+        $stopped += $procs
+    }
+}
 if ($stopped) {
-    $stopped | Stop-Process -Force
+    $stopped | Stop-Process -Force -ErrorAction SilentlyContinue
     $stopped | Wait-Process
 }
 
@@ -108,12 +118,12 @@ if (Test-Path $replaced) { Remove-Item -Recurse -Force $replaced }
 & "$InstallDir\mellos.exe" shell-install
 if ($LASTEXITCODE -ne 0) { throw "shell-install failed with exit code $LASTEXITCODE" }
 
-if ($stopped | Where-Object ProcessName -EQ 'mellosd') {
+if ('mellosd' -in $stoppedNames) {
     & "$InstallDir\mellos.exe" daemon start
     if ($LASTEXITCODE -ne 0) { throw "daemon start failed with exit code $LASTEXITCODE" }
 }
 
-if ($stopped | Where-Object ProcessName -EQ 'mellos-desktop') {
+if ('mellos-desktop' -in $stoppedNames) {
     Start-Process (Join-Path $InstallDir 'mellos-desktop.exe')
 }
 

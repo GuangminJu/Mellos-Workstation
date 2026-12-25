@@ -2,14 +2,15 @@ use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::daemon_config::{resolve_key, resolve_mellos_dir, resolve_port};
 
-pub const DEFAULT_DAEMON_LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Restoring several persisted repositories on startup can take several seconds before `/health` answers.
+pub const DEFAULT_DAEMON_LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -20,6 +21,7 @@ pub enum DaemonLaunchReport {
     Spawned { binary: String, port: u16 },
     BinaryNotFound { searched: Vec<String> },
     SpawnFailed { binary: String, detail: String },
+    ExitedEarly { binary: String, exit_status: String },
     TimedOut { binary: String, timeout_ms: u64 },
 }
 
@@ -143,25 +145,50 @@ pub fn ensure_daemon_running(timeout: Duration) -> DaemonLaunchReport {
         }
     };
 
-    if let Err(detail) = spawn_detached_daemon(&daemon_bin, mellos_dir.as_deref()) {
-        return DaemonLaunchReport::SpawnFailed {
-            binary: daemon_bin.display().to_string(),
-            detail,
-        };
-    }
+    let child = match spawn_detached_daemon(&daemon_bin, mellos_dir.as_deref()) {
+        Ok(child) => child,
+        Err(detail) => {
+            return DaemonLaunchReport::SpawnFailed {
+                binary: daemon_bin.display().to_string(),
+                detail,
+            };
+        }
+    };
 
+    wait_for_spawned_daemon(child, &daemon_bin, timeout, || {
+        let port = resolve_port(mellos_dir.as_deref()).value();
+        (probe_loopback_health(port) && resolve_key(mellos_dir.as_deref()).is_ok()).then_some(port)
+    })
+}
+
+fn wait_for_spawned_daemon(
+    mut child: Child,
+    daemon_bin: &Path,
+    timeout: Duration,
+    ready_port: impl Fn() -> Option<u16>,
+) -> DaemonLaunchReport {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        let port = resolve_port(mellos_dir.as_deref()).value();
-        if probe_loopback_health(port) && resolve_key(mellos_dir.as_deref()).is_ok() {
+        if let Some(port) = ready_port() {
+            drop(child);
             return DaemonLaunchReport::Spawned {
                 binary: daemon_bin.display().to_string(),
                 port,
             };
         }
+        if let Ok(Some(status)) = child.try_wait() {
+            if let Some(port) = ready_port() {
+                return DaemonLaunchReport::AlreadyRunning { port };
+            }
+            return DaemonLaunchReport::ExitedEarly {
+                binary: daemon_bin.display().to_string(),
+                exit_status: status.to_string(),
+            };
+        }
         std::thread::sleep(POLL_INTERVAL);
     }
 
+    drop(child);
     DaemonLaunchReport::TimedOut {
         binary: daemon_bin.display().to_string(),
         timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
@@ -169,7 +196,7 @@ pub fn ensure_daemon_running(timeout: Duration) -> DaemonLaunchReport {
 }
 
 #[allow(clippy::zombie_processes)]
-fn spawn_detached_daemon(daemon_bin: &Path, mellos_dir: Option<&Path>) -> Result<(), String> {
+fn spawn_detached_daemon(daemon_bin: &Path, mellos_dir: Option<&Path>) -> Result<Child, String> {
     let mut cmd = Command::new(daemon_bin);
     cmd.stdin(Stdio::null());
     match mellos_dir {
@@ -198,9 +225,7 @@ fn spawn_detached_daemon(daemon_bin: &Path, mellos_dir: Option<&Path>) -> Result
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
 
-    let child = cmd.spawn().map_err(|err| err.to_string())?;
-    drop(child);
-    Ok(())
+    cmd.spawn().map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -281,5 +306,34 @@ mod tests {
         assert!(probe_loopback_health(port));
         let _ = handle.join();
         assert!(!probe_loopback_health(port));
+    }
+
+    #[test]
+    fn wait_for_spawned_daemon_reports_early_exit_without_waiting_for_timeout() {
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/c", "exit", "1"]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 1"]);
+            c
+        };
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn short-lived process");
+
+        let started = Instant::now();
+        let report = wait_for_spawned_daemon(
+            child,
+            Path::new("mellosd.exe"),
+            Duration::from_secs(30),
+            || None,
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(matches!(report, DaemonLaunchReport::ExitedEarly { .. }));
     }
 }

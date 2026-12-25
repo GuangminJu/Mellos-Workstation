@@ -8,7 +8,9 @@ use thiserror::Error;
 use crate::credentials::DaemonRuntimePaths;
 use crate::daemon_client::{BossDaemonClient, DaemonClientError, DaemonDiscovery, HealthResponse};
 
-pub const DEFAULT_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Restoring several persisted repositories on startup (scanning `.mellos` trees and WAL recovery)
+/// can take several seconds before the HTTP listener begins accepting requests.
+pub const DEFAULT_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
