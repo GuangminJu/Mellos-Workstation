@@ -1,4 +1,5 @@
 import { type UnitNode, type UnitTree, type UnmanagedDir } from '../domain/tree';
+import type { WorkspaceDocFile } from '../domain/translation';
 
 export type UnitTreeRow =
   | {
@@ -19,6 +20,13 @@ export type UnitTreeRow =
       readonly depth: number;
       readonly hasChildren: boolean;
       readonly isOpen: boolean;
+    }
+  | {
+      readonly kind: 'doc';
+      readonly relPath: string;
+      readonly name: string;
+      readonly depth: number;
+      readonly sizeBytes: number;
     };
 
 /** `units` shows only the units, each under its superior; `directories` shows every directory. */
@@ -63,13 +71,15 @@ type Directory =
 
 /**
  * The rows of the tree. In `directories` mode they are the directories as they lie on disk: each
- * under its parent directory, whether it is a unit or a plain folder. In `units` mode they are
- * the units alone, each under the nearest unit above its directory.
+ * under its parent directory, whether it is a unit or a plain folder, with project Markdown docs
+ * listed under their directory when provided. In `units` mode they are the units alone, each under
+ * the nearest unit above its directory.
  */
 export function flattenUnitTree(
   tree: UnitTree,
   folding: TreeFolding,
   mode: UnitTreeMode,
+  docs: readonly WorkspaceDocFile[] = [],
 ): readonly UnitTreeRow[] {
   const units: Directory[] = tree.nodes.map((node) => ({
     kind: 'unit' as const,
@@ -104,11 +114,25 @@ export function flattenUnitTree(
     }
   }
 
+  const docsOf = new Map<string, WorkspaceDocFile[]>();
+  if (mode === 'directories' && docs.length > 0) {
+    for (const file of docs) {
+      const normalized = file.rel_path.replace(/\\/g, '/');
+      const dir = parentDirectory(normalized);
+      const ownerDir = dir === '' || shown.has(dir) ? dir : parentRow(dir);
+      docsOf.set(ownerDir, [...(docsOf.get(ownerDir) ?? []), file]);
+    }
+  }
+
   const rows: UnitTreeRow[] = [];
   function walk(directory: Directory, depth: number): void {
     const children = [...(childrenOf.get(directory.relDir) ?? [])].sort((a, b) =>
       a.relDir.localeCompare(b.relDir),
     );
+    const dirDocs = [...(docsOf.get(directory.relDir) ?? [])].sort((a, b) =>
+      a.rel_path.localeCompare(b.rel_path),
+    );
+    const hasChildren = children.length > 0 || dirDocs.length > 0;
     const openByRule: Record<FoldRule, boolean> = {
       'units-open': directory.kind === 'unit' || holdsUnit.has(directory.relDir),
       'all-open': true,
@@ -119,7 +143,7 @@ export function flattenUnitTree(
       relDir: directory.relDir,
       name: directoryName(directory.relDir),
       depth,
-      hasChildren: children.length > 0,
+      hasChildren,
       isOpen,
     };
     rows.push(
@@ -129,6 +153,15 @@ export function flattenUnitTree(
     );
     if (!isOpen) return;
     for (const child of children) walk(child, depth + 1);
+    for (const doc of dirDocs) {
+      rows.push({
+        kind: 'doc',
+        relPath: doc.rel_path,
+        name: directoryName(doc.rel_path),
+        depth: depth + 1,
+        sizeBytes: doc.size_bytes,
+      });
+    }
   }
 
   const root = directories.find((directory) => directory.relDir === '');

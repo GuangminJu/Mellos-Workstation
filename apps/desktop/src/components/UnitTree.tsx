@@ -1,8 +1,8 @@
-import { AgentIcon } from './AgentIcon';
-import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText, Folder, Plus } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
 import type { TreeSnapshot, UnitNode, UnmanagedDir } from '../domain/tree';
+import type { WorkspaceDocFile } from '../domain/translation';
 import { t } from '../i18n/translate';
 import {
   directoryName,
@@ -10,6 +10,7 @@ import {
   type TreeFolding,
   type UnitTreeMode,
 } from '../rules/unitTreeLayout';
+import { AgentIcon } from './AgentIcon';
 import { RuntimeDot, runtimeLabel } from './RuntimeBadge';
 
 export interface UnitTreeProps {
@@ -17,17 +18,34 @@ export interface UnitTreeProps {
   readonly selectedNodeId: NodeId | null;
   readonly mode: UnitTreeMode;
   readonly folding: TreeFolding;
+  readonly translatedTexts?: ReadonlyMap<string, string>;
+  readonly docs?: readonly WorkspaceDocFile[];
+  readonly selectedDocPath?: string | null;
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onToggleDir: (relDir: string) => void;
   readonly onOpenUnitMenu: (event: MouseEvent, node: UnitNode) => void;
   readonly onMakeUnit: (dir: UnmanagedDir) => void;
+  readonly onOpenDoc?: (relPath: string) => void;
 }
 
 const INDENT_STEP_PX = 14;
 const ROW_INSET_PX = 6;
 
 export function UnitTree(props: UnitTreeProps) {
-  const { tree, selectedNodeId, mode, folding, onSelectNode, onToggleDir, onOpenUnitMenu, onMakeUnit } = props;
+  const {
+    tree,
+    selectedNodeId,
+    mode,
+    folding,
+    translatedTexts,
+    docs,
+    selectedDocPath,
+    onSelectNode,
+    onToggleDir,
+    onOpenUnitMenu,
+    onMakeUnit,
+    onOpenDoc,
+  } = props;
 
   if (!tree) {
     return (
@@ -41,11 +59,34 @@ export function UnitTree(props: UnitTreeProps) {
 
   return (
     <div className="unit-tree" role="tree" aria-label={t('Units')}>
-      {flattenUnitTree(tree, folding, mode).map((row) => {
+      {flattenUnitTree(tree, folding, mode, docs).map((row) => {
         const guides = Array.from({ length: row.depth }, (_, level) => (
-          <span key={level} className="tree-guide" style={{ left: ROW_INSET_PX + level * INDENT_STEP_PX + 7 }} />
+          <span
+            key={level}
+            className="tree-guide"
+            style={{ left: ROW_INSET_PX + level * INDENT_STEP_PX + 7 }}
+          />
         ));
         const paddingLeft = ROW_INSET_PX + row.depth * INDENT_STEP_PX;
+
+        if (row.kind === 'doc') {
+          const isSelectedDoc = selectedDocPath === row.relPath;
+          return (
+            <button
+              key={`doc:${row.relPath}`}
+              type="button"
+              className={`tree-row doc ${isSelectedDoc ? 'selected' : ''}`}
+              style={{ paddingLeft }}
+              title={t('Read local translation of {path}', { path: row.relPath })}
+              onClick={() => onOpenDoc?.(row.relPath)}
+            >
+              {guides}
+              <span className="tree-chevron" />
+              <FileText size={12} />
+              <span className="tree-folder">{row.name}</span>
+            </button>
+          );
+        }
 
         const chevron = (
           <button
@@ -58,7 +99,8 @@ export function UnitTree(props: UnitTreeProps) {
               onToggleDir(row.relDir);
             }}
           >
-            {row.hasChildren && (row.isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
+            {row.hasChildren &&
+              (row.isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
           </button>
         );
 
@@ -90,6 +132,11 @@ export function UnitTree(props: UnitTreeProps) {
         const { node } = row;
         const state = runtimeLabel(node.runtime_state);
         const folder = row.name || rootFolder;
+        const originalSummary = node.status_summary;
+        const displaySummary = originalSummary
+          ? (translatedTexts?.get(originalSummary.trim()) ?? originalSummary)
+          : null;
+
         return (
           <div
             key={node.id}
@@ -97,7 +144,7 @@ export function UnitTree(props: UnitTreeProps) {
             aria-selected={node.id === selectedNodeId}
             className={`tree-row unit ${node.runtime_state.toLowerCase()} ${node.id === selectedNodeId ? 'selected' : ''}`}
             style={{ paddingLeft }}
-            title={[node.rel_dir || tree.workspace.repo_root, state, node.status_summary]
+            title={[node.rel_dir || tree.workspace.repo_root, state, originalSummary]
               .filter(Boolean)
               .join(' · ')}
             onClick={() => onSelectNode(node.id)}
@@ -122,7 +169,7 @@ export function UnitTree(props: UnitTreeProps) {
                 </span>
               </div>
               <div className="tree-unit-status">
-                {node.status_summary ?? <span className="tree-unit-state">{state}</span>}
+                {displaySummary ?? <span className="tree-unit-state">{state}</span>}
               </div>
             </div>
           </div>

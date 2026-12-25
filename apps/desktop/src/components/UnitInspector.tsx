@@ -1,14 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  FileText,
+  Languages,
   MessagesSquare,
   ScrollText,
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
+import type { TranslationSession } from '../app/workstationSessionTypes';
 import type { NodeId } from '../domain/identifiers';
 import type { MessageDirection, UnitMessage } from '../domain/message';
 import {
@@ -21,8 +24,13 @@ import {
 } from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
+import { documentRequestKey } from '../state/translationState';
+import { DocTranslationPanel } from './DocTranslationPanel';
+import { ReplyTranslationPanel } from './ReplyTranslationPanel';
 import { RuntimeBadge } from './RuntimeBadge';
 import { UnitTextPanel } from './UnitTextPanel';
+
+export type InspectorTab = 'replies' | 'messages' | 'charter' | 'docs';
 
 const DIRECTION_ICON: Record<MessageDirection, LucideIcon> = {
   up: ArrowUp,
@@ -123,16 +131,70 @@ function AgentControl({ node, onChangeAgent }: AgentControlProps) {
   );
 }
 
+function MessageCard({
+  message,
+  translatedBody,
+  translationEnabled,
+  now,
+  locale,
+  unitLink,
+}: {
+  readonly message: UnitMessage;
+  readonly translatedBody: string | null;
+  readonly translationEnabled: boolean;
+  readonly now: Date;
+  readonly locale: string;
+  readonly unitLink: (nodeId: NodeId) => React.ReactNode;
+}) {
+  const [showOriginal, setShowOriginal] = useState(false);
+  const hasTranslation = translationEnabled && translatedBody !== null && translatedBody.length > 0;
+  const displayBody = hasTranslation && !showOriginal ? translatedBody! : message.body;
+
+  return (
+    <article className={`message-item ${message.direction}`}>
+      <header className="message-route">
+        <DirectionMark direction={message.direction} />
+        {unitLink(message.from_node)}
+        <span className="message-arrow">→</span>
+        {unitLink(message.to_node)}
+        <time className="message-time" dateTime={message.created_at}>
+          {formatMoment(message.created_at, now, locale)}
+        </time>
+        {hasTranslation && (
+          <button
+            type="button"
+            className="btn sm icon-only"
+            title={showOriginal ? t('Show translation') : t('Show original English')}
+            aria-label={showOriginal ? t('Show translation') : t('Show original English')}
+            onClick={() => setShowOriginal((prev) => !prev)}
+          >
+            <Languages size={11} />
+          </button>
+        )}
+      </header>
+      <p className="message-body" title={hasTranslation && !showOriginal ? message.body : undefined}>
+        {displayBody}
+      </p>
+    </article>
+  );
+}
+
 export interface UnitInspectorProps {
   readonly tree: UnitTree;
   readonly node: UnitNode;
   readonly messages: readonly UnitMessage[];
   readonly charter: UnitCharter | null;
+  readonly translation: TranslationSession;
+  readonly activeTab: InspectorTab;
+  readonly onChangeTab: (tab: InspectorTab) => void;
+  readonly selectedDocPath: string | null;
+  readonly onSelectDocPath: (relPath: string) => void;
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onChangeAgent: (node: UnitNode, agent: string) => void;
   readonly onChangeCodexAppListing: (node: UnitNode, listed: boolean) => void;
   readonly onSaveCharter: (node: UnitNode, charterMd: string) => Promise<boolean>;
   readonly onSaveInstructions: (node: UnitNode, instructionsMd: string) => Promise<boolean>;
+  readonly onError: (text: string) => void;
 }
 
 export function UnitInspector({
@@ -140,15 +202,72 @@ export function UnitInspector({
   node,
   messages,
   charter,
+  translation,
+  activeTab,
+  onChangeTab,
+  selectedDocPath,
+  onSelectDocPath,
   onSelectNode,
   onChangeAgent,
   onChangeCodexAppListing,
   onSaveCharter,
   onSaveInstructions,
+  onError,
 }: UnitInspectorProps) {
   const now = new Date();
   const locale = uiLanguage();
   const superior = findUnit(tree, node.parent_id);
+  const translationEnabled = translation.enabled;
+
+  // On-demand translation for messages only when the Messages tab is visible in translation mode.
+  useEffect(() => {
+    if (!translationEnabled || activeTab !== 'messages' || messages.length === 0) return;
+    translation.ensureTextsTranslated(
+      messages.map((message) => message.body),
+      'background',
+    );
+  }, [translationEnabled, activeTab, messages, translation]);
+
+  // On-demand translation for charter and instructions when the Charter tab is visible.
+  const charterKey = documentRequestKey({ kind: 'charter', node_id: node.id });
+  const instructionsKey = documentRequestKey({ kind: 'instructions', node_id: node.id });
+  const charterTranslated = translation.state.documentsByKey.get(charterKey) ?? null;
+  const instructionsTranslated = translation.state.documentsByKey.get(instructionsKey) ?? null;
+  const charterLoading = translation.state.loadingDocumentKeys.has(charterKey);
+  const instructionsLoading = translation.state.loadingDocumentKeys.has(instructionsKey);
+
+  useEffect(() => {
+    if (!translationEnabled || activeTab !== 'charter' || !charter) return;
+    if (charter.charter_md && !charterTranslated && !charterLoading) {
+      translation.requestDocumentTranslation({ kind: 'charter', node_id: node.id });
+    }
+    if (charter.instructions_md && !instructionsTranslated && !instructionsLoading) {
+      translation.requestDocumentTranslation({ kind: 'instructions', node_id: node.id });
+    }
+  }, [
+    translationEnabled,
+    activeTab,
+    charter,
+    node.id,
+    charterTranslated,
+    instructionsTranslated,
+    charterLoading,
+    instructionsLoading,
+    translation,
+  ]);
+
+  const docKey = selectedDocPath
+    ? documentRequestKey({ kind: 'file', rel_path: selectedDocPath })
+    : null;
+  const selectedDoc = docKey ? (translation.state.documentsByKey.get(docKey) ?? null) : null;
+  const selectedDocLoading = docKey ? translation.state.loadingDocumentKeys.has(docKey) : false;
+
+  useEffect(() => {
+    if (!translationEnabled || activeTab !== 'docs' || !selectedDocPath) return;
+    if (!selectedDoc && !selectedDocLoading) {
+      translation.requestDocumentTranslation({ kind: 'file', rel_path: selectedDocPath });
+    }
+  }, [translationEnabled, activeTab, selectedDocPath, selectedDoc, selectedDocLoading, translation]);
 
   function unitLink(nodeId: NodeId) {
     const unit = findUnit(tree, nodeId);
@@ -160,122 +279,295 @@ export function UnitInspector({
     );
   }
 
+  const originalSummary = node.status_summary;
+  const translatedSummary =
+    translationEnabled && originalSummary
+      ? (translation.state.textCache.get(originalSummary.trim()) ?? null)
+      : null;
+
+  const statusSection = (
+    <section className="inspector-section">
+      <div className="pane-header">
+        <span className="pane-title">
+          <Activity size={12} />
+          {t('Status')}
+        </span>
+        <RuntimeBadge state={node.runtime_state} />
+      </div>
+      <div className="status-body">
+        <p
+          className={originalSummary ? 'status-summary' : 'status-summary none'}
+          title={translatedSummary && originalSummary ? originalSummary : undefined}
+        >
+          {translatedSummary ?? originalSummary ?? t('This unit has not reported what it is doing.')}
+        </p>
+        {node.status_at && (
+          <span className="status-meta">
+            {t('Reported {time}', { time: formatMoment(node.status_at, now, locale) })}
+          </span>
+        )}
+        <dl className="status-facts">
+          <dt>{t('ID')}</dt>
+          <dd className="mono">{node.id}</dd>
+          <dt>{t('Directory')}</dt>
+          <dd className="mono">{node.rel_dir ? `${node.rel_dir}/` : './'}</dd>
+          <dt>{t('PTY')}</dt>
+          <dd className="mono">{node.active_pty_id ?? '—'}</dd>
+          <dt>{t('Session')}</dt>
+          <dd className="mono">{node.session_id ?? '—'}</dd>
+          <dt>{t('Inbox')}</dt>
+          <dd className="mono tabular">{node.queued_terminal_messages}</dd>
+          <dt>{t('Agent')}</dt>
+          <dd>
+            <AgentControl
+              key={`${node.id}:${node.agent ?? ''}`}
+              node={node}
+              onChangeAgent={onChangeAgent}
+            />
+          </dd>
+          {node.agent === 'codex' && (
+            <>
+              <dt>{t('Codex app')}</dt>
+              <dd>
+                <label
+                  className="control-check"
+                  title={t(
+                    "Whether this unit's conversation shows in your own Codex app, which also carries it to your other devices. Takes effect when the unit next starts; a conversation the app already shows stays there.",
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={node.listed_in_codex_app}
+                    onChange={(event) => onChangeCodexAppListing(node, event.target.checked)}
+                  />
+                  {t('Show there')}
+                </label>
+              </dd>
+            </>
+          )}
+          <dt>{t('Superior')}</dt>
+          <dd>{superior ? unitLink(superior.id) : t('BOSS')}</dd>
+          <dt>{t('Subordinates')}</dt>
+          <dd>
+            {node.children.length === 0
+              ? t('none')
+              : node.children.map((childId) => <span key={childId}>{unitLink(childId)}</span>)}
+          </dd>
+        </dl>
+      </div>
+    </section>
+  );
+
+  // English mode: keep the original 3-section vertical layout with zero translation residue.
+  if (!translationEnabled) {
+    return (
+      <aside className="right-pane">
+        {statusSection}
+
+        <section className="inspector-section grow">
+          <div className="pane-header">
+            <span className="pane-title">
+              <MessagesSquare size={12} />
+              {t('Recent messages')}
+            </span>
+            <span className="pane-count tabular">{messages.length}</span>
+          </div>
+          <div className="pane-scroll">
+            {messages.length === 0 ? (
+              <div className="empty-state">
+                <span>{t('No messages from or to this unit yet.')}</span>
+              </div>
+            ) : (
+              messages.map((message) => (
+                <MessageCard
+                  key={message.id}
+                  message={message}
+                  translatedBody={null}
+                  translationEnabled={false}
+                  now={now}
+                  locale={locale}
+                  unitLink={unitLink}
+                />
+              ))
+            )}
+          </div>
+        </section>
+
+        <UnitTextPanel
+          key={`charter:${node.id}`}
+          icon={<ScrollText size={12} />}
+          title={t('Charter')}
+          audience={t('what it is responsible for; shown to it and the units below it')}
+          text={charter ? charter.charter_md : undefined}
+          emptyText={t('This unit has no charter.')}
+          onSave={(charterMd) => onSaveCharter(node, charterMd)}
+        />
+        <UnitTextPanel
+          key={`instructions:${node.id}`}
+          icon={<UserRound size={12} />}
+          title={t('Instructions')}
+          audience={t('what you ask of this unit; shown to it alone')}
+          text={charter ? charter.instructions_md : undefined}
+          emptyText={t('Nothing is asked of this unit alone.')}
+          onSave={(instructionsMd) => onSaveInstructions(node, instructionsMd)}
+        />
+      </aside>
+    );
+  }
+
+  const repliesSnapshot = translation.state.repliesByNode.get(node.id) ?? null;
+  const bossExchanges = translation.state.bossExchangesByNode.get(node.id) ?? [];
+
   return (
     <aside className="right-pane">
-      <section className="inspector-section">
-        <div className="pane-header">
-          <span className="pane-title">
-            <Activity size={12} />
-            {t('Status')}
-          </span>
-          <RuntimeBadge state={node.runtime_state} />
-        </div>
-        <div className="status-body">
-          <p className={node.status_summary ? 'status-summary' : 'status-summary none'}>
-            {node.status_summary ?? t('This unit has not reported what it is doing.')}
-          </p>
-          {node.status_at && (
-            <span className="status-meta">
-              {t('Reported {time}', { time: formatMoment(node.status_at, now, locale) })}
-            </span>
-          )}
-          <dl className="status-facts">
-            <dt>{t('ID')}</dt>
-            <dd className="mono">{node.id}</dd>
-            <dt>{t('Directory')}</dt>
-            <dd className="mono">{node.rel_dir ? `${node.rel_dir}/` : './'}</dd>
-            <dt>{t('PTY')}</dt>
-            <dd className="mono">{node.active_pty_id ?? '—'}</dd>
-            <dt>{t('Session')}</dt>
-            <dd className="mono">{node.session_id ?? '—'}</dd>
-            <dt>{t('Inbox')}</dt>
-            <dd className="mono tabular">{node.queued_terminal_messages}</dd>
-            <dt>{t('Agent')}</dt>
-            <dd>
-              <AgentControl key={`${node.id}:${node.agent ?? ''}`} node={node} onChangeAgent={onChangeAgent} />
-            </dd>
-            {node.agent === 'codex' && (
-              <>
-                <dt>{t('Codex app')}</dt>
-                <dd>
-                  <label
-                    className="control-check"
-                    title={t(
-                      "Whether this unit's conversation shows in your own Codex app, which also carries it to your other devices. Takes effect when the unit next starts; a conversation the app already shows stays there.",
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={node.listed_in_codex_app}
-                      onChange={(event) => onChangeCodexAppListing(node, event.target.checked)}
-                    />
-                    {t('Show there')}
-                  </label>
-                </dd>
-              </>
+      {statusSection}
+
+      <div className="inspector-tabs" role="tablist" aria-label={t('Inspector views')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'replies'}
+          className={`inspector-tab ${activeTab === 'replies' ? 'selected' : ''}`}
+          onClick={() => onChangeTab('replies')}
+        >
+          <Languages size={12} />
+          {t('Translations')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'messages'}
+          className={`inspector-tab ${activeTab === 'messages' ? 'selected' : ''}`}
+          onClick={() => onChangeTab('messages')}
+        >
+          <MessagesSquare size={12} />
+          {t('Messages')}
+          {messages.length > 0 && <span className="tab-count tabular">{messages.length}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'charter'}
+          className={`inspector-tab ${activeTab === 'charter' ? 'selected' : ''}`}
+          onClick={() => onChangeTab('charter')}
+        >
+          <ScrollText size={12} />
+          {t('Charter')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'docs'}
+          className={`inspector-tab ${activeTab === 'docs' ? 'selected' : ''}`}
+          onClick={() => onChangeTab('docs')}
+        >
+          <FileText size={12} />
+          {t('Docs')}
+        </button>
+      </div>
+
+      {activeTab === 'replies' && (
+        <ReplyTranslationPanel
+          snapshot={repliesSnapshot}
+          exchanges={bossExchanges}
+          onRefresh={() => translation.loadReplies(node.id)}
+          onError={onError}
+        />
+      )}
+
+      {activeTab === 'messages' && (
+        <div className="translation-tab-body">
+          <div className="pane-scroll">
+            {messages.length === 0 ? (
+              <div className="empty-state">
+                <span>{t('No messages from or to this unit yet.')}</span>
+              </div>
+            ) : (
+              messages.map((message) => (
+                <MessageCard
+                  key={message.id}
+                  message={message}
+                  translatedBody={translation.state.textCache.get(message.body.trim()) ?? null}
+                  translationEnabled={true}
+                  now={now}
+                  locale={locale}
+                  unitLink={unitLink}
+                />
+              ))
             )}
-            <dt>{t('Superior')}</dt>
-            <dd>{superior ? unitLink(superior.id) : t('BOSS')}</dd>
-            <dt>{t('Subordinates')}</dt>
-            <dd>
-              {node.children.length === 0
-                ? t('none')
-                : node.children.map((childId) => <span key={childId}>{unitLink(childId)}</span>)}
-            </dd>
-          </dl>
+          </div>
         </div>
-      </section>
+      )}
 
-      <section className="inspector-section grow">
-        <div className="pane-header">
-          <span className="pane-title">
-            <MessagesSquare size={12} />
-            {t('Recent messages')}
-          </span>
-          <span className="pane-count tabular">{messages.length}</span>
+      {activeTab === 'charter' && (
+        <div className="translation-tab-body charter-stack">
+          <UnitTextPanel
+            key={`charter:${node.id}`}
+            icon={<ScrollText size={12} />}
+            title={t('Charter')}
+            audience={t('what it is responsible for; shown to it and the units below it')}
+            text={charter ? charter.charter_md : undefined}
+            emptyText={t('This unit has no charter.')}
+            onSave={(charterMd) => onSaveCharter(node, charterMd)}
+            translationEnabled={true}
+            translatedDoc={charterTranslated}
+            translationLoading={charterLoading}
+            onRefreshTranslation={() =>
+              translation.requestDocumentTranslation({
+                kind: 'charter',
+                node_id: node.id,
+                refresh: true,
+              })
+            }
+            onTranslateToEnglish={(nativeText) => translation.translateToEnglish(nativeText)}
+            onError={onError}
+          />
+          <UnitTextPanel
+            key={`instructions:${node.id}`}
+            icon={<UserRound size={12} />}
+            title={t('Instructions')}
+            audience={t('what you ask of this unit; shown to it alone')}
+            text={charter ? charter.instructions_md : undefined}
+            emptyText={t('Nothing is asked of this unit alone.')}
+            onSave={(instructionsMd) => onSaveInstructions(node, instructionsMd)}
+            translationEnabled={true}
+            translatedDoc={instructionsTranslated}
+            translationLoading={instructionsLoading}
+            onRefreshTranslation={() =>
+              translation.requestDocumentTranslation({
+                kind: 'instructions',
+                node_id: node.id,
+                refresh: true,
+              })
+            }
+            onTranslateToEnglish={(nativeText) => translation.translateToEnglish(nativeText)}
+            onError={onError}
+          />
         </div>
-        <div className="pane-scroll">
-          {messages.length === 0 ? (
-            <div className="empty-state">
-              <span>{t('No messages from or to this unit yet.')}</span>
-            </div>
-          ) : (
-            messages.map((message) => (
-              <article key={message.id} className={`message-item ${message.direction}`}>
-                <header className="message-route">
-                  <DirectionMark direction={message.direction} />
-                  {unitLink(message.from_node)}
-                  <span className="message-arrow">→</span>
-                  {unitLink(message.to_node)}
-                  <time className="message-time" dateTime={message.created_at}>
-                    {formatMoment(message.created_at, now, locale)}
-                  </time>
-                </header>
-                <p className="message-body">{message.body}</p>
-              </article>
-            ))
-          )}
-        </div>
-      </section>
+      )}
 
-      <UnitTextPanel
-        key={`charter:${node.id}`}
-        icon={<ScrollText size={12} />}
-        title={t('Charter')}
-        audience={t('what it is responsible for; shown to it and the units below it')}
-        text={charter ? charter.charter_md : undefined}
-        emptyText={t('This unit has no charter.')}
-        onSave={(charterMd) => onSaveCharter(node, charterMd)}
-      />
-      <UnitTextPanel
-        key={`instructions:${node.id}`}
-        icon={<UserRound size={12} />}
-        title={t('Instructions')}
-        audience={t('what you ask of this unit; shown to it alone')}
-        text={charter ? charter.instructions_md : undefined}
-        emptyText={t('Nothing is asked of this unit alone.')}
-        onSave={(instructionsMd) => onSaveInstructions(node, instructionsMd)}
-      />
+      {activeTab === 'docs' && (
+        <DocTranslationPanel
+          docs={translation.state.docs}
+          docsLoaded={translation.state.docsLoaded}
+          selectedPath={selectedDocPath}
+          onSelectPath={(relPath) => {
+            onSelectDocPath(relPath);
+            translation.requestDocumentTranslation({ kind: 'file', rel_path: relPath });
+          }}
+          document={selectedDoc}
+          loading={selectedDocLoading}
+          onRefreshDoc={(relPath) =>
+            translation.requestDocumentTranslation({
+              kind: 'file',
+              rel_path: relPath,
+              refresh: true,
+            })
+          }
+          onRefreshList={translation.loadWorkspaceDocs}
+          onError={onError}
+        />
+      )}
     </aside>
   );
 }

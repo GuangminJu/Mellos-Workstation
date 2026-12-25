@@ -13,6 +13,7 @@ import {
   type NodeId,
   type WorkspaceId,
 } from '../domain/identifiers';
+import { isTranslationMode } from '../domain/translation';
 import { t } from '../i18n/translate';
 import type { AppLaunchRoute } from '../rules/launchMode';
 import { readPastedImage, type PastedImage } from '../rules/screenshotClipboard';
@@ -30,6 +31,7 @@ import {
   type WorkstationState,
 } from '../state/workstationState';
 import type { WorkstationSession } from './workstationSessionTypes';
+import { useLiveTranslationSession } from './useTranslationSession';
 
 const RECENT_MESSAGE_LIMIT = 50;
 
@@ -43,6 +45,17 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
   const [state, setState] = useState<WorkstationState>(INITIAL_WORKSTATION_STATE);
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  const translationEnabled = isTranslationMode();
+  const translationController = useLiveTranslationSession({
+    enabled: translationEnabled,
+    client: clientRef.current,
+    workspaceId: state.activeWorkspaceId,
+    selectedNodeId: state.selectedNodeId,
+    streamEpoch,
+  });
+  const handleTranslationEventRef = useRef(translationController.handleServerEvent);
+  handleTranslationEventRef.current = translationController.handleServerEvent;
 
   const reportError = useCallback((text: string) => {
     setState((prev) => withNotice(prev, 'error', text));
@@ -116,6 +129,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         },
         onEnvelope(envelope) {
           setState((prev) => projectServerEvent(prev, envelope));
+          handleTranslationEventRef.current(envelope);
           // A tree update follows every change to the unit files, a charter edited on disk included.
           const shown = stateRef.current.selectedNodeId;
           if (envelope.event.type === 'TreeUpdated' && shown) loadCharter(client, workspaceId, shown);
@@ -275,6 +289,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
   return {
     state,
     client: clientRef.current,
+    translation: translationController.session,
     previewTranscripts: null,
     retryConnection: () => setConnectNonce((nonce) => nonce + 1),
 
@@ -358,8 +373,18 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const at = target();
       if (!at) return false;
       const saved = await at.client.setCharter(at.workspaceId, node.id, charterMd);
-      if (saved.ok) setState((prev) => showCharter(prev, saved.value));
-      else reportError(formatApiError(saved.error));
+      if (saved.ok) {
+        setState((prev) => showCharter(prev, saved.value));
+        if (translationEnabled) {
+          translationController.session.requestDocumentTranslation({
+            kind: 'charter',
+            node_id: node.id,
+            refresh: true,
+          });
+        }
+      } else {
+        reportError(formatApiError(saved.error));
+      }
       return saved.ok;
     },
 
@@ -367,8 +392,18 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       const at = target();
       if (!at) return false;
       const saved = await at.client.setInstructions(at.workspaceId, node.id, instructionsMd);
-      if (saved.ok) setState((prev) => showCharter(prev, saved.value));
-      else reportError(formatApiError(saved.error));
+      if (saved.ok) {
+        setState((prev) => showCharter(prev, saved.value));
+        if (translationEnabled) {
+          translationController.session.requestDocumentTranslation({
+            kind: 'instructions',
+            node_id: node.id,
+            refresh: true,
+          });
+        }
+      } else {
+        reportError(formatApiError(saved.error));
+      }
       return saved.ok;
     },
 

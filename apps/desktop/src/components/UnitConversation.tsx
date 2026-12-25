@@ -1,10 +1,13 @@
+import { useRef } from 'react';
 import { Check } from 'lucide-react';
 import type { DaemonClient } from '../api/daemonClient';
+import type { TranslationSession } from '../app/workstationSessionTypes';
 import type { NodeId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
 import { t } from '../i18n/translate';
 import { TerminalViewport } from '../terminal/TerminalViewport';
 import type { WebglContextPool } from '../terminal/webglPool';
+import { NativeInputBar } from './NativeInputBar';
 
 export interface UnitConversationProps {
   readonly slotId: string;
@@ -12,6 +15,7 @@ export interface UnitConversationProps {
   readonly client: DaemonClient | null;
   readonly webglPool: WebglContextPool;
   readonly previewLines: readonly string[] | null;
+  readonly translation?: TranslationSession;
   readonly onConfirmTerminalReady: (nodeId: NodeId) => void;
   /** Resolves to the path the image was saved at, or null when it could not be saved. */
   readonly onSaveScreenshot: (node: UnitNode, image: File) => Promise<string | null>;
@@ -20,8 +24,18 @@ export interface UnitConversationProps {
 
 /** A unit's terminal: the BOSS writes to the unit by typing in it. */
 export function UnitConversation(props: UnitConversationProps) {
-  const { slotId, node, client, webglPool, previewLines, onConfirmTerminalReady, onSaveScreenshot, onError } =
-    props;
+  const {
+    slotId,
+    node,
+    client,
+    webglPool,
+    previewLines,
+    translation,
+    onConfirmTerminalReady,
+    onSaveScreenshot,
+    onError,
+  } = props;
+  const terminalFocusRef = useRef<(() => void) | null>(null);
 
   return (
     <>
@@ -56,11 +70,21 @@ export function UnitConversation(props: UnitConversationProps) {
           ptyId={node.active_pty_id}
           webglPool={webglPool}
           previewLines={previewLines}
+          focusRef={terminalFocusRef}
           onImagePaste={(image) => onSaveScreenshot(node, image)}
           onError={onError}
         />
       </div>
 
+      {translation?.enabled && (
+        <NativeInputBar
+          key={node.id}
+          node={node}
+          translation={translation}
+          onSaveScreenshot={onSaveScreenshot}
+          onReturnFocusToTerminal={() => terminalFocusRef.current?.()}
+        />
+      )}
     </>
   );
 }

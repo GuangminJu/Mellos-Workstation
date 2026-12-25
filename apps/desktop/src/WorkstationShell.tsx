@@ -17,7 +17,7 @@ import { CreateUnitModal } from './components/CreateUnitModal';
 import { StatusBar } from './components/StatusBar';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TreeContextMenu, type UnitMenuCommand } from './components/TreeContextMenu';
-import { UnitInspector } from './components/UnitInspector';
+import { UnitInspector, type InspectorTab } from './components/UnitInspector';
 import { UnitTerminalPane } from './components/UnitTerminalPane';
 import { UnitTree } from './components/UnitTree';
 import {
@@ -71,11 +71,13 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
     };
   }, [webglPool]);
 
-  const { state } = session;
+  const { state, translation } = session;
   const { tree } = state;
 
   const [treeMode, setTreeMode] = useState<UnitTreeMode>('units');
   const [folding, setFolding] = useState<TreeFolding>(() => foldedBy('units-open'));
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('replies');
+  const [selectedDocPath, setSelectedDocPath] = useState<string | null>(null);
   const [unitMenu, setUnitMenu] = useState<{
     readonly x: number;
     readonly y: number;
@@ -89,6 +91,13 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
     void desktopWindow().then((found) => found?.setTitle(`${projectName} · Mellos`));
   }, [projectName]);
 
+  // Translate unit status summaries in small background batches when translation mode is active.
+  useEffect(() => {
+    if (!translation.enabled || !tree) return;
+    const summaries = tree.nodes.map((node) => node.status_summary);
+    translation.ensureTextsTranslated(summaries, 'background');
+  }, [translation, tree]);
+
   if (route.kind === 'popup') {
     return (
       <div className="app-shell">
@@ -100,6 +109,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           connectionPhase={state.connectionPhase}
           treeLoaded={tree !== null}
           banners={<StatusBanners session={session} />}
+          translation={translation}
           client={session.client}
           webglPool={webglPool}
           previewLines={session.previewTranscripts?.get(route.nodeId) ?? null}
@@ -134,6 +144,12 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         setNewUnit({ superior: node, existingRelDir: null });
         break;
     }
+  }
+
+  function openProjectDoc(relPath: string) {
+    setSelectedDocPath(relPath);
+    setInspectorTab('docs');
+    translation.requestDocumentTranslation({ kind: 'file', rel_path: relPath });
   }
 
   return (
@@ -205,6 +221,14 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
               selectedNodeId={state.selectedNodeId}
               mode={treeMode}
               folding={folding}
+              {...(translation.enabled
+                ? {
+                    translatedTexts: translation.state.textCache,
+                    docs: translation.state.docs,
+                    selectedDocPath,
+                    onOpenDoc: openProjectDoc,
+                  }
+                : {})}
               onSelectNode={session.selectNode}
               onToggleDir={(relDir) => setFolding((prev) => withToggledDir(prev, relDir))}
               onOpenUnitMenu={(event: MouseEvent, node) => {
@@ -223,6 +247,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           node={selectedNode}
           client={session.client}
           webglPool={webglPool}
+          translation={translation}
           previewLines={
             selectedNode ? (session.previewTranscripts?.get(selectedNode.id) ?? null) : null
           }
@@ -239,11 +264,17 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             node={selectedNode}
             messages={state.selectedMessages}
             charter={state.selectedCharter}
+            translation={translation}
+            activeTab={inspectorTab}
+            onChangeTab={setInspectorTab}
+            selectedDocPath={selectedDocPath}
+            onSelectDocPath={setSelectedDocPath}
             onSelectNode={session.selectNode}
             onChangeAgent={session.setUnitAgent}
             onChangeCodexAppListing={session.setUnitCodexAppListing}
             onSaveCharter={session.saveCharter}
             onSaveInstructions={session.saveInstructions}
+            onError={session.reportError}
           />
         )}
       </div>

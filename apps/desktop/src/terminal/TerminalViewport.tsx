@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import { ArrowDownToLine, ArrowUpToLine, Keyboard } from 'lucide-react';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -51,10 +51,12 @@ export interface TerminalViewportProps {
   /** Saves a pasted image; the path it resolves to is typed into the terminal. */
   readonly onImagePaste: (image: File) => Promise<string | null>;
   readonly onError: (text: string) => void;
+  /** Optional imperative handle so sibling controls (e.g. native input Esc) can return focus to xterm. */
+  readonly focusRef?: MutableRefObject<(() => void) | null>;
 }
 
 export function TerminalViewport(props: TerminalViewportProps) {
-  const { slotId, client, ptyId, webglPool, previewLines, onImagePaste, onError } = props;
+  const { slotId, client, ptyId, webglPool, previewLines, onImagePaste, onError, focusRef } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -102,6 +104,9 @@ export function TerminalViewport(props: TerminalViewportProps) {
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;
     followerRef.current = follower;
+    if (focusRef) {
+      focusRef.current = () => term.focus();
+    }
 
     const keyRecord = keyRecordRef.current;
     const composition = (event: Event) => keyRecord.composition(event.type);
@@ -204,12 +209,15 @@ export function TerminalViewport(props: TerminalViewportProps) {
       dataDisposable.dispose();
       follower.dispose();
       webglPool.release(slotId);
+      if (focusRef) {
+        focusRef.current = null;
+      }
       term.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
       followerRef.current = null;
     };
-  }, [slotId, webglPool]);
+  }, [slotId, webglPool, focusRef]);
 
   useEffect(() => {
     const term = terminalRef.current;

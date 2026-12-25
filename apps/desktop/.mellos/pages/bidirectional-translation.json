@@ -1,0 +1,158 @@
+{
+  "version": 2,
+  "context": {
+    "summary": "Full bidirectional translation mode implemented in apps/desktop when uiLanguage() !== 'en', preserving xterm.js untouched and zero residue in English mode.",
+    "next": "Await end-to-end live GUI smoke test once backend endpoints and next desktop install are ready."
+  },
+  "title": "Desktop Bidirectional Translation Mode",
+  "kind": "dev",
+  "layers": [
+    {
+      "id": "shell",
+      "name": "Shell & Views",
+      "rank": 5
+    },
+    {
+      "id": "components",
+      "name": "UI Components",
+      "rank": 4
+    },
+    {
+      "id": "session",
+      "name": "Session Hooks",
+      "rank": 3
+    },
+    {
+      "id": "state-rules",
+      "name": "State & Rules",
+      "rank": 2
+    },
+    {
+      "id": "api",
+      "name": "Wire API",
+      "rank": 1
+    },
+    {
+      "id": "domain",
+      "name": "Domain Types",
+      "rank": 0
+    }
+  ],
+  "nodes": [
+    {
+      "id": "translation-domain",
+      "label": "Translation Domain",
+      "layer": "domain",
+      "status": "done",
+      "evidence": "src/domain/translation.ts & events.ts written with strict types and isTranslationMode."
+    },
+    {
+      "id": "translation-api",
+      "label": "Translation API & Decoders",
+      "layer": "api",
+      "status": "done",
+      "evidence": "pnpm typecheck + translationProtocol.test.ts (5/5) covering translate, replies, docs, translate-document, boss-message ({message}), and WS events.",
+      "detail": "Boundary decoders, DaemonClient endpoints (translate, replies, docs, translate-document, boss-message using {message}), WS event decoders, AbortSignal support."
+    },
+    {
+      "id": "translation-state",
+      "label": "Translation State Reducer",
+      "layer": "state-rules",
+      "status": "done",
+      "evidence": "translationState.test.ts (5/5) covering batching/dedup, replies merge, boss exchanges, block progress, large-doc refetch, and tree docs.",
+      "detail": "Pure state projections for text cache, per-unit replies, boss exchanges, workspace docs, and translated documents."
+    },
+    {
+      "id": "markdown-blocks",
+      "label": "Markdown Block Parser",
+      "layer": "state-rules",
+      "status": "done",
+      "evidence": "markdownBlocks.test.ts (2/2) verifying fenced code protection and http/https-only links.",
+      "detail": "Pure lightweight markdown block & inline parser protecting code fences, identifiers, and links without raw HTML."
+    },
+    {
+      "id": "translation-session",
+      "label": "Translation Session Hook",
+      "layer": "session",
+      "status": "done",
+      "evidence": "pnpm typecheck + pnpm build; inert in English mode, wired to WS events and abortable interactive translate.",
+      "detail": "Imperative hook dormant when English; manages abortable translate, batched status/message translation, replies, docs, and WS updates."
+    },
+    {
+      "id": "native-input-bar",
+      "label": "Native Input Bar",
+      "layer": "components",
+      "status": "done",
+      "evidence": "pnpm typecheck + pnpm build + i18nCoverage.test.ts (4/4); Enter send, Alt+Enter preview, Esc cancel/refocus, screenshot paste, interrupted_wait notice.",
+      "detail": "Collapsible 38px auto-growing native textarea with Enter send, Alt+Enter preview, Esc cancel/refocus, screenshot paste, interrupted_wait notice."
+    },
+    {
+      "id": "translation-panels",
+      "label": "Reply & Doc Panels",
+      "layer": "components",
+      "status": "done",
+      "evidence": "pnpm typecheck + pnpm build + i18nCoverage.test.ts (4/4); ReplyTranslationPanel, DocTranslationPanel + modal, MarkdownContent, UnitTextPanel native preview-confirm.",
+      "detail": "ReplyTranslationPanel (shared by right pane and popup drawer), DocTranslationPanel (with modal reader), MarkdownContent, and UnitTextPanel native editing with English preview."
+    },
+    {
+      "id": "workstation-wiring",
+      "label": "Shell, Tree, Inspector & Popup",
+      "layer": "shell",
+      "status": "done",
+      "evidence": "All 6 checks passed: tsc 0 errors, vitest 53/53, vite build ok, cargo fmt/clippy/test 18/18 ok.",
+      "detail": "Right-pane 4-tab mode (non-English only), left-pane translated summaries & clickable .md docs, popup drawer, preview support, and complete Chinese i18n."
+    }
+  ],
+  "edges": [
+    {
+      "from": "translation-api",
+      "to": "translation-domain",
+      "label": "decodes into"
+    },
+    {
+      "from": "translation-state",
+      "to": "translation-domain",
+      "label": "reduces"
+    },
+    {
+      "from": "translation-session",
+      "to": "translation-api",
+      "label": "calls"
+    },
+    {
+      "from": "translation-session",
+      "to": "translation-state",
+      "label": "projects"
+    },
+    {
+      "from": "native-input-bar",
+      "to": "translation-domain",
+      "label": "uses"
+    },
+    {
+      "from": "translation-panels",
+      "to": "translation-domain",
+      "label": "renders"
+    },
+    {
+      "from": "translation-panels",
+      "to": "markdown-blocks",
+      "label": "parses"
+    },
+    {
+      "from": "workstation-wiring",
+      "to": "translation-session",
+      "label": "binds"
+    },
+    {
+      "from": "workstation-wiring",
+      "to": "native-input-bar",
+      "label": "mounts"
+    },
+    {
+      "from": "workstation-wiring",
+      "to": "translation-panels",
+      "label": "mounts"
+    }
+  ]
+}

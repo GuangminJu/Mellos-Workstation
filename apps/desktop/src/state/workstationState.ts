@@ -156,5 +156,8 @@ export function projectServerEvent(
       return state.selectedNodeId && involvesUnit(event.message, state.selectedNodeId)
         ? showMessages(state, state.selectedNodeId, [event.message])
         : state;
+    case 'NodeReplyUpdated':
+    case 'TranslationUpdated':
+      return state;
   }
 }

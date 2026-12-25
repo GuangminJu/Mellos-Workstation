@@ -15,6 +15,16 @@ import {
   type TreeSnapshot,
   type UnitCharter,
 } from '../domain/tree';
+import type {
+  BossMessageOutcome,
+  DocumentRequest,
+  TranslatedDocument,
+  TranslatedTextItem,
+  TranslationDirection,
+  TranslationPriority,
+  UnitRepliesSnapshot,
+  WorkspaceDocFile,
+} from '../domain/translation';
 import type { WorkspaceSummary } from '../domain/workspace';
 import {
   asRecord,
@@ -27,6 +37,13 @@ import {
   readString,
 } from './decodePrimitives';
 import { createHttpTransport, type ApiError } from './httpTransport';
+import {
+  decodeBossMessageOutcome,
+  decodeTranslatedDocument,
+  decodeTranslatedTextItem,
+  decodeUnitRepliesSnapshot,
+  decodeWorkspaceDocFile,
+} from './translationDecoders';
 import {
   decodeTreeSnapshot,
   decodeUnitCharter,
@@ -94,6 +111,31 @@ export interface DaemonClient {
     nodeId: NodeId,
     limit: number,
   ): Promise<Result<readonly UnitMessage[], ApiError>>;
+  sendBossMessage(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+    body: string,
+  ): Promise<Result<BossMessageOutcome, ApiError>>;
+  translateTexts(
+    workspaceId: WorkspaceId,
+    request: {
+      readonly direction: TranslationDirection;
+      readonly texts: readonly string[];
+      readonly priority?: TranslationPriority;
+    },
+    signal?: AbortSignal,
+  ): Promise<Result<readonly TranslatedTextItem[], ApiError>>;
+  listReplies(
+    workspaceId: WorkspaceId,
+    nodeId: NodeId,
+    limit: number,
+    translate: boolean,
+  ): Promise<Result<UnitRepliesSnapshot, ApiError>>;
+  listWorkspaceDocs(workspaceId: WorkspaceId): Promise<Result<readonly WorkspaceDocFile[], ApiError>>;
+  translateDocument(
+    workspaceId: WorkspaceId,
+    request: DocumentRequest,
+  ): Promise<Result<TranslatedDocument, ApiError>>;
 }
 
 /** The root unit's id is `.`, which a URL path segment cannot carry. */
@@ -278,6 +320,65 @@ export function createHttpDaemonClient(options: {
           if (!rec.ok) return rec;
           return readArray(rec.value, 'messages', 'messages', decodeUnitMessage);
         },
+      );
+    },
+
+    sendBossMessage(workspaceId, nodeId, message) {
+      return transport.requestJson(
+        'POST',
+        `${nodePath(workspaceId, nodeId)}/boss-message`,
+        { message },
+        (raw) => decodeBossMessageOutcome(raw, 'boss_message'),
+      );
+    },
+
+    translateTexts(workspaceId, request, signal) {
+      return transport.requestJson(
+        'POST',
+        `${workspacePath(workspaceId)}/translate`,
+        request,
+        (raw) => {
+          const rec = asRecord(raw, 'translate');
+          if (!rec.ok) return rec;
+          return readArray(rec.value, 'items', 'translate', decodeTranslatedTextItem);
+        },
+        true,
+        signal,
+      );
+    },
+
+    listReplies(workspaceId, nodeId, limit, translate) {
+      const query = new URLSearchParams({
+        limit: String(limit),
+        translate: translate ? 'true' : 'false',
+      });
+      return transport.requestJson(
+        'GET',
+        `${nodePath(workspaceId, nodeId)}/replies?${query.toString()}`,
+        undefined,
+        (raw) => decodeUnitRepliesSnapshot(raw, 'replies'),
+      );
+    },
+
+    listWorkspaceDocs(workspaceId) {
+      return transport.requestJson(
+        'GET',
+        `${workspacePath(workspaceId)}/docs`,
+        undefined,
+        (raw) => {
+          const rec = asRecord(raw, 'docs');
+          if (!rec.ok) return rec;
+          return readArray(rec.value, 'files', 'docs', decodeWorkspaceDocFile);
+        },
+      );
+    },
+
+    translateDocument(workspaceId, request) {
+      return transport.requestJson(
+        'POST',
+        `${workspacePath(workspaceId)}/translate-document`,
+        request,
+        (raw) => decodeTranslatedDocument(raw, 'translate_document'),
       );
     },
   };

@@ -1,11 +1,40 @@
 import type { DaemonClient, NewUnitRequest } from '../api/daemonClient';
 import type { NodeId } from '../domain/identifiers';
+import type { Result } from '../domain/result';
+import type {
+  BossMessageOutcome,
+  DocumentRequest,
+  TranslationPriority,
+} from '../domain/translation';
 import type { UnitNode } from '../domain/tree';
+import type { TranslationState } from '../state/translationState';
 import type { WorkstationState } from '../state/workstationState';
+
+export interface TranslationSession {
+  readonly enabled: boolean;
+  readonly state: TranslationState;
+  readonly translateToEnglish: (
+    text: string,
+    signal?: AbortSignal,
+  ) => Promise<Result<string, string>>;
+  readonly sendNativeMessage: (
+    node: UnitNode,
+    nativeText: string,
+    englishText: string,
+  ) => Promise<Result<BossMessageOutcome, string>>;
+  readonly loadReplies: (nodeId: NodeId) => void;
+  readonly loadWorkspaceDocs: () => void;
+  readonly requestDocumentTranslation: (request: DocumentRequest) => void;
+  readonly ensureTextsTranslated: (
+    texts: readonly (string | null | undefined)[],
+    priority?: TranslationPriority,
+  ) => void;
+}
 
 export interface WorkstationSession {
   readonly state: WorkstationState;
   readonly client: DaemonClient | null;
+  readonly translation: TranslationSession;
   /** What each unit's terminal shows when there is no daemon to stream it from. */
   readonly previewTranscripts: ReadonlyMap<NodeId, readonly string[]> | null;
   readonly retryConnection: () => void;

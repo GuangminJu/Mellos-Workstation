@@ -22,6 +22,7 @@ export interface HttpTransport {
     body: unknown,
     decode: (raw: unknown) => Result<T, DecodeError>,
     includeAuth?: boolean,
+    signal?: AbortSignal,
   ): Promise<Result<T, ApiError>>;
 }
 
@@ -57,6 +58,7 @@ export function createHttpTransport(options: {
       body: unknown,
       decode: (raw: unknown) => Result<T, DecodeError>,
       includeAuth = true,
+      signal?: AbortSignal,
     ): Promise<Result<T, ApiError>> {
       const headers: Record<string, string> = {
         Accept: 'application/json',
@@ -74,6 +76,7 @@ export function createHttpTransport(options: {
           method,
           headers,
           body: body !== undefined ? JSON.stringify(body) : null,
+          ...(signal ? { signal } : {}),
         });
       } catch (networkErr) {
         return err({

@@ -1,5 +1,6 @@
 import type { NodeId, WorkspaceId } from './identifiers';
 import type { UnitMessage } from './message';
+import type { TranslationUpdatePayload, UnitReply } from './translation';
 import type { UnitRuntimePatch, UnitTree } from './tree';
 
 export type ServerEvent =
@@ -10,7 +11,9 @@ export type ServerEvent =
       readonly type: 'EmergencyBrakeChanged';
       readonly active: boolean;
       readonly reason: string | null;
-    };
+    }
+  | { readonly type: 'NodeReplyUpdated'; readonly node_id: NodeId; readonly reply: UnitReply }
+  | { readonly type: 'TranslationUpdated'; readonly update: TranslationUpdatePayload };
 
 export interface ServerEventEnvelope {
   readonly workspace_id: WorkspaceId;

@@ -171,7 +171,9 @@ describe('unit tree rows', () => {
       ],
     };
     const dirs = (folding: Parameters<typeof flattenUnitTree>[1]) =>
-      flattenUnitTree(tree, folding, 'directories').map((row) => row.relDir);
+      flattenUnitTree(tree, folding, 'directories').map((row) =>
+        row.kind === 'doc' ? row.relPath : row.relDir,
+      );
 
     expect(dirs(foldedBy('all-open'))).toEqual(['', 'docs', 'docs/img', 'source', 'source/core']);
     expect(dirs(foldedBy('all-closed'))).toEqual(['', 'docs', 'source']);

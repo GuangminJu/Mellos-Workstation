@@ -9,6 +9,7 @@ import {
   readNullableString,
   type DecodeError,
 } from './decodePrimitives';
+import { decodeTranslationUpdatePayload, decodeUnitReply } from './translationDecoders';
 import { decodeUnitMessage, decodeUnitRuntimePatch, decodeUnitTree } from './treeDecoders';
 
 function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, DecodeError> {
@@ -17,7 +18,14 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
   const type = readEnum(
     rec.value,
     'type',
-    ['TreeUpdated', 'NodeRuntimeChanged', 'MessageSent', 'EmergencyBrakeChanged'] as const,
+    [
+      'TreeUpdated',
+      'NodeRuntimeChanged',
+      'MessageSent',
+      'EmergencyBrakeChanged',
+      'NodeReplyUpdated',
+      'TranslationUpdated',
+    ] as const,
     path,
   );
   if (!type.ok) return type;
@@ -50,6 +58,18 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
         active: active.value,
         reason: reason.value,
       });
+    }
+    case 'NodeReplyUpdated': {
+      const nodeId = readBrand(rec.value, 'node_id', path, parseNodeId);
+      if (!nodeId.ok) return nodeId;
+      const reply = decodeUnitReply(rec.value['reply'], `${path}.reply`);
+      if (!reply.ok) return reply;
+      return ok({ type: 'NodeReplyUpdated', node_id: nodeId.value, reply: reply.value });
+    }
+    case 'TranslationUpdated': {
+      const update = decodeTranslationUpdatePayload(rec.value, path);
+      if (!update.ok) return update;
+      return ok({ type: 'TranslationUpdated', update: update.value });
     }
   }
 }
