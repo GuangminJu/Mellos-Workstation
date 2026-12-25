@@ -2,7 +2,7 @@
 //! daemon, adapters, the `mellos` command and the desktop shell.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -13,6 +13,8 @@ pub const RUNTIME_DIR_ENV: &str = "MELLOS_RUNTIME_DIR";
 pub const LOCAL_APP_DATA_ENV: &str = "LOCALAPPDATA";
 /// Tells the `mellos` command in a unit's session which directory is the unit's.
 pub const UNIT_DIR_ENV: &str = "MELLOS_UNIT_DIR";
+pub const USER_GLOSSARY_FILE_NAME: &str = "glossary.toml";
+pub const TRANSLATOR_DIR_NAME: &str = "translator";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error(
@@ -71,6 +73,18 @@ pub fn runtime_dir_from(
     named(local_app_data)
         .map(|local| PathBuf::from(local).join("mellos"))
         .ok_or(RuntimeDirUnknown)
+}
+
+/// The user-level translation glossary file (`<runtime_dir>/glossary.toml`).
+#[must_use]
+pub fn user_glossary_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join(USER_GLOSSARY_FILE_NAME)
+}
+
+/// The working/runtime directory reserved for the local translator (`<runtime_dir>/translator`).
+#[must_use]
+pub fn translator_dir(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join(TRANSLATOR_DIR_NAME)
 }
 
 fn named(value: Option<&str>) -> Option<&str> {

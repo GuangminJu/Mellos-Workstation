@@ -119,7 +119,7 @@ async fn start_test_daemon(data_dir: &Path) -> DaemonHandle {
         fallback_ephemeral_port: true,
         write_discovery_file: true,
         custom_agents: Some(build_test_custom_agents()),
-        mellos_bin: None,
+        ..DaemonOptions::default()
     })
     .await
     .expect("start loopback mellosd")

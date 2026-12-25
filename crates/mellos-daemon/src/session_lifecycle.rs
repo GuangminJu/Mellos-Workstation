@@ -198,58 +198,31 @@ impl Orchestrator {
         now: TimestampMs,
     ) -> Result<WakeNodeResponse, ApiError> {
         let prep = self.prepare_launch(workspace_id, node_id, req, now)?;
-        let on_status_change = {
-            let orchestrator = Arc::clone(self);
-            let workspace_id = workspace_id.clone();
-            let node_id = node_id.clone();
-            move |_: TerminalDeliveryStatus| {
-                orchestrator.program_status_changed(&workspace_id, &node_id);
-            }
-        };
         let OpeningMessages { brief, from_boss } = prep.opening;
-        let started = match prep.plan {
-            LaunchPlan::Terminal(launch) => {
-                self.start_in_terminal(
-                    &launch,
-                    (!prep.program_reads_brief).then_some(brief),
-                    on_status_change,
-                )
-                .await
-            }
-            LaunchPlan::CodexAppServer(launch) => {
-                let which = prep
-                    .conversation
-                    .thread_to_open(prep.start_mode, prep.new_conversation_demanded);
-                match which {
-                    Ok(which) => {
-                        self.start_behind_codex_server(
-                            *launch,
-                            UnitConversation {
-                                working_dir: prep.working_dir,
-                                which,
-                                record: prep.conversation,
-                            },
-                            brief,
-                            self.taking_read_messages_out(),
-                            on_status_change,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason),
-                }
-            }
-        };
         let StartedAgent {
             terminal: session,
             awaits_start,
-        } = started.map_err(|reason| {
-            self.auth.agent_tokens().revoke_node(workspace_id, node_id);
-            ApiError::unprocessable(
-                ApiErrorCode::AgentUnavailable,
-                format!("failed starting agent '{}': {reason}", prep.agent),
-                json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
+        } = self
+            .start_prepared_agent(
+                workspace_id,
+                node_id,
+                prep.plan,
+                prep.working_dir,
+                prep.start_mode,
+                prep.new_conversation_demanded,
+                prep.conversation,
+                prep.program_reads_brief,
+                brief,
             )
-        })?;
+            .await
+            .map_err(|reason| {
+                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+                ApiError::unprocessable(
+                    ApiErrorCode::AgentUnavailable,
+                    format!("failed starting agent '{}': {reason}", prep.agent),
+                    json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
+                )
+            })?;
         let pty_id = session.id().clone();
         let (runtime_event, runtime_state) = self
             .commit_spawned_session(
@@ -290,6 +263,63 @@ impl Orchestrator {
             agent: prep.agent,
             runtime_state,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_prepared_agent(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        plan: LaunchPlan,
+        working_dir: PathBuf,
+        start_mode: SessionStartMode,
+        new_conversation_demanded: bool,
+        conversation: ConversationRecord,
+        program_reads_brief: bool,
+        brief: crate::waiting_messages::QueuedMessage,
+    ) -> Result<StartedAgent, String> {
+        let on_status_change = {
+            let orchestrator = Arc::clone(self);
+            let workspace_id = workspace_id.clone();
+            let node_id = node_id.clone();
+            move |_: TerminalDeliveryStatus| {
+                orchestrator.program_status_changed(&workspace_id, &node_id);
+            }
+        };
+        match plan {
+            LaunchPlan::Terminal(launch) => {
+                self.start_in_terminal(
+                    &launch,
+                    (!program_reads_brief).then_some(brief),
+                    on_status_change,
+                )
+                .await
+            }
+            LaunchPlan::CodexAppServer(launch) => {
+                let which = conversation.thread_to_open(start_mode, new_conversation_demanded)?;
+                let on_reply = {
+                    let orchestrator = Arc::clone(self);
+                    let workspace_id = workspace_id.clone();
+                    let node_id = node_id.clone();
+                    move |reply| {
+                        orchestrator.record_live_reply(&workspace_id, &node_id, reply);
+                    }
+                };
+                self.start_behind_codex_server(
+                    *launch,
+                    UnitConversation {
+                        working_dir,
+                        which,
+                        record: conversation,
+                    },
+                    brief,
+                    self.taking_read_messages_out(),
+                    on_reply,
+                    on_status_change,
+                )
+                .await
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

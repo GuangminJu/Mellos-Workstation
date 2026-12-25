@@ -22,6 +22,7 @@ use crate::runtime_files::{
     DaemonDiscoveryFile, InstanceLock, RuntimeFileError, RuntimePaths, load_custom_agent_registry,
 };
 use crate::security::DaemonAuth;
+use crate::translator_worker::TranslatorLauncher;
 
 const CONFIG_SETTLE_TIME: Duration = Duration::from_millis(300);
 
@@ -49,6 +50,8 @@ pub struct DaemonOptions {
     pub write_discovery_file: bool,
     pub custom_agents: Option<CustomAgentRegistry>,
     pub mellos_bin: Option<PathBuf>,
+    pub translator_launcher: Option<Arc<dyn TranslatorLauncher>>,
+    pub user_home: Option<PathBuf>,
 }
 
 impl DaemonOptions {
@@ -80,6 +83,8 @@ impl Default for DaemonOptions {
             write_discovery_file: true,
             custom_agents: None,
             mellos_bin: None,
+            translator_launcher: None,
+            user_home: None,
         }
     }
 }
@@ -182,6 +187,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, Daemon
         mellos_bin,
         config_changed,
         boss_language,
+        translator_launcher: options.translator_launcher,
+        user_home: options.user_home,
     }));
 
     orchestrator.restore_persisted_workspaces()?;

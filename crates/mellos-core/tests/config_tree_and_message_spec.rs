@@ -249,7 +249,12 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
     )
     .unwrap();
     assert!(root_brief.contains("Your superior is the BOSS"));
-    assert!(root_brief.contains("Simplified Chinese (简体中文)"));
+    assert!(root_brief.contains("Work strictly in English."));
+    assert!(root_brief.contains(
+        "Mellos automatically translates between English and Simplified Chinese (简体中文)"
+    ));
+    assert!(root_brief.contains("never translate into Simplified Chinese (简体中文)"));
+    assert!(!root_brief.contains("Write everything a person reads in Simplified Chinese"));
     assert!(!root_brief.contains("tell-superior"));
     assert!(!root_brief.contains("Mellos Coding"));
 

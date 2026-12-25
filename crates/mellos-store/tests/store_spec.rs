@@ -1,3 +1,4 @@
+use mellos_core::data::language::{BossLanguage, TranslationDirection};
 use mellos_core::data::message::{Message, MessageContent, MessageDirection, MessageId};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::paths::RepoRoot;
@@ -5,12 +6,18 @@ use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::workspace::WorkspaceId;
+use mellos_core::rules::translation::{
+    TRANSLATION_PROMPT_VERSION, TRANSLATOR_MODEL_ID, TranslationCacheKey, source_hash,
+};
 use mellos_store::db::StoreConnection;
 use mellos_store::error::StoreError;
 use mellos_store::inbox::{InboxMessage, InboxRepository};
 use mellos_store::messages::MessageRepository;
 use mellos_store::migrations::CURRENT_SCHEMA_VERSION;
 use mellos_store::sessions::{SessionRecord, SessionRepository};
+use mellos_store::translation_cache::{
+    DEFAULT_TRANSLATION_CACHE_MAX_BYTES, TranslationCacheRepository, TranslationCacheWrite,
+};
 use mellos_store::workspaces::{WorkspaceRecord, WorkspaceRepository};
 
 fn text(raw: &str) -> NonEmptyText {
@@ -105,6 +112,7 @@ fn installed_version_3_database_keeps_workspaces_and_the_newest_session_of_each_
             "messages",
             "schema_migrations",
             "sessions",
+            "translation_cache",
             "workspaces"
         ]
     );
@@ -192,6 +200,7 @@ fn a_message_the_emergency_stop_held_in_version_5_moves_to_the_inbox() {
             .unwrap();
     }
     let store = StoreConnection::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     let ws = WorkspaceId::parse("ws_gta7").unwrap();
     let held = InboxRepository::new(store.conn())
         .list(&ws, &node("sim"))
@@ -201,6 +210,12 @@ fn a_message_the_emergency_stop_held_in_version_5_moves_to_the_inbox() {
     assert_eq!(message.from_unit, Some(node("root")));
     assert!(message.waits_out_stop);
     assert!(message.rendered.ends_with("\nstop the build"));
+    assert_eq!(
+        TranslationCacheRepository::new(store.conn())
+            .total_bytes()
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -451,4 +466,227 @@ fn unsupported_schema_versions_are_rejected_on_open() {
             } if found == bad_version
         ));
     }
+}
+
+fn cache_key_for(direction: TranslationDirection, source: &str) -> TranslationCacheKey {
+    TranslationCacheKey::compute(
+        direction,
+        source,
+        TRANSLATOR_MODEL_ID,
+        TRANSLATION_PROMPT_VERSION,
+        "glossary_v1",
+    )
+}
+
+#[test]
+fn version_6_database_migrates_to_version_7_with_translation_cache_and_keeps_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mellos.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("fixtures/schema_v6.sql"))
+            .unwrap();
+    }
+
+    let store = StoreConnection::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+    let ws = WorkspaceId::parse("ws_gta7").unwrap();
+    assert_eq!(
+        WorkspaceRepository::new(store.conn()).list().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        SessionRepository::new(store.conn())
+            .list_for_workspace(&ws)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        MessageRepository::new(store.conn())
+            .list_recent(&ws, None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        InboxRepository::new(store.conn())
+            .list(&ws, &node("sim"))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let lru_index: String = store
+        .conn()
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_translation_cache_lru'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(lru_index, "idx_translation_cache_lru");
+
+    let cache = TranslationCacheRepository::new(store.conn());
+    let direction = TranslationDirection::ToBoss(BossLanguage::SimplifiedChinese);
+    let key = cache_key_for(direction, "build passed");
+    let hash = source_hash("build passed");
+    cache
+        .put(
+            &TranslationCacheWrite {
+                cache_key: &key,
+                source_hash: &hash,
+                direction,
+                model_id: TRANSLATOR_MODEL_ID,
+                prompt_version: TRANSLATION_PROMPT_VERSION,
+                glossary_fingerprint: "glossary_v1",
+                translated_text: "构建通过",
+                now: at(5_000),
+            },
+            DEFAULT_TRANSLATION_CACHE_MAX_BYTES,
+        )
+        .unwrap();
+    assert_eq!(
+        cache.get(&key, at(6_000)).unwrap().as_deref(),
+        Some("构建通过")
+    );
+
+    drop(store);
+    let reopened = StoreConnection::open(&path).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        TranslationCacheRepository::new(reopened.conn())
+            .get(&key, at(7_000))
+            .unwrap()
+            .as_deref(),
+        Some("构建通过")
+    );
+}
+
+#[test]
+fn translation_cache_get_refreshes_lru_and_put_evicts_oldest_entries() {
+    assert_eq!(DEFAULT_TRANSLATION_CACHE_MAX_BYTES, 64 * 1024 * 1024);
+
+    let store = StoreConnection::open_in_memory().unwrap();
+    let cache = TranslationCacheRepository::new(store.conn());
+    let direction = TranslationDirection::ToEnglish;
+
+    let write_entry = |src: &str, translated: &str, now_ms: u64, cap: usize| {
+        let key = cache_key_for(direction, src);
+        let hash = source_hash(src);
+        cache
+            .put(
+                &TranslationCacheWrite {
+                    cache_key: &key,
+                    source_hash: &hash,
+                    direction,
+                    model_id: TRANSLATOR_MODEL_ID,
+                    prompt_version: TRANSLATION_PROMPT_VERSION,
+                    glossary_fingerprint: "glossary_v1",
+                    translated_text: translated,
+                    now: at(now_ms),
+                },
+                cap,
+            )
+            .unwrap();
+        key
+    };
+
+    let missing = cache_key_for(direction, "never stored");
+    assert_eq!(cache.get(&missing, at(10)).unwrap(), None);
+    assert_eq!(cache.total_bytes().unwrap(), 0);
+
+    // Budget = 15 bytes: insert three 5-byte entries (total 15).
+    let k1 = write_entry("s1", "11111", 100, 15);
+    let k2 = write_entry("s2", "22222", 200, 15);
+    let k3 = write_entry("s3", "33333", 300, 15);
+    assert_eq!(cache.total_bytes().unwrap(), 15);
+
+    // Reading k1 refreshes its last_used_at_ms to 400, making k2 (200) the oldest.
+    assert_eq!(cache.get(&k1, at(400)).unwrap().as_deref(), Some("11111"));
+
+    // Inserting a 6-byte entry (total would be 21 > 15) must evict k2 (200) and k3 (300),
+    // leaving k1 (400, 5 bytes) and k4 (500, 6 bytes) for 11 <= 15 bytes.
+    let k4 = write_entry("s4", "444444", 500, 15);
+    assert_eq!(cache.total_bytes().unwrap(), 11);
+    assert_eq!(cache.get(&k2, at(501)).unwrap(), None);
+    assert_eq!(cache.get(&k3, at(502)).unwrap(), None);
+    assert_eq!(cache.get(&k1, at(503)).unwrap().as_deref(), Some("11111"));
+    assert_eq!(cache.get(&k4, at(504)).unwrap().as_deref(), Some("444444"));
+
+    // Upserting k1 with a new translation updates both value and total_bytes cleanly.
+    write_entry("s1", "11", 600, 15);
+    assert_eq!(cache.total_bytes().unwrap(), 8);
+    assert_eq!(cache.get(&k1, at(601)).unwrap().as_deref(), Some("11"));
+}
+
+#[test]
+fn translation_cache_handles_oversized_entry_without_looping_or_wiping_cache() {
+    let store = StoreConnection::open_in_memory().unwrap();
+    let cache = TranslationCacheRepository::new(store.conn());
+    let direction = TranslationDirection::ToBoss(BossLanguage::SimplifiedChinese);
+
+    let keep_key = cache_key_for(direction, "small");
+    let keep_hash = source_hash("small");
+    cache
+        .put(
+            &TranslationCacheWrite {
+                cache_key: &keep_key,
+                source_hash: &keep_hash,
+                direction,
+                model_id: TRANSLATOR_MODEL_ID,
+                prompt_version: TRANSLATION_PROMPT_VERSION,
+                glossary_fingerprint: "glossary_v1",
+                translated_text: "小",
+                now: at(100),
+            },
+            10,
+        )
+        .unwrap();
+    assert_eq!(cache.total_bytes().unwrap(), 3);
+
+    // Writing a 20-byte translation under a 10-byte cap does not loop or wipe existing cache.
+    let big_key = cache_key_for(direction, "huge");
+    let big_hash = source_hash("huge");
+    cache
+        .put(
+            &TranslationCacheWrite {
+                cache_key: &big_key,
+                source_hash: &big_hash,
+                direction,
+                model_id: TRANSLATOR_MODEL_ID,
+                prompt_version: TRANSLATION_PROMPT_VERSION,
+                glossary_fingerprint: "glossary_v1",
+                translated_text: "01234567890123456789",
+                now: at(200),
+            },
+            10,
+        )
+        .unwrap();
+    assert_eq!(cache.get(&big_key, at(201)).unwrap(), None);
+    assert_eq!(
+        cache.get(&keep_key, at(202)).unwrap().as_deref(),
+        Some("小")
+    );
+    assert_eq!(cache.total_bytes().unwrap(), 3);
+
+    // Overwriting an existing key with an oversized value removes the stale entry too.
+    cache
+        .put(
+            &TranslationCacheWrite {
+                cache_key: &keep_key,
+                source_hash: &keep_hash,
+                direction,
+                model_id: TRANSLATOR_MODEL_ID,
+                prompt_version: TRANSLATION_PROMPT_VERSION,
+                glossary_fingerprint: "glossary_v1",
+                translated_text: "01234567890123456789",
+                now: at(300),
+            },
+            10,
+        )
+        .unwrap();
+    assert_eq!(cache.get(&keep_key, at(301)).unwrap(), None);
+    assert_eq!(cache.total_bytes().unwrap(), 0);
 }

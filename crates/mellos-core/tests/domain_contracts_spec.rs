@@ -220,7 +220,7 @@ fn unit_text_change_notices_reach_the_right_units() {
 }
 
 #[test]
-fn boss_language_runtime_state_text_and_node_identifiers_enforce_invariants() {
+fn boss_language_and_runtime_states_enforce_invariants() {
     assert_eq!(BossLanguage::parse(" en ").unwrap(), BossLanguage::English);
     assert_eq!(
         BossLanguage::parse("zh-CN").unwrap(),
@@ -228,15 +228,19 @@ fn boss_language_runtime_state_text_and_node_identifiers_enforce_invariants() {
     );
     assert_eq!(BossLanguage::English.tag(), "en");
     assert_eq!(BossLanguage::SimplifiedChinese.tag(), "zh-CN");
+    assert!(!BossLanguage::English.is_translation_active());
+    assert!(BossLanguage::SimplifiedChinese.is_translation_active());
     assert_eq!(
         serde_json::to_string(&BossLanguage::SimplifiedChinese).unwrap(),
         "\"zh-CN\""
     );
-    assert!(
-        BossLanguage::SimplifiedChinese
-            .agent_instruction()
-            .contains("简体中文")
-    );
+    let zh_instruction = BossLanguage::SimplifiedChinese.agent_instruction();
+    assert!(zh_instruction.contains("Work strictly in English."));
+    assert!(zh_instruction.contains("简体中文"));
+    assert!(zh_instruction.contains("never translate into"));
+    let en_instruction = BossLanguage::English.agent_instruction();
+    assert!(en_instruction.contains("Work in English."));
+    assert!(!en_instruction.contains("automatically translates"));
     assert_eq!(
         BossLanguage::parse("fr"),
         Err(UnsupportedLanguage {
@@ -278,7 +282,10 @@ fn boss_language_runtime_state_text_and_node_identifiers_enforce_invariants() {
         ProgramActivity::Failed.runtime_state(),
         NodeRuntimeState::Failed
     );
+}
 
+#[test]
+fn non_empty_text_and_node_identifiers_enforce_invariants() {
     let unicode = NonEmptyText::parse_bounded("  你好世界  ", 4).unwrap();
     assert_eq!(unicode.as_str(), "你好世界");
     assert_eq!(

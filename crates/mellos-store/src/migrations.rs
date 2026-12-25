@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 /// The only earlier schema that was ever installed; older development schemas are not migrated.
 const OLDEST_MIGRATABLE_VERSION: u32 = 3;
@@ -57,6 +57,21 @@ CREATE TABLE inbox (
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 CREATE INDEX idx_inbox_node ON inbox (workspace_id, node_id, seq);";
+
+const CREATE_TRANSLATION_CACHE_SQL: &str = "
+CREATE TABLE translation_cache (
+    cache_key TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    target_lang TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    glossary_fingerprint TEXT NOT NULL,
+    translated_text TEXT NOT NULL,
+    byte_len INTEGER NOT NULL,
+    last_used_at_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_translation_cache_lru ON translation_cache (last_used_at_ms ASC);";
 
 /// Up to version 5 a message held by the emergency stop was marked in the messages themselves.
 const MIGRATE_V5_HELD_MESSAGES_SQL: &str = "
@@ -137,6 +152,7 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             tx.execute_batch(CREATE_INBOX_SQL)?;
             tx.execute_batch(MIGRATE_V5_HELD_MESSAGES_SQL)?;
         }
+        6 => {}
         _ => {
             return Err(StoreError::UnsupportedSchemaVersion {
                 found,
@@ -145,6 +161,7 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             });
         }
     }
+    tx.execute_batch(CREATE_TRANSLATION_CACHE_SQL)?;
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, strftime('%s', 'now') * 1000)",
         [CURRENT_SCHEMA_VERSION],

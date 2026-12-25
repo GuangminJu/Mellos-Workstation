@@ -24,7 +24,7 @@ pub struct BriefInput {
     pub superior_charters: Vec<(NodeId, String)>,
     /// How the agent invokes the `mellos` command, e.g. its absolute path in quotes.
     pub mellos_command: String,
-    /// `None` when the BOSS has not chosen a language; the agent is then told nothing about it.
+    /// `None` when the BOSS has not chosen a language yet; agents still work in English.
     pub boss_language: Option<BossLanguage>,
     /// The files of the Mellos Coding cases. Empty when Mellos runs without its building
     /// practice; the agent is then told nothing about it.
@@ -291,9 +291,8 @@ pub fn compile_session_brief(
     write_talking(&mut out, place, &input.mellos_command);
     write_building(&mut out, &input.coding_case_files, &input.mellos_command);
 
-    if let Some(language) = input.boss_language {
-        let _ = writeln!(out, "\n## The BOSS\n\n- {}", language.agent_instruction());
-    }
+    let language = input.boss_language.unwrap_or(BossLanguage::English);
+    let _ = writeln!(out, "\n## The BOSS\n\n- {}", language.agent_instruction());
 
     let _ = writeln!(
         out,

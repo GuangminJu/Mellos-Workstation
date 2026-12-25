@@ -1,5 +1,5 @@
 use clap::{Subcommand, ValueEnum};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::daemon_client::{
     AgentDaemonClient, AgentToolResponse, DEFAULT_HTTP_TIMEOUT, DaemonClientError,
@@ -115,6 +115,82 @@ pub enum ToolCommand {
 /// The one tool whose answer may take as long as the session lasts.
 pub const WAIT_FOR_MESSAGES: &str = "wait_for_messages";
 
+/// Optional fields forwarded from Claude Code's hook stdin JSON (`Stop`, `SessionStart`, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeHookContext {
+    pub session_id: Option<String>,
+    pub transcript_path: Option<String>,
+    pub last_assistant_message: Option<String>,
+}
+
+/// Extracts optional non-empty string fields (`session_id`, `transcript_path`,
+/// `last_assistant_message`) from Claude Code hook stdin JSON.
+///
+/// Tolerates UTF-8 BOM, empty or malformed input, non-string field values, and unknown fields.
+#[must_use]
+pub fn parse_claude_hook_context(raw: &str) -> ClaudeHookContext {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return ClaudeHookContext::default();
+    }
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) else {
+        return ClaudeHookContext::default();
+    };
+    let trimmed_non_empty = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let last_assistant_message = obj
+        .get("last_assistant_message")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+
+    ClaudeHookContext {
+        session_id: trimmed_non_empty("session_id"),
+        transcript_path: trimmed_non_empty("transcript_path"),
+        last_assistant_message,
+    }
+}
+
+/// Builds the `program_activity` tool invocation with optional Claude hook context fields.
+#[must_use]
+pub fn program_activity_invocation(
+    is: ReportedActivity,
+    context: &ClaudeHookContext,
+) -> ToolInvocation {
+    let mut payload = Map::new();
+    let is_wire = match is {
+        ReportedActivity::Working => "working",
+        ReportedActivity::AtInput => "at_input",
+        ReportedActivity::Interrupted => "interrupted",
+        ReportedActivity::Failed => "failed",
+    };
+    payload.insert("is".to_owned(), Value::String(is_wire.to_owned()));
+    if let Some(session_id) = &context.session_id {
+        payload.insert("session_id".to_owned(), Value::String(session_id.clone()));
+    }
+    if let Some(transcript_path) = &context.transcript_path {
+        payload.insert(
+            "transcript_path".to_owned(),
+            Value::String(transcript_path.clone()),
+        );
+    }
+    if let Some(last_assistant_message) = &context.last_assistant_message {
+        payload.insert(
+            "last_assistant_message".to_owned(),
+            Value::String(last_assistant_message.clone()),
+        );
+    }
+    ToolInvocation {
+        tool_name: "program_activity",
+        payload: Value::Object(payload),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolInvocation {
     pub tool_name: &'static str,
@@ -172,17 +248,9 @@ impl From<ToolCommand> for ToolInvocation {
                 tool_name: "report_status",
                 payload: json!({ "summary": summary }),
             },
-            ToolCommand::ReportProgramActivity { is } => Self {
-                tool_name: "program_activity",
-                payload: json!({
-                    "is": match is {
-                        ReportedActivity::Working => "working",
-                        ReportedActivity::AtInput => "at_input",
-                        ReportedActivity::Interrupted => "interrupted",
-                        ReportedActivity::Failed => "failed",
-                    },
-                }),
-            },
+            ToolCommand::ReportProgramActivity { is } => {
+                program_activity_invocation(is, &ClaudeHookContext::default())
+            }
             ToolCommand::CreateUnit {
                 rel_dir,
                 display_name,
@@ -231,4 +299,60 @@ pub async fn execute_tool_invocation(
     client
         .call_tool(invocation.tool_name, &invocation.payload, answer_within)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_claude_hook_context_extracts_optional_fields_and_ignores_unknowns() {
+        let raw = "\u{feff}{\
+            \"hook_event_name\":\"Stop\",\
+            \"stop_hook_active\":false,\
+            \"session_id\":\" sess_123 \",\
+            \"transcript_path\":\" C:/tmp/transcript.jsonl \",\
+            \"last_assistant_message\":\"  All checks passed.\\nReady.\",\
+            \"extra\":{\"nested\":true}\
+        }";
+        let ctx = parse_claude_hook_context(raw);
+        assert_eq!(ctx.session_id.as_deref(), Some("sess_123"));
+        assert_eq!(
+            ctx.transcript_path.as_deref(),
+            Some("C:/tmp/transcript.jsonl")
+        );
+        assert_eq!(
+            ctx.last_assistant_message.as_deref(),
+            Some("  All checks passed.\nReady.")
+        );
+
+        let inv = program_activity_invocation(ReportedActivity::AtInput, &ctx);
+        assert_eq!(inv.tool_name, "program_activity");
+        assert_eq!(
+            inv.payload,
+            json!({
+                "is": "at_input",
+                "session_id": "sess_123",
+                "transcript_path": "C:/tmp/transcript.jsonl",
+                "last_assistant_message": "  All checks passed.\nReady."
+            })
+        );
+    }
+
+    #[test]
+    fn parse_claude_hook_context_falls_back_cleanly_on_empty_blank_or_invalid_stdin() {
+        for raw in [
+            "",
+            "   \r\n",
+            "not json",
+            "[1, 2, 3]",
+            r#"{"session_id":"","transcript_path":"  ","last_assistant_message":"   "}"#,
+            r#"{"session_id":123,"transcript_path":null,"last_assistant_message":true}"#,
+        ] {
+            let ctx = parse_claude_hook_context(raw);
+            assert_eq!(ctx, ClaudeHookContext::default(), "raw={raw:?}");
+            let inv = program_activity_invocation(ReportedActivity::Working, &ctx);
+            assert_eq!(inv.payload, json!({ "is": "working" }));
+        }
+    }
 }

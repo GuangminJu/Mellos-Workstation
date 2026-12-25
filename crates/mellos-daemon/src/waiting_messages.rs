@@ -51,6 +51,10 @@ impl WaitingMessages {
         self.pending.len()
     }
 
+    pub(crate) const fn is_interrupted(&self) -> bool {
+        self.interrupted
+    }
+
     pub(crate) fn push(&mut self, message: QueuedMessage) {
         self.calls_unanswered = 0;
         self.pending.push_back(message);

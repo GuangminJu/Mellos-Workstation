@@ -72,6 +72,9 @@ struct ProgramActivityInput {
     is: ReportedActivity,
     source: Option<String>,
     conversation_id: Option<String>,
+    session_id: Option<String>,
+    transcript_path: Option<String>,
+    last_assistant_message: Option<String>,
 }
 
 /// What a program can say of itself through a command it runs at a turn's start or end, or via
@@ -98,6 +101,7 @@ enum AgyHookEventInput {
 struct AgyHookInput {
     event: AgyHookEventInput,
     conversation_id: Option<String>,
+    transcript_path: Option<String>,
     termination_reason: Option<String>,
     continuation_active: Option<bool>,
     #[allow(dead_code)]
@@ -237,11 +241,24 @@ impl Orchestrator {
     }
 
     fn program_activity_reported(
-        &self,
+        self: &Arc<Self>,
         principal: &AgentPrincipal,
         input: &ProgramActivityInput,
     ) -> Result<bool, ApiError> {
         self.persist_agy_conversation_if_present(principal, input.conversation_id.as_deref())?;
+        self.record_agent_transcript_hint(
+            &principal.workspace_id,
+            &principal.node_id,
+            input.session_id.as_deref(),
+            input.transcript_path.as_deref(),
+        );
+        if let Some(last_msg) = input.last_assistant_message.as_deref() {
+            self.record_claude_assistant_message(
+                &principal.workspace_id,
+                &principal.node_id,
+                last_msg,
+            );
+        }
         let source = OutOfBandSource::parse(input.source.as_deref());
         let activity = match input.is {
             ReportedActivity::Working => ProgramActivity::Working,
@@ -260,18 +277,28 @@ impl Orchestrator {
         }))
     }
 
-    /// Handles `agy`'s `PreInvocation` and `Stop` hooks: records conversation id, updates
-    /// out-of-band state, and atomically collects deliverable inbox messages when appropriate.
+    /// Handles `agy`'s `PreInvocation` and `Stop` hooks: records conversation id and transcript
+    /// path, updates out-of-band state, refreshes structured replies on `Stop`, and atomically
+    /// collects deliverable inbox messages when appropriate.
     async fn handle_agy_hook(
-        &self,
+        self: &Arc<Self>,
         principal: &AgentPrincipal,
         input: AgyHookInput,
     ) -> Result<Vec<String>, ApiError> {
         self.persist_agy_conversation_if_present(principal, input.conversation_id.as_deref())?;
+        self.record_agent_transcript_hint(
+            &principal.workspace_id,
+            &principal.node_id,
+            None,
+            input.transcript_path.as_deref(),
+        );
         let kind = match input.event {
             AgyHookEventInput::PreInvocation => AgyHookKind::PreInvocation,
             AgyHookEventInput::Stop => AgyHookKind::Stop,
         };
+        if kind == AgyHookKind::Stop {
+            self.refresh_agy_replies_after_stop(&principal.workspace_id, &principal.node_id);
+        }
         let terminal = self.terminal_of(principal)?;
         let Some(collected) = terminal.and_then(|pty_id| {
             self.terminal_mailboxes.agy_hook(

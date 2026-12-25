@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use mellos_adapters::adapter::{LaunchSpec, TerminalLaunch};
 use mellos_adapters::codex::CodexAppServerLaunch;
+use mellos_adapters::transcripts::StructuredReply;
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
@@ -102,6 +103,7 @@ impl Orchestrator {
         conversation: UnitConversation,
         brief: QueuedMessage,
         on_said: impl Fn(InboxSeq) + Send + Sync + 'static,
+        on_reply: impl Fn(StructuredReply) + Send + Sync + 'static,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) -> Result<StartedAgent, String> {
         let mut shutdown = self.subscribe_shutdown();
@@ -146,7 +148,7 @@ impl Orchestrator {
             res = async {
                 let address = server_address(&server, SERVER_READY_LATEST).await?;
                 let mut thread = CodexThread::open(&address, &token, conversation).await?;
-                thread.say(&brief.rendered).await?;
+                thread.say(&brief.rendered, |_| {}).await?;
                 Ok::<_, CodexThreadError>((address, thread))
             } => res.map_err(|err| err.to_string()),
             _ = shutdown.wait_for(|&stopped| stopped) => Err("mellosd is stopping".to_owned()),
@@ -183,6 +185,7 @@ impl Orchestrator {
             },
             thread,
             on_said,
+            on_reply,
             on_status_change,
         );
         Ok(StartedAgent {

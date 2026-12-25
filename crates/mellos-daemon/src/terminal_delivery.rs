@@ -48,6 +48,8 @@ pub(crate) struct TerminalDeliveryStatus {
     pub queued_messages: usize,
     /// `None` until the program has said what it is doing.
     pub activity: Option<ProgramActivity>,
+    /// True after a person interrupted a turn (e.g. Claude `Interrupt`) and no new turn has begun.
+    pub interrupted: bool,
 }
 
 /// Which `agy` hook lifecycle event is calling into the terminal's mailbox.
@@ -534,11 +536,13 @@ impl Delivery {
 
         let awaiting_boss_key = self.awaits_boss_key;
         let queued_messages = self.waiting.len();
+        let interrupted = self.waiting.is_interrupted();
         update_status(&self.status, self.on_status_change.as_ref(), |current| {
             TerminalDeliveryStatus {
                 awaiting_boss_key,
                 queued_messages,
                 activity: next_activity.or(current.activity),
+                interrupted,
             }
         });
     }

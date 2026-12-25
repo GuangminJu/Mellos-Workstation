@@ -24,6 +24,8 @@ use crate::runtime_files::{DAEMON_VERSION, MAX_SCREENSHOT_BYTES, PROTOCOL_VERSIO
 use crate::security::apply_cors_headers;
 use crate::session_lifecycle::WakeNodeRequest;
 use crate::unit_creation::NewUnitRequest;
+use crate::unit_replies::{DEFAULT_REPLIES_LIMIT, TranslateTextsRequest};
+use crate::workspace_docs::TranslateDocumentRequest;
 use crate::ws_handlers::{ws_events_handler, ws_pty_handler};
 
 const DEFAULT_MESSAGE_LIMIT: u32 = 100;
@@ -69,6 +71,15 @@ fn workspace_routes() -> Router<Arc<Orchestrator>> {
             "/api/v1/workspaces/{id}/messages",
             get(list_messages_handler),
         )
+        .route(
+            "/api/v1/workspaces/{id}/translate",
+            post(translate_texts_handler),
+        )
+        .route("/api/v1/workspaces/{id}/docs", get(list_docs_handler))
+        .route(
+            "/api/v1/workspaces/{id}/translate-document",
+            post(translate_document_handler),
+        )
 }
 
 fn node_routes() -> Router<Arc<Orchestrator>> {
@@ -109,6 +120,10 @@ fn node_routes() -> Router<Arc<Orchestrator>> {
         .route(
             "/api/v1/workspaces/{id}/nodes/{node}/instructions",
             put(set_node_instructions_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/nodes/{node}/replies",
+            get(node_replies_handler),
         )
 }
 
@@ -462,6 +477,62 @@ async fn emergency_brake_handler(
     orch.auth().authenticate_boss(&headers)?;
     let ws_id = parse_ws_id(&id)?;
     let resp = orch.set_emergency_brake(&ws_id, &body)?;
+    Ok(Json(json!(resp)))
+}
+
+async fn translate_texts_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<TranslateTextsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let resp = orch.translate_texts(&ws_id, &body).await?;
+    Ok(Json(json!(resp)))
+}
+
+async fn list_docs_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let files = orch.list_workspace_docs(&ws_id)?;
+    Ok(Json(json!({ "files": files })))
+}
+
+async fn translate_document_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<TranslateDocumentRequest>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let resp = orch.translate_document(&ws_id, &body)?;
+    Ok(Json(json!(resp)))
+}
+
+#[derive(Deserialize)]
+struct RepliesQuery {
+    limit: Option<usize>,
+    #[serde(default)]
+    translate: bool,
+}
+
+async fn node_replies_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, node)): Path<(String, String)>,
+    Query(query): Query<RepliesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = resolve_node_in_ws(&orch, &ws_id, &node)?;
+    let limit = query.limit.unwrap_or(DEFAULT_REPLIES_LIMIT);
+    let resp = orch.get_node_replies(&ws_id, &node_id, limit, query.translate)?;
     Ok(Json(json!(resp)))
 }
 

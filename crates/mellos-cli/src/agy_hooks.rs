@@ -62,6 +62,7 @@ impl AgyReportedActivity {
 pub struct AgyTitleReport {
     pub activity: AgyReportedActivity,
     pub conversation_id: Option<String>,
+    pub transcript_path: Option<String>,
 }
 
 /// Request body sent to `POST /api/v1/agent/tool/agy_hook`.
@@ -69,6 +70,8 @@ pub struct AgyTitleReport {
 pub struct AgyHookRequestPayload {
     pub event: &'static str,
     pub conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
     pub termination_reason: Option<String>,
     pub continuation_active: Option<bool>,
     pub fully_idle: Option<bool>,
@@ -129,9 +132,11 @@ pub fn parse_agy_title_report(raw: &str) -> Option<AgyTitleReport> {
         };
 
     let conversation_id = non_empty_trimmed(obj.get("conversation_id").and_then(Value::as_str));
+    let transcript_path = non_empty_trimmed(obj.get("transcript_path").and_then(Value::as_str));
     Some(AgyTitleReport {
         activity,
         conversation_id,
+        transcript_path,
     })
 }
 
@@ -151,6 +156,12 @@ pub fn build_agy_title_payload(report: &AgyTitleReport) -> Value {
         map.insert(
             "conversation_id".to_owned(),
             Value::String(conversation_id.clone()),
+        );
+    }
+    if let Some(transcript_path) = &report.transcript_path {
+        map.insert(
+            "transcript_path".to_owned(),
+            Value::String(transcript_path.clone()),
         );
     }
     Value::Object(map)
@@ -178,6 +189,7 @@ pub fn parse_agy_hook_request(event: AgyHookEvent, raw: &str) -> Option<AgyHookR
     Some(AgyHookRequestPayload {
         event: event.as_wire_str(),
         conversation_id: non_empty_trimmed(obj.get("conversationId").and_then(Value::as_str)),
+        transcript_path: non_empty_trimmed(obj.get("transcriptPath").and_then(Value::as_str)),
         termination_reason: non_empty_trimmed(obj.get("terminationReason").and_then(Value::as_str)),
         continuation_active: obj.get("continuationActive").and_then(Value::as_bool),
         fully_idle: obj.get("fullyIdle").and_then(Value::as_bool),
@@ -315,18 +327,24 @@ mod tests {
     fn title_state_mapping_covers_every_branch_and_priority() {
         // tool_confirmation_pending overrides working/idle/error
         let blocked_confirm = parse_agy_title_report(
-            r#"{"agent_state":"working","tool_confirmation_pending":true,"conversation_id":"conv-1","unknown_field":42}"#,
+            r#"{"agent_state":"working","tool_confirmation_pending":true,"conversation_id":"conv-1","transcript_path":" C:/agy/transcript_full.jsonl ","unknown_field":42}"#,
         )
         .unwrap();
         assert_eq!(blocked_confirm.activity, AgyReportedActivity::Blocked);
         assert_eq!(blocked_confirm.conversation_id.as_deref(), Some("conv-1"));
+        assert_eq!(
+            blocked_confirm.transcript_path.as_deref(),
+            Some("C:/agy/transcript_full.jsonl")
+        );
 
         // reviewing -> blocked
-        let blocked_review =
-            parse_agy_title_report(r#"{"agent_state":"reviewing","conversation_id":"   "}"#)
-                .unwrap();
+        let blocked_review = parse_agy_title_report(
+            r#"{"agent_state":"reviewing","conversation_id":"   ","transcript_path":"  "}"#,
+        )
+        .unwrap();
         assert_eq!(blocked_review.activity, AgyReportedActivity::Blocked);
         assert_eq!(blocked_review.conversation_id, None);
+        assert_eq!(blocked_review.transcript_path, None);
 
         // subagent waiting -> blocked even when parent is idle
         let blocked_subagent = parse_agy_title_report(
@@ -358,32 +376,36 @@ mod tests {
     }
 
     #[test]
-    fn title_payload_omits_empty_conversation_id_and_formats_title() {
-        let with_id = build_agy_title_payload(&AgyTitleReport {
+    fn title_payload_omits_empty_optional_fields_and_formats_title() {
+        let with_ids = build_agy_title_payload(&AgyTitleReport {
             activity: AgyReportedActivity::Working,
             conversation_id: Some("conv-abc".to_owned()),
+            transcript_path: Some("C:/agy/transcript_full.jsonl".to_owned()),
         });
         assert_eq!(
-            with_id,
+            with_ids,
             json!({
                 "activity": "working",
                 "source": "agy_title",
-                "conversation_id": "conv-abc"
+                "conversation_id": "conv-abc",
+                "transcript_path": "C:/agy/transcript_full.jsonl"
             })
         );
 
-        let without_id = build_agy_title_payload(&AgyTitleReport {
+        let without_optionals = build_agy_title_payload(&AgyTitleReport {
             activity: AgyReportedActivity::AtInput,
             conversation_id: None,
+            transcript_path: None,
         });
         assert_eq!(
-            without_id,
+            without_optionals,
             json!({
                 "activity": "at_input",
                 "source": "agy_title"
             })
         );
-        assert!(without_id.get("conversation_id").is_none());
+        assert!(without_optionals.get("conversation_id").is_none());
+        assert!(without_optionals.get("transcript_path").is_none());
 
         assert_eq!(
             format_window_title(Some("crates/mellos-cli")),
@@ -397,7 +419,7 @@ mod tests {
     fn hook_request_parsing_tolerates_unknown_and_missing_fields() {
         let req = parse_agy_hook_request(
             AgyHookEvent::Stop,
-            "\u{feff}{\"conversationId\":\"conv-9\",\"terminationReason\":\"end_turn\",\"continuationActive\":false,\"executionNum\":3,\"fullyIdle\":true,\"error\":null,\"futureField\":{\"nested\":1}}",
+            "\u{feff}{\"conversationId\":\"conv-9\",\"transcriptPath\":\" C:/agy/transcript_full.jsonl \",\"terminationReason\":\"end_turn\",\"continuationActive\":false,\"executionNum\":3,\"fullyIdle\":true,\"error\":null,\"futureField\":{\"nested\":1}}",
         )
         .unwrap();
         assert_eq!(
@@ -405,23 +427,29 @@ mod tests {
             AgyHookRequestPayload {
                 event: "stop",
                 conversation_id: Some("conv-9".to_owned()),
+                transcript_path: Some("C:/agy/transcript_full.jsonl".to_owned()),
                 termination_reason: Some("end_turn".to_owned()),
                 continuation_active: Some(false),
                 fully_idle: Some(true),
             }
         );
 
-        let minimal = parse_agy_hook_request(AgyHookEvent::PreInvocation, "{}").unwrap();
+        let minimal =
+            parse_agy_hook_request(AgyHookEvent::PreInvocation, r#"{"transcriptPath":"   "}"#)
+                .unwrap();
         assert_eq!(
             minimal,
             AgyHookRequestPayload {
                 event: "pre_invocation",
                 conversation_id: None,
+                transcript_path: None,
                 termination_reason: None,
                 continuation_active: None,
                 fully_idle: None,
             }
         );
+        let serialized = serde_json::to_value(&minimal).unwrap();
+        assert!(serialized.get("transcript_path").is_none());
 
         assert_eq!(
             parse_agy_hook_request(AgyHookEvent::PreInvocation, "invalid"),

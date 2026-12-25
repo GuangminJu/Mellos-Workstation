@@ -30,7 +30,8 @@ use crate::map_cmd::{MapTool, call_map_tool, describe_map_tool};
 use crate::open_cmd::{OpenCommandOutcome, OpenOptions, run_open_command};
 use crate::shell_cmds::{run_shell_install, run_shell_status, run_shell_uninstall};
 use crate::tool_cmds::{
-    ToolCommand, ToolInvocation, WAIT_FOR_MESSAGES, execute_tool_invocation, inbox_text,
+    ClaudeHookContext, ToolCommand, ToolInvocation, WAIT_FOR_MESSAGES, execute_tool_invocation,
+    inbox_text, parse_claude_hook_context, program_activity_invocation,
 };
 
 #[derive(Debug, Parser)]
@@ -350,6 +351,12 @@ pub async fn run_cli(cli: Cli) -> i32 {
             0
         }
 
+        CliCommand::Tool(ToolCommand::ReportProgramActivity { is }) => {
+            let context = read_claude_hook_context_from_stdin();
+            let invocation = program_activity_invocation(is, &context);
+            run_agent_tool(&paths, &invocation).await
+        }
+
         CliCommand::Tool(command) => run_agent_tool(&paths, &command.into()).await,
 
         CliCommand::Map {
@@ -516,6 +523,20 @@ pub fn render_agent_tool_response(tool_name: &str, resp: &AgentToolResponse) -> 
             exit_code: default_exit,
         },
     }
+}
+
+fn read_claude_hook_context_from_stdin() -> ClaudeHookContext {
+    use std::io::{IsTerminal, Read};
+
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return ClaudeHookContext::default();
+    }
+    let mut buf = String::new();
+    if stdin.read_to_string(&mut buf).is_err() {
+        return ClaudeHookContext::default();
+    }
+    parse_claude_hook_context(&buf)
 }
 
 async fn run_agent_tool(paths: &DaemonRuntimePaths, invocation: &ToolInvocation) -> i32 {

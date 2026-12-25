@@ -4,7 +4,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use mellos_adapters::codex_app_server::{ThreadActivity, TurnOutcome};
+use mellos_adapters::codex_app_server::{
+    MessagePhase, ServerMessage, ThreadActivity, ThreadId, TurnOutcome,
+};
+use mellos_adapters::transcripts::StructuredReply;
 use mellos_core::data::runtime::ProgramActivity;
 use mellos_pty::registry::PtyRegistry;
 use mellos_pty::session::PtySession;
@@ -12,6 +15,7 @@ use mellos_store::inbox::InboxSeq;
 use tokio::sync::mpsc;
 
 use crate::codex_thread::{CodexThread, CodexThreadError};
+use crate::id_gen::now_rfc3339_utc;
 use crate::terminal_delivery::{
     MailboxCommand, TerminalDeliveryStatus, TerminalMailboxes, sync_mailbox_status,
     sync_program_activity,
@@ -39,12 +43,14 @@ pub(crate) const fn activity_of(activity: &ThreadActivity) -> ProgramActivity {
 
 impl TerminalMailboxes {
     /// Starts the delivery task of a Codex unit whose conversation is `thread`. The task
-    /// ends when either program does and ends the other. `on_said` gets each stored message the agent has.
+    /// ends when either program does and ends the other. `on_said` gets each stored message the
+    /// agent has; `on_reply` gets each clean final assistant reply on this unit's thread.
     pub(crate) fn open_for_codex_thread(
         self: &Arc<Self>,
         programs: CodexPrograms,
         thread: CodexThread,
         on_said: impl Fn(InboxSeq) + Send + Sync + 'static,
+        on_reply: impl Fn(StructuredReply) + Send + Sync + 'static,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) {
         let (inbox, status) = self.register(programs.terminal.id(), false);
@@ -52,10 +58,37 @@ impl TerminalMailboxes {
             programs,
             thread,
             on_said,
+            Arc::new(on_reply),
             status,
             Arc::new(on_status_change),
             inbox,
         ));
+    }
+}
+
+fn maybe_emit_codex_reply(
+    unit_thread: &ThreadId,
+    message: &ServerMessage,
+    on_reply: &(dyn Fn(StructuredReply) + Send + Sync),
+) {
+    if let ServerMessage::AgentMessageCompleted {
+        thread,
+        item_id,
+        text,
+        phase,
+        ..
+    } = message
+        && thread == unit_thread
+        && matches!(phase, MessagePhase::FinalAnswer | MessagePhase::Unspecified)
+    {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            on_reply(StructuredReply {
+                id: item_id.clone(),
+                created_at: now_rfc3339_utc(),
+                text: trimmed.to_owned(),
+            });
+        }
     }
 }
 
@@ -67,12 +100,14 @@ async fn deliver(
     }: CodexPrograms,
     mut thread: CodexThread,
     on_said: impl Fn(InboxSeq) + Send + Sync,
+    on_reply: Arc<dyn Fn(StructuredReply) + Send + Sync>,
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
 ) {
     let mut terminal_exit = terminal.watch_exit();
     let mut waiting = WaitingMessages::default();
+    let unit_thread = thread.id().clone();
     // The activity a refused message was aimed at: the message is said again once the
     // thread's activity is another.
     let mut refused_in: Option<ThreadActivity> = None;
@@ -88,7 +123,12 @@ async fn deliver(
                 break;
             };
             let aimed_at = thread.activity().clone();
-            match thread.say(&message.rendered).await {
+            match thread
+                .say(&message.rendered, |msg| {
+                    maybe_emit_codex_reply(&unit_thread, msg, on_reply.as_ref());
+                })
+                .await
+            {
                 Ok(()) => {
                     refused_in = None;
                     if let Some(stored) = message.stored {
@@ -126,11 +166,12 @@ async fn deliver(
                 }
                 None => break None,
             },
-            observed = thread.observe() => {
-                if let Err(err) = observed {
-                    break Some(err);
+            observed = thread.observe() => match observed {
+                Ok(message) => {
+                    maybe_emit_codex_reply(&unit_thread, &message, on_reply.as_ref());
                 }
-            }
+                Err(err) => break Some(err),
+            },
             changed = terminal_exit.changed() => {
                 if changed.is_err() || terminal_exit.borrow().is_some() {
                     break None;
@@ -261,6 +302,38 @@ mod tests {
                         ws.send(Message::text(resp.to_string()))
                             .await
                             .expect("turn");
+                        let commentary = json!({
+                            "method": "item/completed",
+                            "params": {
+                                "threadId": "thr-mock-1",
+                                "turnId": "turn-mock-1",
+                                "item": {
+                                    "id": "item-commentary",
+                                    "type": "agentMessage",
+                                    "phase": "commentary",
+                                    "text": "Thinking through files..."
+                                }
+                            }
+                        });
+                        ws.send(Message::text(commentary.to_string()))
+                            .await
+                            .expect("commentary");
+                        let final_msg = json!({
+                            "method": "item/completed",
+                            "params": {
+                                "threadId": "thr-mock-1",
+                                "turnId": "turn-mock-1",
+                                "item": {
+                                    "id": "item-final-1",
+                                    "type": "agentMessage",
+                                    "phase": "final_answer",
+                                    "text": "Build fixed cleanly."
+                                }
+                            }
+                        });
+                        ws.send(Message::text(final_msg.to_string()))
+                            .await
+                            .expect("final_msg");
                         let failed = json!({
                             "method": "turn/completed",
                             "params": {
@@ -324,6 +397,7 @@ mod tests {
 
         let mailboxes = Arc::new(TerminalMailboxes::default());
         let (status_tx, mut status_rx) = mpsc::unbounded_channel();
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
         mailboxes.open_for_codex_thread(
             CodexPrograms {
                 terminal: Arc::clone(&terminal),
@@ -332,6 +406,9 @@ mod tests {
             },
             thread,
             |_| {},
+            move |reply| {
+                let _ = reply_tx.send(reply);
+            },
             move |st| {
                 let _ = status_tx.send(st);
             },
@@ -357,6 +434,11 @@ mod tests {
         .await
         .expect("failed status arrived in time");
         assert!(saw_failed);
+
+        let reply = reply_rx.try_recv().expect("final_answer reply emitted");
+        assert_eq!(reply.id, "item-final-1");
+        assert_eq!(reply.text, "Build fixed cleanly.");
+        assert!(reply_rx.try_recv().is_err(), "commentary must be skipped");
 
         // Ending the terminal must also shut down and unregister the paired server.
         let _ = pty_registry.shutdown_session(terminal.id());

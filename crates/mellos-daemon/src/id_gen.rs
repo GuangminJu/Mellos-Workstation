@@ -19,6 +19,40 @@ pub fn now_timestamp_ms() -> TimestampMs {
     TimestampMs::from_epoch_ms(millis)
 }
 
+/// Formats `epoch_ms` as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+#[must_use]
+pub fn format_epoch_ms_rfc3339_utc(epoch_ms: u64) -> String {
+    let total_secs = epoch_ms / 1_000;
+    let millis = epoch_ms % 1_000;
+    let days = (total_secs / 86_400).cast_signed();
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097).cast_unsigned();
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe.cast_signed() + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Returns the current UTC time formatted as RFC 3339 (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+#[must_use]
+pub fn now_rfc3339_utc() -> String {
+    format_epoch_ms_rfc3339_utc(now_timestamp_ms().as_epoch_ms())
+}
+
 /// Generates a cryptographically strong 256-bit random lowercase hex string (64 chars).
 pub fn generate_secret_hex_256() -> Result<String, std::io::Error> {
     let mut bytes = [0u8; 32];

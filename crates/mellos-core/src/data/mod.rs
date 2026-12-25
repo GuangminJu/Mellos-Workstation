@@ -1,4 +1,5 @@
 pub mod daemon_location;
+pub mod glossary;
 pub mod identity;
 pub mod language;
 pub mod message;
@@ -8,6 +9,7 @@ pub mod practice_layout;
 pub mod project;
 pub mod runtime;
 pub mod secret;
+pub mod sha256;
 pub mod text;
 pub mod timestamp;
 pub mod tree;

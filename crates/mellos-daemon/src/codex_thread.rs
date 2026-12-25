@@ -214,8 +214,13 @@ impl CodexThread {
     }
 
     /// Says `text` to the agent: into the turn it is in, or as a new turn. The server refuses
-    /// what was aimed at a turn that has ended since.
-    pub(crate) async fn say(&mut self, text: &str) -> Result<(), CodexThreadError> {
+    /// what was aimed at a turn that has ended since. Any server notifications read while waiting
+    /// for the RPC answer are forwarded to `on_message`.
+    pub(crate) async fn say(
+        &mut self,
+        text: &str,
+        mut on_message: impl FnMut(&ServerMessage) + Send,
+    ) -> Result<(), CodexThreadError> {
         let Self {
             connection,
             threads,
@@ -224,7 +229,10 @@ impl CodexThread {
         let aimed_at = threads.activity().clone();
         let request = ClientRequest::say(threads.conversation(), &aimed_at, text);
         let answer = connection
-            .ask(&request, &mut |message| threads.note(message))
+            .ask(&request, &mut |message| {
+                threads.note(message);
+                on_message(message);
+            })
             .await?;
         if aimed_at.is_idle() {
             threads.turn_started(TurnId::of_started_turn(&answer)?);
@@ -232,11 +240,11 @@ impl CodexThread {
         Ok(())
     }
 
-    /// Reads the next thing the server sends, so that what Mellos knows of the threads
-    /// stays true.
-    pub(crate) async fn observe(&mut self) -> Result<(), CodexThreadError> {
+    /// Reads the next thing the server sends, updates thread state, and returns the message so
+    /// callers can react to structured replies (e.g. `AgentMessageCompleted`).
+    pub(crate) async fn observe(&mut self) -> Result<ServerMessage, CodexThreadError> {
         let message = self.connection.read().await?;
         self.threads.note(&message);
-        Ok(())
+        Ok(message)
     }
 }

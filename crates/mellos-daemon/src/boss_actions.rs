@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::language::BossLanguage;
-use mellos_core::data::node::NodeId;
+use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::workspace::WorkspaceId;
@@ -29,6 +29,8 @@ pub struct BossMessageRequest {
 pub struct BossMessageResponse {
     pub delivered: bool,
     pub pty_id: Option<PtyId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted_wait: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,14 +79,18 @@ impl Orchestrator {
                 })
             })
             .transpose()?;
-        let image_attachments = self.with_workspace(workspace_id, |ws| {
-            if ws.config.topology.get(node_id).is_none() {
-                return Err(node_not_found(node_id));
-            }
-            req.attachment_ids
+        let (is_claude, image_attachments) = self.with_workspace(workspace_id, |ws| {
+            let node = ws
+                .config
+                .topology
+                .get(node_id)
+                .ok_or_else(|| node_not_found(node_id))?;
+            let attachments = req
+                .attachment_ids
                 .iter()
                 .map(|id| attachment_path(ws, id))
-                .collect::<Result<Vec<_>, _>>()
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((node.agent() == &AgentKind::Claude, attachments))
         })?;
 
         self.ensure_node_awake(workspace_id, node_id).await?;
@@ -99,9 +105,20 @@ impl Orchestrator {
             },
             None,
         )?;
+        let interrupted_wait = if is_claude
+            && pty_id
+                .as_ref()
+                .and_then(|id| self.terminal_mailboxes.live_status(id))
+                .is_some_and(|st| st.interrupted)
+        {
+            Some(true)
+        } else {
+            None
+        };
         Ok(BossMessageResponse {
             delivered: pty_id.is_some(),
             pty_id,
+            interrupted_wait,
         })
     }
 
@@ -249,4 +266,123 @@ pub(crate) fn emergency_stop_notice(reason: Option<&NonEmptyText>) -> QueuedMess
         image_attachments: Vec::new(),
         created_at: now_timestamp_ms(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use mellos_adapters::adapter::{CallPath, InputReadiness, MidTurnDelivery};
+    use mellos_core::data::runtime::{NodeRuntimeState, ProgramActivity};
+    use mellos_pty::spawn::SpawnSpec;
+
+    use super::*;
+    use crate::program_activity_fusion::OutOfBandSource;
+    use crate::server::{DaemonOptions, start_daemon};
+    use crate::terminal_delivery::StartedTerminal;
+
+    #[tokio::test]
+    async fn claude_boss_message_reports_interrupted_wait_only_while_interrupted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"claude\"\n",
+        )
+        .expect("node");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("charter");
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start");
+        let orch = daemon.orchestrator();
+        let opened = orch
+            .open_workspace(&repo.display().to_string())
+            .expect("open");
+        let ws_id = opened.workspace.id;
+        let root_id = NodeId::parse("root").expect("root");
+
+        let spec = if cfg!(windows) {
+            SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+                "/Q".to_owned(),
+                "/C".to_owned(),
+                "ping -n 30 127.0.0.1 >nul".to_owned(),
+            ])
+        } else {
+            SpawnSpec::new("sleep")
+                .expect("sleep")
+                .with_args(vec!["30".to_owned()])
+        };
+        let pty = orch.pty_registry().spawn_session(&spec).expect("pty");
+        let pty_id = pty.id().clone();
+        orch.terminal_mailboxes.open(
+            StartedTerminal {
+                session: Arc::clone(&pty),
+                call_path: CallPath::Typed {
+                    readiness: InputReadiness::Immediate,
+                    mid_turn: MidTurnDelivery::Hooks,
+                },
+                awaits_boss_key: false,
+                start_turn: None,
+                first: None,
+            },
+            |_| {},
+        );
+        orch.with_workspace_mut(&ws_id, |ws| {
+            let live = ws.nodes_runtime.get_mut(&root_id).expect("live");
+            live.active_pty_id = Some(pty_id.clone());
+            live.runtime_state = NodeRuntimeState::Working;
+            Ok(())
+        })
+        .expect("attach");
+
+        orch.terminal_mailboxes.program_activity_reported(
+            &pty_id,
+            OutOfBandSource::ClaudeHook,
+            ProgramActivity::AtInput,
+            true,
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        let req = BossMessageRequest {
+            message: "Continue".to_owned(),
+            clicked_path: None,
+            attachment_ids: Vec::new(),
+        };
+        let resp_interrupted = orch
+            .send_boss_message(&ws_id, &root_id, &req)
+            .await
+            .expect("boss message");
+        assert_eq!(resp_interrupted.interrupted_wait, Some(true));
+
+        orch.terminal_mailboxes.program_activity_reported(
+            &pty_id,
+            OutOfBandSource::ClaudeHook,
+            ProgramActivity::Working,
+            false,
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        let resp_working = orch
+            .send_boss_message(&ws_id, &root_id, &req)
+            .await
+            .expect("boss message 2");
+        assert_eq!(resp_working.interrupted_wait, None);
+
+        daemon.shutdown().await;
+    }
 }

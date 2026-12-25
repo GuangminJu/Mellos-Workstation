@@ -10,8 +10,23 @@ use tokio::sync::broadcast;
 
 use crate::dto::{NodeDto, NodeRuntimeDto, UnmanagedDirDto};
 use crate::id_gen::now_timestamp_ms;
+use crate::unit_replies::ReplyDto;
 
 const EVENT_CHANNEL_CAPACITY: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationScope {
+    Reply,
+    Document,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationUpdateStatus {
+    Ready,
+    Failed,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
@@ -32,6 +47,21 @@ pub enum ServerEvent {
     EmergencyBrakeChanged {
         active: bool,
         reason: Option<NonEmptyText>,
+    },
+    NodeReplyUpdated {
+        node_id: NodeId,
+        reply: ReplyDto,
+    },
+    TranslationUpdated {
+        scope: TranslationScope,
+        node_id: Option<NodeId>,
+        target_id: String,
+        source_hash: String,
+        status: TranslationUpdateStatus,
+        translated_text: Option<String>,
+        blocks_ready: Option<usize>,
+        blocks_total: Option<usize>,
+        error: Option<String>,
     },
 }
 

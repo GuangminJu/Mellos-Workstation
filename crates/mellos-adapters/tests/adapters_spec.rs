@@ -10,9 +10,22 @@ use mellos_adapters::claude::{ClaudeAdapter, claude_project_folder, claude_trust
 use mellos_adapters::codex::{CodexAdapter, PrivateCodexIndex, resolve_windows_codex_command};
 use mellos_adapters::codex_app_server::{ServerAddress, ThreadId};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
-use mellos_core::data::daemon_location::{InvalidDaemonUrl, LoopbackDaemonUrl, UNIT_DIR_ENV};
+use mellos_adapters::transcripts::{
+    StructuredReply, agy_transcript_full_path, claude_transcript_path, extract_agy_replies,
+    extract_claude_replies, extract_codex_replies, find_codex_rollout_path,
+    upgrade_agy_transcript_path,
+};
+use mellos_adapters::translator::{
+    StreamJsonError, StreamJsonEvent, StreamJsonUsage, TRANSLATOR_AGENT_MARKDOWN,
+    TRANSLATOR_AGENT_NAME, TRANSLATOR_AGENT_REL_PATH, cleanup_conversation_launch,
+    encode_stream_json_prompt, parse_stream_json_line, translator_worker_launch,
+};
+use mellos_core::data::daemon_location::{
+    InvalidDaemonUrl, LoopbackDaemonUrl, UNIT_DIR_ENV, translator_dir,
+};
 use mellos_core::data::node::{AgentKind, NodeId};
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::rules::translation::TRANSLATOR_MODEL_ID;
 use mellos_core::rules::unit_files::{AGY_CONVERSATION_FILE_NAME, MELLOS_DIR_NAME};
 use tempfile::TempDir;
 
@@ -679,5 +692,282 @@ fn a_brief_longer_than_one_agy_rule_file_is_parted_at_a_line_and_one_longer_than
     assert!(matches!(
         agy.standing_brief(&too_long, mellos_program),
         Err(AdapterError::BriefTooLong { .. })
+    ));
+}
+
+#[test]
+fn agy_transcript_helpers_upgrade_compact_path_and_extract_clean_final_replies() {
+    let home = Path::new("C:/Users/dev");
+    let full = agy_transcript_full_path(home, "conv-123");
+    assert_eq!(
+        full,
+        PathBuf::from("C:/Users/dev")
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join("conv-123")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript_full.jsonl")
+    );
+    assert_eq!(
+        upgrade_agy_transcript_path(&full.with_file_name("transcript.jsonl")),
+        full
+    );
+    assert_eq!(upgrade_agy_transcript_path(&full), full);
+
+    let jsonl = [
+        r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-25T01:00:00Z","content":"Check tests"}"#,
+        r#"{"step_index":1,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-25T01:00:01Z","content":"Hook note"}"#,
+        r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T01:00:02Z","thinking":"thinking...","tool_calls":[{"name":"run_command"}],"content":"Running tests"}"#,
+        r#"{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-25T01:00:03Z","content":"ok"}"#,
+        r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING","created_at":"2026-12-25T01:00:04Z","content":"partial"}"#,
+        r#"{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T01:00:05Z","thinking":"done","content":"All 22 tests passed.\n"}"#,
+        r#"{"step_index":6,"type":"PLANNER_RESPONSE","truncated_partial_line"#,
+    ]
+    .join("\n");
+
+    assert_eq!(
+        extract_agy_replies(&jsonl),
+        vec![StructuredReply {
+            id: "agy-step-5".to_owned(),
+            created_at: "2026-12-25T01:00:05Z".to_owned(),
+            text: "All 22 tests passed.".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn claude_transcript_helpers_aggregate_message_blocks_and_keep_only_end_turn_text() {
+    let path = claude_transcript_path(
+        Path::new("C:/Users/dev"),
+        Path::new(r"D:\GTA7\Simulation"),
+        "sess-42",
+    );
+    assert_eq!(
+        path,
+        PathBuf::from("C:/Users/dev")
+            .join(".claude")
+            .join("projects")
+            .join("D--GTA7-Simulation")
+            .join("sess-42.jsonl")
+    );
+
+    let jsonl = [
+        r#"{"type":"user","isSidechain":false,"message":{"role":"user","content":"Check it"}}"#,
+        r#"{"type":"api-request","sessionId":"sess-42"}"#,
+        // Tool-calling turn split across multiple rows for msg_tool -> excluded (stop_reason == tool_use).
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:00Z","message":{"id":"msg_tool","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"let me inspect"}]}}"#,
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:01Z","message":{"id":"msg_tool","stop_reason":"tool_use","content":[{"type":"text","text":"Let me run cargo test."}]}}"#,
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:02Z","message":{"id":"msg_tool","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{}}]}}"#,
+        // Sidechain subagent final reply -> excluded.
+        r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-12-25T01:01:03Z","message":{"id":"msg_sub","stop_reason":"end_turn","content":[{"type":"text","text":"Subagent answer"}]}}"#,
+        // Main final reply split across thinking + two text rows -> aggregated cleanly.
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:04Z","message":{"id":"msg_final","stop_reason":null,"content":[{"type":"thinking","thinking":"secret thoughts"}]}}"#,
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:05Z","message":{"id":"msg_final","stop_reason":null,"content":[{"type":"text","text":"First paragraph."}]}}"#,
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:06Z","message":{"id":"msg_final","stop_reason":"end_turn","content":[{"type":"text","text":"Second paragraph."}]}}"#,
+    ]
+    .join("\n");
+
+    assert_eq!(
+        extract_claude_replies(&jsonl),
+        vec![StructuredReply {
+            id: "msg_final".to_owned(),
+            created_at: "2026-12-25T01:01:06Z".to_owned(),
+            text: "First paragraph.\nSecond paragraph.".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn codex_rollout_helpers_locate_thread_file_and_deduplicate_final_answers() {
+    let home = TempDir::new().unwrap();
+    let day1 = home.path().join(".codex/sessions/2026/12/24");
+    let day2 = home.path().join(".codex/sessions/2026/12/25");
+    fs::create_dir_all(&day1).unwrap();
+    fs::create_dir_all(&day2).unwrap();
+    let older = day1.join("rollout-2026-12-24T10-00-00-th-abc.jsonl");
+    let newer = day2.join("rollout-2026-12-25T10-00-00-th-abc.jsonl");
+    let other = day2.join("rollout-2026-12-25T11-00-00-th-other.jsonl");
+    fs::write(&older, "").unwrap();
+    fs::write(&other, "").unwrap();
+    fs::write(&newer, "").unwrap();
+
+    assert_eq!(find_codex_rollout_path(home.path(), "th-abc"), Some(newer));
+    assert_eq!(find_codex_rollout_path(home.path(), "missing"), None);
+    assert_eq!(find_codex_rollout_path(home.path(), "  "), None);
+
+    let jsonl = [
+        // Turn 1: has commentary + final_answer + task_complete with identical text -> emit once.
+        r#"{"timestamp":"2026-12-25T02:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"u1"}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:01Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"system"}]}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Looking into it..."}]}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:03Z","type":"response_item","payload":{"id":"msg-1","type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Fixed the bug."}]}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:04Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"u1","last_agent_message":"Fixed the bug."}}"#,
+        // Turn 2: legacy model without phase -> falls back to task_complete.last_agent_message.
+        r#"{"timestamp":"2026-12-25T02:01:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"u2"}}"#,
+        r#"{"timestamp":"2026-12-25T02:01:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Legacy output."}]}}"#,
+        r#"{"timestamp":"2026-12-25T02:01:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"u2","last_agent_message":"Legacy output."}}"#,
+    ]
+    .join("\n");
+
+    assert_eq!(
+        extract_codex_replies(&jsonl),
+        vec![
+            StructuredReply {
+                id: "msg-1".to_owned(),
+                created_at: "2026-12-25T02:00:03Z".to_owned(),
+                text: "Fixed the bug.".to_owned(),
+            },
+            StructuredReply {
+                id: "codex-turn-u2".to_owned(),
+                created_at: "2026-12-25T02:01:03Z".to_owned(),
+                text: "Legacy output.".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn translator_worker_and_cleanup_specs_isolate_agy_without_mellos_credentials() {
+    assert_eq!(TRANSLATOR_AGENT_NAME, "mellos-translator");
+    assert_eq!(
+        TRANSLATOR_AGENT_REL_PATH,
+        ".agents/agents/mellos-translator.md"
+    );
+    assert!(TRANSLATOR_AGENT_MARKDOWN.contains("name: mellos-translator"));
+    assert!(TRANSLATOR_AGENT_MARKDOWN.contains("excludeDefaultComponents: true"));
+    assert!(TRANSLATOR_AGENT_MARKDOWN.contains("tools: []"));
+
+    let dir = translator_dir(Path::new("C:/MellosData"));
+    let worker = translator_worker_launch(&dir);
+    assert_eq!(worker.agent, AgentKind::Agy);
+    assert_eq!(worker.program, PathBuf::from("agy"));
+    assert_eq!(worker.working_dir, dir);
+    assert_eq!(
+        worker.args,
+        vec![
+            "--no-server",
+            "--model",
+            TRANSLATOR_MODEL_ID,
+            "--agent",
+            "mellos-translator",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+        ]
+    );
+    assert!(!has(&worker.args, "--dangerously-skip-permissions"));
+    assert_eq!(
+        worker
+            .env
+            .get("AGY_CLI_DISABLE_AUTO_UPDATE")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert!(worker.env.keys().all(|key| !key.starts_with("MELLOS_")));
+    assert!(worker.secret_env.is_empty());
+
+    let cleanup = cleanup_conversation_launch(&dir, "9ca32c2c-54e1-4c6a-99e0-6bf5d207c880")
+        .expect("valid uuid");
+    assert_eq!(
+        cleanup.args,
+        vec![
+            "conversations",
+            "clean",
+            "9ca32c2c-54e1-4c6a-99e0-6bf5d207c880",
+            "--yes"
+        ]
+    );
+    assert!(cleanup.env.keys().all(|key| !key.starts_with("MELLOS_")));
+    assert!(cleanup.secret_env.is_empty());
+    assert!(cleanup_conversation_launch(&dir, "").is_none());
+    assert!(cleanup_conversation_launch(&dir, "--older-than").is_none());
+    assert!(cleanup_conversation_launch(&dir, "bad id").is_none());
+}
+
+#[test]
+fn translator_stream_json_codec_encodes_prompts_and_parses_events() {
+    let encoded = encode_stream_json_prompt("Translate: hello\nworld");
+    assert!(encoded.ends_with('\n'));
+    assert_eq!(encoded.lines().count(), 1);
+    let parsed_in: serde_json::Value = serde_json::from_str(encoded.trim()).unwrap();
+    assert_eq!(
+        parsed_in,
+        serde_json::json!({
+            "event": "user",
+            "message": { "content": "Translate: hello\nworld" }
+        })
+    );
+
+    assert_eq!(
+        parse_stream_json_line(
+            r#"{"event":"init","conversation_id":"conv-99","init":{"cwd":"C:/MellosData/translator"}}"#
+        ),
+        Ok(StreamJsonEvent::Init {
+            conversation_id: "conv-99".to_owned(),
+        })
+    );
+    assert_eq!(
+        parse_stream_json_line(
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-99","step_type":"agent_response","state":"ACTIVE","text_delta":"你好"}}"#
+        ),
+        Ok(StreamJsonEvent::TextDelta {
+            conversation_id: Some("conv-99".to_owned()),
+            delta: "你好".to_owned(),
+        })
+    );
+    assert_eq!(
+        parse_stream_json_line(
+            r#"{"event":"step_update","step_update":{"step_type":"user_input","state":"DONE"}}"#
+        ),
+        Ok(StreamJsonEvent::Other)
+    );
+
+    let ok_result = parse_stream_json_line(
+        r#"{"event":"result","result":{"conversation_id":"conv-99","status":"SUCCESS","response":"你好，世界\n","num_turns":2,"usage":{"input_tokens":3030,"output_tokens":256,"thinking_tokens":183,"cache_read_tokens":1200,"total_tokens":3286}}}"#,
+    )
+    .expect("parses success result");
+    let StreamJsonEvent::Result(res) = ok_result else {
+        panic!("expected Result");
+    };
+    assert!(res.is_success());
+    assert_eq!(res.conversation_id.as_deref(), Some("conv-99"));
+    assert_eq!(res.response, "你好，世界\n");
+    assert_eq!(res.error, None);
+    assert_eq!(res.num_turns, 2);
+    assert_eq!(
+        res.usage,
+        StreamJsonUsage {
+            input_tokens: 3030,
+            output_tokens: 256,
+            thinking_tokens: 183,
+            cache_read_tokens: 1200,
+            total_tokens: 3286,
+        }
+    );
+
+    let err_result = parse_stream_json_line(
+        r#"{"event":"result","result":{"conversation_id":"conv-99","status":"ERROR","response":"","error":"model unavailable"}}"#,
+    )
+    .expect("parses error result");
+    let StreamJsonEvent::Result(err_res) = err_result else {
+        panic!("expected Result");
+    };
+    assert!(!err_res.is_success());
+    assert_eq!(err_res.error.as_deref(), Some("model unavailable"));
+
+    assert!(matches!(
+        parse_stream_json_line("not-json"),
+        Err(StreamJsonError::InvalidJson { .. })
+    ));
+    assert!(matches!(
+        parse_stream_json_line(r#"{"event":"init"}"#),
+        Err(StreamJsonError::MissingField {
+            event: "init",
+            field: "conversation_id"
+        })
     ));
 }

@@ -7,3 +7,5 @@ pub mod claude;
 pub mod codex;
 pub mod codex_app_server;
 pub mod generic;
+pub mod transcripts;
+pub mod translator;

@@ -100,6 +100,27 @@ impl ServerAddress {
     }
 }
 
+/// Classifies a completed Codex assistant message as commentary, partial answer, final answer,
+/// or unspecified (when a provider omits `phase`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessagePhase {
+    Commentary,
+    PartialAnswer,
+    FinalAnswer,
+    Unspecified,
+}
+
+impl MessagePhase {
+    fn parse(raw: &Value) -> Self {
+        match raw.as_str() {
+            Some("commentary") => Self::Commentary,
+            Some("partial_answer") => Self::PartialAnswer,
+            Some("final_answer") => Self::FinalAnswer,
+            _ => Self::Unspecified,
+        }
+    }
+}
+
 /// How a completed Codex turn ended, parsed from `turn/completed` (`params.turn.status` and
 /// `params.turn.error`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +220,7 @@ impl ThreadActivity {
             ServerMessage::Answer { .. }
             | ServerMessage::TurnStarted { .. }
             | ServerMessage::TurnCompleted { .. }
+            | ServerMessage::AgentMessageCompleted { .. }
             | ServerMessage::Other => self,
         }
     }
@@ -264,6 +286,13 @@ pub enum ServerMessage {
         turn: TurnId,
         outcome: TurnOutcome,
     },
+    AgentMessageCompleted {
+        thread: ThreadId,
+        turn: TurnId,
+        item_id: String,
+        text: String,
+        phase: MessagePhase,
+    },
     Other,
 }
 
@@ -305,6 +334,33 @@ impl ServerMessage {
                     thread,
                     turn,
                     outcome,
+                }
+            }
+            Some("item/completed") => {
+                let item = &params["item"];
+                if item["type"].as_str() == Some("agentMessage") {
+                    let text = item["text"].as_str().unwrap_or("");
+                    if text.trim().is_empty() {
+                        Self::Other
+                    } else {
+                        let thread =
+                            ThreadId::parse(&params["threadId"]).ok_or_else(not_a_message)?;
+                        let turn = TurnId::parse(&params["turnId"]).ok_or_else(not_a_message)?;
+                        let item_id = item["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(not_a_message)?
+                            .to_owned();
+                        Self::AgentMessageCompleted {
+                            thread,
+                            turn,
+                            item_id,
+                            text: text.to_owned(),
+                            phase: MessagePhase::parse(&item["phase"]),
+                        }
+                    }
+                } else {
+                    Self::Other
                 }
             }
             _ => Self::Other,
@@ -531,6 +587,95 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn item_completed_parses_agent_messages_with_phase_and_ignores_other_items() {
+        let final_msg = ServerMessage::parse(
+            r#"{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"id":"it1","type":"agentMessage","text":"All tests pass.","phase":"final_answer"}}}"#,
+        )
+        .expect("parses final agent message");
+        assert_eq!(
+            final_msg,
+            ServerMessage::AgentMessageCompleted {
+                thread: thread("t1"),
+                turn: turn("u1"),
+                item_id: "it1".to_owned(),
+                text: "All tests pass.".to_owned(),
+                phase: MessagePhase::FinalAnswer,
+            }
+        );
+
+        let commentary = ServerMessage::parse(
+            r#"{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"id":"it2","type":"agentMessage","text":"Checking files...","phase":"commentary"}}}"#,
+        )
+        .expect("parses commentary");
+        assert_eq!(
+            commentary,
+            ServerMessage::AgentMessageCompleted {
+                thread: thread("t1"),
+                turn: turn("u1"),
+                item_id: "it2".to_owned(),
+                text: "Checking files...".to_owned(),
+                phase: MessagePhase::Commentary,
+            }
+        );
+
+        let partial = ServerMessage::parse(
+            r#"{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"id":"it3","type":"agentMessage","text":"Step 1 done","phase":"partial_answer"}}}"#,
+        )
+        .expect("parses partial");
+        assert_eq!(
+            partial,
+            ServerMessage::AgentMessageCompleted {
+                thread: thread("t1"),
+                turn: turn("u1"),
+                item_id: "it3".to_owned(),
+                text: "Step 1 done".to_owned(),
+                phase: MessagePhase::PartialAnswer,
+            }
+        );
+
+        let unspecified = ServerMessage::parse(
+            r#"{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"id":"it4","type":"agentMessage","text":"Legacy reply","phase":null}}}"#,
+        )
+        .expect("parses unspecified phase");
+        assert_eq!(
+            unspecified,
+            ServerMessage::AgentMessageCompleted {
+                thread: thread("t1"),
+                turn: turn("u1"),
+                item_id: "it4".to_owned(),
+                text: "Legacy reply".to_owned(),
+                phase: MessagePhase::Unspecified,
+            }
+        );
+
+        // Non-agentMessage items and empty text are ignored as `Other`.
+        assert_eq!(
+            ServerMessage::parse(
+                r#"{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"id":"it5","type":"reasoning","text":"hmm"}}}"#,
+            ),
+            Ok(ServerMessage::Other)
+        );
+        assert_eq!(
+            ServerMessage::parse(
+                r#"{"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"id":"it6","type":"agentMessage","text":"   ","phase":"final_answer"}}}"#,
+            ),
+            Ok(ServerMessage::Other)
+        );
+
+        // Malformed agentMessage lacking required ids is rejected.
+        assert!(
+            ServerMessage::parse(
+                r#"{"method":"item/completed","params":{"threadId":"t1","item":{"id":"it7","type":"agentMessage","text":"missing turnId"}}}"#,
+            )
+            .is_err()
+        );
+
+        // Does not alter thread activity state.
+        let in_turn = ThreadActivity::InTurn(turn("u1"));
+        assert_eq!(in_turn.clone().after(&thread("t1"), &final_msg), in_turn);
     }
 
     #[test]

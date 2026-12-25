@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mellos_adapters::generic::CustomAgentRegistry;
+use mellos_adapters::transcripts::StructuredReply;
 use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, ManagedNode, NodeId};
@@ -34,6 +35,8 @@ use crate::runtime_files::RuntimePaths;
 use crate::security::DaemonAuth;
 use crate::start_order::StartOrder;
 use crate::terminal_delivery::TerminalMailboxes;
+use crate::translation_service::TranslationService;
+use crate::translator_worker::{AgyTranslatorLauncher, TranslatorLauncher};
 use crate::unit_restart::{note_units_cut_off, units_to_start};
 use crate::waiting_messages::QueuedMessage;
 use crate::workspace_loader::{LoadedWorkspaceConfig, load_workspace_from_disk};
@@ -56,6 +59,14 @@ pub struct NodeLiveState {
     pub session_agent: Option<AgentKind>,
     /// The brief as it read when the running agent was launched.
     pub brief_at_launch: Option<NonEmptyText>,
+    /// Runtime transcript JSONL path reported by hooks / `agy title` (upgraded to `transcript_full.jsonl` for `agy`).
+    pub transcript_path: Option<PathBuf>,
+    /// Claude Code session id reported by hooks for transcript lookup fallback.
+    pub claude_session_id: Option<String>,
+    /// Live structured final replies recorded in memory for this unit.
+    pub replies: Vec<StructuredReply>,
+    /// Whether the UI has requested translated replies for this unit (anti-translation-storm gate).
+    pub replies_observed: bool,
 }
 
 impl NodeLiveState {
@@ -69,6 +80,10 @@ impl NodeLiveState {
             session_id: None,
             session_agent: None,
             brief_at_launch: None,
+            transcript_path: None,
+            claude_session_id: None,
+            replies: Vec::new(),
+            replies_observed: false,
         }
     }
 
@@ -86,6 +101,10 @@ impl NodeLiveState {
             session_id: record.session_id,
             session_agent: Some(record.agent),
             brief_at_launch: None,
+            transcript_path: None,
+            claude_session_id: None,
+            replies: Vec::new(),
+            replies_observed: false,
         }
     }
 }
@@ -143,6 +162,10 @@ pub struct Orchestrator {
     pub(crate) start_order: StartOrder,
     /// Held while the conversation list of the unlisted Codex units is made.
     pub(crate) building_codex_index: tokio::sync::Mutex<()>,
+    pub(crate) translator: Arc<TranslationService>,
+    pub(crate) user_home: Option<PathBuf>,
+    document_jobs: Mutex<BTreeMap<(WorkspaceId, String), u64>>,
+    next_doc_job_seq: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -157,12 +180,23 @@ pub struct OrchestratorInit {
     pub mellos_bin: PathBuf,
     pub config_changed: mpsc::UnboundedSender<WorkspaceId>,
     pub boss_language: Option<BossLanguage>,
+    pub translator_launcher: Option<Arc<dyn TranslatorLauncher>>,
+    pub user_home: Option<PathBuf>,
 }
 
 impl Orchestrator {
     #[must_use]
     pub fn new(init: OrchestratorInit) -> Self {
-        let (shutdown_signal, _) = watch::channel(false);
+        let (shutdown_signal, shutdown_rx) = watch::channel(false);
+        let launcher = init
+            .translator_launcher
+            .unwrap_or_else(|| Arc::new(AgyTranslatorLauncher));
+        let translator = Arc::new(TranslationService::new(
+            init.paths.data_dir.clone(),
+            Arc::clone(&init.store),
+            launcher,
+            shutdown_rx,
+        ));
         Self {
             paths: init.paths,
             auth: init.auth,
@@ -184,6 +218,10 @@ impl Orchestrator {
             shutdown_signal,
             start_order: StartOrder::default(),
             building_codex_index: tokio::sync::Mutex::new(()),
+            translator,
+            user_home: init.user_home,
+            document_jobs: Mutex::new(BTreeMap::new()),
+            next_doc_job_seq: AtomicU64::new(1),
         }
     }
 
@@ -225,10 +263,50 @@ impl Orchestrator {
         let _ = self.shutdown_signal.send(true);
     }
 
-    /// Shuts down every terminal session and auxiliary child process owned by the daemon.
+    /// Shuts down every terminal session, auxiliary child process, and translator worker owned by
+    /// the daemon.
     pub fn shutdown_all_processes(&self) {
         let _ = self.pty_registry.shutdown_all();
         let _ = self.auxiliary_ptys.shutdown_all();
+        self.translator.shutdown_all();
+    }
+
+    pub(crate) fn user_home_dir(&self) -> Option<PathBuf> {
+        if let Some(home) = &self.user_home {
+            return Some(home.clone());
+        }
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub(crate) fn register_document_job(
+        &self,
+        workspace_id: &WorkspaceId,
+        target_key: &str,
+    ) -> u64 {
+        let seq = self.next_doc_job_seq.fetch_add(1, Ordering::Relaxed);
+        self.document_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((workspace_id.clone(), target_key.to_owned()), seq);
+        seq
+    }
+
+    pub(crate) fn is_current_document_job(
+        &self,
+        workspace_id: &WorkspaceId,
+        target_key: &str,
+        seq: u64,
+    ) -> bool {
+        !self.is_stopping()
+            && self
+                .document_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&(workspace_id.clone(), target_key.to_owned()))
+                == Some(&seq)
     }
 
     pub(crate) fn node_runtime_dto(

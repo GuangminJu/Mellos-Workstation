@@ -524,7 +524,7 @@ async fn report_agy_state_posts_activity_and_fails_open_on_errors_or_timeout() {
 
     let title = report_agy_state_with_client(
         Some(&client),
-        r#"{"agent_state":"tool_use","conversation_id":"conv-42","extra":true}"#,
+        r#"{"agent_state":"tool_use","conversation_id":"conv-42","transcript_path":"C:/agy/t.jsonl","extra":true}"#,
         Some("crates/mellos-cli"),
         Duration::from_secs(2),
     )
@@ -540,7 +540,8 @@ async fn report_agy_state_posts_activity_and_fails_open_on_errors_or_timeout() {
         json!({
             "activity": "working",
             "source": "agy_title",
-            "conversation_id": "conv-42"
+            "conversation_id": "conv-42",
+            "transcript_path": "C:/agy/t.jsonl"
         })
     );
 
@@ -653,7 +654,7 @@ async fn agy_hook_delivers_messages_in_camel_case_for_pre_invocation_and_stop() 
     let stop_out = run_agy_hook_with_client(
         Some(&stop_client),
         AgyHookEvent::Stop,
-        r#"{"conversationId":"conv-77","terminationReason":"end_turn","fullyIdle":true}"#,
+        r#"{"conversationId":"conv-77","transcriptPath":"C:/agy/transcript_full.jsonl","terminationReason":"end_turn","fullyIdle":true}"#,
         Duration::from_secs(3),
     )
     .await;
@@ -665,6 +666,7 @@ async fn agy_hook_delivers_messages_in_camel_case_for_pre_invocation_and_stop() 
         json!({
             "event": "stop",
             "conversation_id": "conv-77",
+            "transcript_path": "C:/agy/transcript_full.jsonl",
             "termination_reason": "end_turn",
             "continuation_active": null,
             "fully_idle": true
@@ -776,4 +778,92 @@ fn agy_hidden_commands_exit_zero_end_to_end_even_when_env_or_stdin_is_broken() {
         hook_out.status
     );
     assert_eq!(String::from_utf8_lossy(&hook_out.stdout).trim(), "{}");
+}
+
+#[tokio::test]
+async fn report_program_activity_forwards_claude_stop_stdin_fields_and_tolerates_bad_stdin() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_mellos");
+
+    // 1. Valid Claude Stop hook stdin JSON with unknown fields + BOM.
+    let ok_reply = json!({
+        "ok": true,
+        "tool": "program_activity",
+        "result": { "noted": true }
+    })
+    .to_string();
+    let (daemon_url, server_handle) = spawn_one_shot_http_server("200 OK", ok_reply.clone()).await;
+    let stop_stdin = "\u{feff}{\"hook_event_name\":\"Stop\",\"session_id\":\"sess_abc\",\"transcript_path\":\"C:/logs/s.jsonl\",\"last_assistant_message\":\"Done with refactor.\",\"cwd\":\"F:/repo\"}";
+
+    let mut child = Command::new(bin)
+        .args(["report-program-activity", "at-input"])
+        .env("MELLOS_DAEMON_URL", &daemon_url)
+        .env("MELLOS_TOKEN", "tok_claude_stop_01")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stop_stdin.as_bytes())
+        .unwrap();
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, Vec::<u8>::new());
+
+    let captured = server_handle.await.unwrap();
+    assert!(captured.contains("POST /api/v1/agent/tool/program_activity"));
+    let body: serde_json::Value =
+        serde_json::from_str(captured.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "is": "at_input",
+            "session_id": "sess_abc",
+            "transcript_path": "C:/logs/s.jsonl",
+            "last_assistant_message": "Done with refactor."
+        })
+    );
+
+    // 2. Empty and malformed stdin fall back cleanly to the original `{ "is": ... }` body.
+    for bad_stdin in ["", "{not-json"] {
+        let (fallback_url, fallback_handle) =
+            spawn_one_shot_http_server("200 OK", ok_reply.clone()).await;
+        let mut child = Command::new(bin)
+            .args(["report-program-activity", "working"])
+            .env("MELLOS_DAEMON_URL", &fallback_url)
+            .env("MELLOS_TOKEN", "tok_claude_stop_02")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(bad_stdin.as_bytes())
+            .unwrap();
+        let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, Vec::<u8>::new());
+
+        let captured = fallback_handle.await.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(captured.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body, json!({ "is": "working" }));
+    }
 }
