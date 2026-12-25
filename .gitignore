@@ -16,6 +16,11 @@ apps/desktop/src-tauri/target/
 **/*.sqlite-wal
 **/*.sqlite-shm
 
+# Local Mellos per-machine session & lock files
+**/.mellos/agy-conversation
+**/.mellos/codex-thread
+**/.mellos/.write-lock
+
 # OS / Editor clutter
 .DS_Store
 Thumbs.db
