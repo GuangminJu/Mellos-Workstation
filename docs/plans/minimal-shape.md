@@ -14,8 +14,9 @@ the two disagree, one of them is changed in the same piece of work.
    the recent messages between units.
 4. An emergency stop that tells every agent to stop.
 
-Kept because the BOSS asked for them separately: interface language, the
-background daemon with tray icon, and right-click "open in Mellos".
+Kept because the BOSS asked for them separately: interface language (with automatic outer
+bidirectional translation when non-English), the background daemon with tray icon, and
+right-click "open in Mellos".
 
 Rules an agent can follow are told to it in its session brief. Mellos does not check them.
 
@@ -95,14 +96,24 @@ env = { FOO = "bar" }                 # optional; `MELLOS_*` keys are forbidden
 Unknown keys are rejected, and built-in agent names (`claude`, `codex`, `agy`) are reserved.
 A unit whose `node.toml` names a registered custom agent runs it via the terminal `LaunchPlan`.
 
+### Local translation data (`%LOCALAPPDATA%\mellos\`)
+
+Bidirectional translation keeps all state outside the repository so Git is never polluted:
+- `mellos.db` (`translation_cache` table): local SQLite cache (64 MB LRU).
+- `glossary.toml` (optional): user-level terminology overrides layered on top of Mellos's
+  built-in default glossary.
+- `translator/`: isolated working directory for the translation worker pool.
+
+No translation files or glossaries are written under `<repo>/.mellos/`.
+
 ## The session brief
 
 Mellos keeps the brief in its own data folder (`briefs/<workspace>/<unit>/`), outside the
 project. An agent whose program takes standing instructions from files (Claude: `BRIEF.md`; agy:
 `AGENTS.md` and `GEMINI.md`, alongside `.agents/hooks.json` for its hooks) reads it there, on a fresh and on a continued session alike, and
 keeps it when its conversation is compacted. Any other agent (Codex, custom agents) gets the
-same text as its first message. When a text on disk (`CHARTER.md`, `INSTRUCTIONS.md`), the
-unit tree, or the BOSS's language changes, Mellos rewrites the brief files of the running
+same text as its first message. When a text on disk (`CHARTER.md`, `INSTRUCTIONS.md`) or the
+unit tree changes, Mellos rewrites the brief files of the running
 agents: agy reads them again at its next turn; Claude reads them only at launch, so it is told
 of the change when its conversation has been compacted, by when the message about the change
 may be gone. The brief says, in this order:
@@ -139,11 +150,42 @@ may be gone. The brief says, in this order:
   again after compaction, and keep design maps with `mellos map` in the unit's `.mellos/pages/`
   for work spanning several modules. Both come with Mellos and are not installed into the
   person's own agents;
-- **The BOSS**: the language instruction from `BossLanguage::agent_instruction` (when chosen);
+- **Language**: every unit works strictly in English — replies, inter-unit messages, status
+  reports, charters, instructions, and project documents stay in English; Mellos provides
+  bidirectional translation outside the agents for the BOSS, so units do not switch to another
+  language even when encountering historical non-English text;
 - **Emergency stop**: that an emergency stop message means stop at once, change nothing more,
   and wait for the BOSS;
 - **The mellos command**: the path of the `mellos` command, message envelope headers, and
   running `mellos inbox` when a `[MELLOS]` line says messages are waiting.
+
+## Bidirectional translation
+
+All agents, conversations, charters, instructions, and repository documents remain in English.
+`GET` / `PUT /api/v1/settings/language` (`en` | `zh-CN`) is the single switch (no separate
+translation toggle): `en` turns the translation layer off completely; any non-English language
+automatically enables outer bidirectional translation.
+
+- **Graceful degradation**: if translation fails or `agy` is unavailable, the interface falls
+  back to the English original with a non-blocking notice; translation never blocks the native
+  terminal or saving.
+- **Structured sources only**: Mellos never scrapes raw PTY bytes for translation. It
+  translates structured assistant replies (for agents with structured session logs; others
+  report `supported: false`), inter-unit messages, status summaries, unit charters and
+  instructions, and on-demand repository Markdown files (chunked by Markdown blocks, skipping
+  code blocks).
+- **Cache and glossary**: translations are cached in `%LOCALAPPDATA%\mellos\mellos.db`
+  (`translation_cache` table, keyed by hash of source content, direction, matched glossary
+  subset, model, and prompt version; 64 MB LRU), using a built-in default glossary plus
+  optional user-level `%LOCALAPPDATA%\mellos\glossary.toml`.
+- **Isolated worker pool**: `mellosd` runs a resident `stream-json` two-lane worker pool — one
+  high-priority interactive lane (BOSS input and charter/instructions saves) and one background
+  lane (replies and documents for the currently viewed unit) — executing a stripped tool-less
+  `mellos-translator` (`--model gemini-helium-low`) in `%LOCALAPPDATA%\mellos\translator\`.
+  Workers communicate over plain pipes inside a Win32 Job Object (reclaimed on daemon stop),
+  strip all `MELLOS_*` credentials, omit `--dangerously-skip-permissions`, are not counted as
+  unit runtime state, and asynchronously clean up rotated sessions via `agy conversations clean`
+  so unit conversation records are never polluted.
 
 ## HTTP, BOSS credential (`X-Mellos-Key`)
 
@@ -153,14 +195,14 @@ may be gone. The brief says, in this order:
 | `POST /api/v1/auth/ws-ticket` | | unchanged |
 | `POST /api/v1/daemon/stop` | | unchanged |
 | `POST /api/v1/open` | | unchanged |
-| `GET`, `PUT /api/v1/settings/language` | | unchanged |
+| `GET`, `PUT /api/v1/settings/language` | `{ "language": "en" \| "zh-CN" }` | `{ "language" }`; single switch for interface language and outer translation (`en` = off, non-`en` = enabled) |
 | `GET /api/v1/workspaces` | | `{ "workspaces": [WorkspaceSummary] }` |
 | `POST /api/v1/workspaces/open` | `{ "repo_root" }` | `{ "workspace" }`; refused when the directory has no `.mellos/project.toml` (only `mellos init --agent` makes one) |
 | `GET /api/v1/workspaces/{id}/tree` | | `TreeSnapshot` |
 | `PUT /api/v1/workspaces/{id}/emergency-brake` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "mission" }` | `{ "node_id" }` |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/wake` | unchanged | unchanged |
-| `POST /api/v1/workspaces/{id}/nodes/{node}/boss-message` | unchanged | unchanged |
+| `POST /api/v1/workspaces/{id}/nodes/{node}/boss-message` | `{ "message", "clicked_path"?, "attachment_ids"? }` | `{ "delivered": bool, "pty_id": string \| null, "interrupted_wait"?: bool }` (`interrupted_wait: true` when Claude was stopped by Esc and waits for terminal input) |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/screenshot` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/confirm-terminal-ready` | unchanged | unchanged |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/agent` | `{ "agent" }` | `{ "node_id" }`; rewrites the unit's `node.toml`; a running unit is restarted with the new agent in a fresh conversation |
@@ -169,6 +211,10 @@ may be gone. The brief says, in this order:
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/charter` | `{ "charter_md" }` | The same as the `GET`, after the unit's `CHARTER.md` was replaced. |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/instructions` | `{ "instructions_md" }` | The same as the `GET`, after the unit's `INSTRUCTIONS.md` was replaced. |
 | `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
+| `POST /api/v1/workspaces/{id}/translate` | `{ "direction": "to_english" \| "to_boss", "texts": [string], "priority"?: "interactive" \| "background" }` | `{ "items": [{ "source_hash": string, "translated_text": string, "cached": bool }] }` |
+| `GET /api/v1/workspaces/{id}/nodes/{node}/replies?limit={n}&translate={bool}` | | `{ "node_id": string, "supported": bool, "replies": [Reply] }`; when `translate=true` and language is non-`en`, cache hits return `ready` and misses return `pending` while enqueuing background translation |
+| `GET /api/v1/workspaces/{id}/docs` | | `{ "files": [{ "rel_path": string, "size_bytes": number }] }`; lists readable `.md` files in the repository, honoring `.gitignore` and skipping `.git`, `target`, `node_modules`, and `practice` |
+| `POST /api/v1/workspaces/{id}/translate-document` | `{ "kind": "charter" \| "instructions" \| "file", "node_id"?: string, "rel_path"?: string, "refresh"?: bool }` | `{ "target_key": string, "source_hash": string, "original_md": string, "translated_md": string \| null, "status": "none" \| "pending" \| "ready" \| "failed", "blocks_total": number, "blocks_ready": number, "error": string \| null }`; strictly validates `rel_path` within `repo_root`, rejects binary files and files > 512 KB, caches Markdown blocks incrementally, and skips code blocks |
 
 Every other path that existed before is gone.
 
@@ -203,6 +249,12 @@ Every other path that existed before is gone.
 
 // Message
 { "id", "from_node", "to_node", "direction": "up" | "down" | "across", "body", "created_at" }
+
+// Reply
+{ "id": string, "created_at": string, "original_text": string,
+  "translated_text": string | null,
+  "translation_status": "none" | "pending" | "ready" | "failed",
+  "translation_error": string | null }
 ```
 
 ## Agent tools (`POST /api/v1/agent/tool/{name}`, agent token)
@@ -294,8 +346,11 @@ How a message is given depends on how the agent runs (`LaunchPlan`):
   file of the user. A conversation the app already lists stays listed when its unit is
   switched off the list: Mellos does not edit the user's own list.
 
-The BOSS writes to a unit by typing in its terminal, with everything the agent's own input
-line offers. Text that arrives without a Mellos header is the BOSS typing.
+The BOSS writes to a unit by typing directly in its native terminal, with everything the
+agent's own input line offers; text that arrives without a Mellos header is the BOSS typing.
+When a non-English language is selected, the BOSS may also write in the collapsible
+native-language input bar beneath the terminal, which translates to English and sends via
+`boss-message` without touching the native terminal's rendering or interaction.
 Mellos never stops an agent to make room for another; how many run is left to the units. While the emergency stop is on,
 messages between units are held and are delivered when it is released.
 
@@ -310,14 +365,19 @@ that were running when Mellos was asked to stop (`mellos daemon stop`, the tray)
 
 `TreeUpdated`, `NodeRuntimeChanged` (carrying the Node fields that changed, including
 `status_summary` and `status_at`), `MessageSent { message: Message }`,
-`EmergencyBrakeChanged`, `Pong`. Every other event kind is gone.
+`EmergencyBrakeChanged`, `NodeReplyUpdated { node_id: string, reply: Reply }`,
+`TranslationUpdated { scope: "reply" | "document", node_id: string | null, target_id: string, source_hash: string, status: "ready" | "failed", translated_text: string | null, blocks_ready: number | null, blocks_total: number | null, error: string | null }`
+(for large documents exceeding the push threshold, `translated_text` may be `null` and the
+interface re-fetches via `translate-document`), `Pong`. Every other event kind is gone.
 
 ## Store
 
-SQLite keeps workspaces (id, name, repo root, emergency stop), each unit's
-last session (what is needed to continue it, its state, and with it whether it is to run after a
-restart), the messages as a history, and each unit's inbox. A migration removes the tables and columns of removed features from an existing
-database and keeps the workspaces.
+SQLite (`%LOCALAPPDATA%\mellos\mellos.db`) keeps workspaces (id, name, repo root, emergency
+stop), each unit's last session (what is needed to continue it, its state, and with it whether
+it is to run after a restart), the messages as a history, each unit's inbox, and the
+`translation_cache` table (keyed by content / direction / matched glossary subset / model /
+prompt version hash, 64 MB LRU). A migration removes the tables and columns of removed features
+from an existing database and keeps the workspaces.
 
 ## Interface
 
@@ -326,22 +386,30 @@ without a project, the app opens a window for every project the daemon has open,
 window when there is none. Closing a window does not stop agents; the tray icon reopens the
 windows and is the way to quit.
 
-The view: the unit tree on the left, the selected unit's terminal in the middle, and on the
-right the selected unit's status, agent selector (restarting a running unit in a fresh
-conversation on change), Codex app listing toggle (`listed_in_codex_app`, shown for Codex
-units), its recent messages, and its two texts, the charter and the instructions, each
-labelled with who is shown it; the BOSS can rewrite both there. The left pane switches between
-two views — units only (each under its superior) or every folder of the project on disk
-(unmanaged directories offer a Make unit action) — and has two buttons that open every
-directory or close all but the root. Each unit row shows the name of its directory, the unit's
-name when that differs, its agent, whether it is running, how many messages wait in its inbox,
-and its status summary. The terminal keeps a scrollback with a scroll bar and bottom-right
-controls: a keyboard diagnostic button (`KeyRecord`) that copies the recent key, IME, and
-sent-sequence log to the clipboard without recording typed text, plus two buttons that jump to
-the ends of scrollback; clicking a web address in the terminal opens it in the default browser
-while dragging still selects text. The top bar holds the project's name, the emergency stop,
-and the language selector; a bottom line shows the daemon's connection and version, the
-project's path, and how many units are in each state. A control whose meaning an icon carries
-shows the icon alone, with its name as the tooltip. The window has no input line of its own:
-the BOSS types in the terminal, and an image pasted there is saved and its path is typed in.
-The quick popup window stays. Every text goes through `t()` with a Chinese entry.
+The view: the unit tree on the left, the selected unit's native terminal in the middle, and
+the selected unit's inspector on the right. The left pane switches between two views — units
+only (each under its superior) or every folder of the project on disk (unmanaged directories
+offer a Make unit action) — and has two buttons that open every directory or close all but the
+root. Each unit row shows the name of its directory, the unit's name when that differs, its
+agent, whether it is running, how many messages wait in its inbox, and its status summary.
+The middle pane keeps the native terminal untouched as the primary interactive surface — with
+scrollback, a scroll bar, bottom-right controls (`KeyRecord` diagnostic log copy button without
+recording typed text, plus jump-to-ends buttons), clickable web addresses opening in the default
+browser while dragging still selects text, and pasted images saved with their path typed in.
+When language is `en`, the window has no separate input line; when language is non-English, a
+collapsible native-language input bar sits beneath the terminal (translating to English and
+sending via `boss-message`) without disturbing the native terminal. The right pane shows the
+selected unit's status, agent selector (restarting a running unit in a fresh conversation on
+change), and Codex app listing toggle (`listed_in_codex_app`, shown for Codex units) in its
+upper section, and four tabs in its lower section: **Replies** (translated clean assistant
+replies for the selected unit), **Messages** (recent inter-unit messages, with local
+translation when non-English), **Charter** (the unit's charter and instructions, each labelled
+with who is shown it, supporting local translated view and English-persisted editing), and
+**Docs** (on-demand read-only viewer for repository `.md` files with local translation and no
+Git writes). The top bar holds the project's name, the emergency stop, and the language
+selector; a bottom line shows the daemon's connection and version, the project's path, and how
+many units are in each state. A control whose meaning an icon carries shows the icon alone,
+with its name as the tooltip.
+The quick popup window stays, gaining the collapsible native-language input bar and a
+default-collapsed translated-replies drawer when language is non-English. Every text goes
+through `t()` with a Chinese entry.
