@@ -11,7 +11,12 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { changeDesktopLanguage, desktopWindow, openQuickPopupWindow } from './api/tauriBridge';
+import {
+  changeDesktopLanguage,
+  desktopWindow,
+  focusMainStudioWindow,
+  openQuickPopupWindow,
+} from './api/tauriBridge';
 import type { WorkstationSession } from './app/workstationSessionTypes';
 import { CreateUnitModal } from './components/CreateUnitModal';
 import { StatusBar } from './components/StatusBar';
@@ -245,6 +250,8 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
 
         <UnitTerminalPane
           node={selectedNode}
+          workspaces={tree ? [] : state.workspaces}
+          onOpenWorkspace={(workspaceId) => void focusMainStudioWindow(workspaceId)}
           client={session.client}
           webglPool={webglPool}
           translation={translation}

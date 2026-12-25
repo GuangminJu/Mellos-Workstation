@@ -6,6 +6,7 @@ import {
   detectTauriRuntime,
   openProjectWindows,
   resolveDaemonConnection,
+  revealLauncher,
   subscribeFocusTargetBridge,
 } from '../api/tauriBridge';
 import {
@@ -157,7 +158,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     // The launcher is made hidden and shows itself only when it has no project to hand over to.
     const goOffline = (detail: string) => {
       setState((prev) => ({ ...prev, connectionPhase: 'offline', connectionDetail: detail }));
-      if (isLauncher) void openProjectWindows([]);
+      if (isLauncher) void revealLauncher();
     };
 
     async function bootstrap() {

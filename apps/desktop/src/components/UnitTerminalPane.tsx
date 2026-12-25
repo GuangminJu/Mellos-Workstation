@@ -1,7 +1,8 @@
 import { AgentIcon } from './AgentIcon';
-import { PictureInPicture2, Terminal as TerminalIcon } from 'lucide-react';
-import type { NodeId } from '../domain/identifiers';
+import { FolderGit2, PictureInPicture2, Terminal as TerminalIcon } from 'lucide-react';
+import type { NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitNode } from '../domain/tree';
+import type { WorkspaceSummary } from '../domain/workspace';
 import { t } from '../i18n/translate';
 import { RuntimeBadge } from './RuntimeBadge';
 import { UnitConversation, type UnitConversationProps } from './UnitConversation';
@@ -9,12 +10,50 @@ import { WakeButton } from './WakeButton';
 
 export interface UnitTerminalPaneProps extends Omit<UnitConversationProps, 'slotId' | 'node'> {
   readonly node: UnitNode | null;
+  readonly workspaces?: readonly WorkspaceSummary[];
+  readonly onOpenWorkspace?: (workspaceId: WorkspaceId) => void;
   readonly onWakeNode: (nodeId: NodeId) => void;
   readonly onOpenPopup: (node: UnitNode) => void;
 }
 
-export function UnitTerminalPane({ node, onWakeNode, onOpenPopup, ...conversation }: UnitTerminalPaneProps) {
+export function UnitTerminalPane({
+  node,
+  workspaces = [],
+  onOpenWorkspace,
+  onWakeNode,
+  onOpenPopup,
+  ...conversation
+}: UnitTerminalPaneProps) {
   if (!node) {
+    if (workspaces.length > 0 && onOpenWorkspace) {
+      return (
+        <main className="center-pane">
+          <div className="workspace-picker">
+            <div className="workspace-picker-header">
+              <FolderGit2 size={18} />
+              <div>
+                <h2>{t('Choose a project to open')}</h2>
+                <p>{t('Only the projects you open here will be restored next time.')}</p>
+              </div>
+            </div>
+            <div className="workspace-picker-list">
+              {workspaces.map((workspace) => (
+                <button
+                  key={workspace.id}
+                  type="button"
+                  className="workspace-picker-item"
+                  onClick={() => onOpenWorkspace(workspace.id)}
+                >
+                  <span className="workspace-picker-name">{workspace.name}</span>
+                  <span className="mono workspace-picker-path">{workspace.repo_root}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </main>
+      );
+    }
+
     return (
       <main className="center-pane">
         <div className="empty-state">

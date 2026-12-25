@@ -1,27 +1,32 @@
 mod daemon_config;
 mod daemon_launcher;
 mod daemon_stop;
+mod open_windows;
 #[cfg(windows)]
 mod taskbar_identity;
 mod tray;
 mod web_page;
 mod window_launch;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::utils::config::Color;
-use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-#[cfg(windows)]
-use tauri::WindowEvent;
+use tauri::{
+    AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 
 use crate::daemon_config::DaemonConnectionPayload;
 use crate::daemon_launcher::DEFAULT_DAEMON_LAUNCH_TIMEOUT;
+use crate::open_windows::OpenWindowStore;
 use crate::tray::TrayLanguage;
 use crate::web_page::WebAddress;
 use crate::window_launch::{
     build_popup_label, build_popup_relative_url, build_project_label, build_project_relative_url,
-    is_project_label, parse_launch_args, FocusTargetEvent, LaunchIntent, NonEmptyId,
+    is_project_label, parse_launch_args, parse_project_label, FocusTargetEvent, LaunchIntent,
+    NonEmptyId,
 };
 
 const FOCUS_EVENT_NAME: &str = "mellos://focus-target";
@@ -34,6 +39,30 @@ const LAUNCHER_LABEL: &str = "main";
 /// If the hidden launcher has neither opened a project nor shown itself by then, bring it forward
 /// so a stalled frontend boot is never invisible.
 const LAUNCHER_REVEAL_FALLBACK: Duration = Duration::from_secs(6);
+
+struct LauncherRestoreMode {
+    restore_only: AtomicBool,
+}
+
+impl LauncherRestoreMode {
+    fn new() -> Self {
+        Self {
+            restore_only: AtomicBool::new(false),
+        }
+    }
+
+    fn set(&self, restore_only: bool) {
+        self.restore_only.store(restore_only, Ordering::SeqCst);
+    }
+
+    fn is_restore_only(&self) -> bool {
+        self.restore_only.load(Ordering::SeqCst)
+    }
+
+    fn take(&self) -> bool {
+        self.restore_only.swap(false, Ordering::SeqCst)
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,24 +174,53 @@ async fn open_project_window(
     ensure_project_window(&app, &ws, nd.as_ref(), clicked.as_ref())
 }
 
-/// Called by the launcher window with the projects the daemon has open: each gets its window,
-/// and the launcher goes only when every project opened cleanly. With no project or any failure,
-/// the launcher stays visible so the user sees the state or error.
+/// Called by the launcher window when `mellosd` cannot be reached so the user sees the
+/// connection error instead of an invisible window; never modifies the saved open-windows set.
+#[tauri::command]
+fn reveal_launcher(app: AppHandle, launcher: WebviewWindow) {
+    if let Some(mode) = app.try_state::<LauncherRestoreMode>() {
+        mode.set(false);
+    }
+    bring_forward(&launcher);
+}
+
+/// Called by the launcher window with the projects the daemon knows about. Only the project
+/// windows that were open before restart are reopened; closed projects stay closed.
 #[tauri::command]
 async fn open_project_windows(
     app: AppHandle,
     launcher: WebviewWindow,
     workspaces: Vec<String>,
 ) -> Result<(), String> {
-    let workspaces: Vec<NonEmptyId> = workspaces
+    let restore_only = app
+        .try_state::<LauncherRestoreMode>()
+        .is_some_and(|mode| mode.take());
+    let available: Vec<NonEmptyId> = workspaces
         .iter()
         .filter_map(|workspace| NonEmptyId::parse(workspace))
         .collect();
-    if workspaces.is_empty() {
-        bring_forward(&launcher);
+    if available.is_empty() {
+        if restore_only {
+            let _ = launcher.destroy();
+        } else {
+            bring_forward(&launcher);
+        }
         return Ok(());
     }
-    let failures: Vec<String> = workspaces
+
+    let plan = app.state::<OpenWindowStore>().plan_restore(&available);
+    if plan.to_open.is_empty() {
+        if restore_only && plan.had_saved_state {
+            // The user had explicitly closed every window before the update: stay quietly in tray.
+            let _ = launcher.destroy();
+        } else {
+            bring_forward(&launcher);
+        }
+        return Ok(());
+    }
+
+    let failures: Vec<String> = plan
+        .to_open
         .iter()
         .filter_map(|workspace| open_one_project_window(&app, workspace, None, None).err())
         .collect();
@@ -229,6 +287,7 @@ fn open_one_project_window(
     if let Err(reason) = own_taskbar_button(&window, workspace) {
         tray::show_taskbar_problem(app, workspace.as_str(), &reason);
     }
+    app.state::<OpenWindowStore>().record_opened(workspace);
     bring_forward(&window);
     Ok(())
 }
@@ -269,8 +328,9 @@ fn own_taskbar_button(_window: &WebviewWindow, _workspace: &NonEmptyId) -> Resul
     Ok(())
 }
 
-/// Brings every project's window forward; with none, the launcher looks for open projects.
-fn show_open_projects(app: &AppHandle) -> Result<(), String> {
+/// Brings every open project window forward; when none is open, starts the hidden launcher to
+/// restore only the previously-open project windows (or show the workspace picker if none).
+fn show_open_projects(app: &AppHandle, restore_only: bool) -> Result<(), String> {
     let projects: Vec<WebviewWindow> = app
         .webview_windows()
         .into_iter()
@@ -281,20 +341,31 @@ fn show_open_projects(app: &AppHandle) -> Result<(), String> {
         projects.iter().for_each(bring_forward);
         return Ok(());
     }
+    app.state::<LauncherRestoreMode>().set(restore_only);
     if let Some(launcher) = app.get_webview_window(LAUNCHER_LABEL) {
-        bring_forward(&launcher);
+        if !restore_only {
+            bring_forward(&launcher);
+        }
         return Ok(());
     }
     main_window_builder(app, LAUNCHER_LABEL, "index.html".to_owned())
         .build()
         .map_err(|err| err.to_string())?;
-    schedule_launcher_reveal_fallback(app.clone());
+    if !restore_only {
+        schedule_launcher_reveal_fallback(app.clone());
+    }
     Ok(())
 }
 
 fn schedule_launcher_reveal_fallback(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(LAUNCHER_REVEAL_FALLBACK);
+        if app
+            .try_state::<LauncherRestoreMode>()
+            .is_some_and(|mode| mode.is_restore_only())
+        {
+            return;
+        }
         if let Some(launcher) = app.get_webview_window(LAUNCHER_LABEL) {
             if !launcher.is_visible().unwrap_or(true) {
                 bring_forward(&launcher);
@@ -319,7 +390,7 @@ fn open_from_handler(
 
 /// From the tray: the windows of the open projects.
 pub(crate) fn show_open_projects_from_handler(app: &AppHandle) {
-    open_from_handler(app, show_open_projects);
+    open_from_handler(app, |app| show_open_projects(app, false));
 }
 
 fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) -> Result<(), String> {
@@ -333,10 +404,13 @@ fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) -> Result<(), Stri
             workspace: Some(workspace),
             node,
             clicked_path,
+            ..
         } => ensure_project_window(app, &workspace, node.as_ref(), clicked_path.as_ref()),
         LaunchIntent::OpenProject {
-            workspace: None, ..
-        } => show_open_projects(app),
+            workspace: None,
+            restore_only,
+            ..
+        } => show_open_projects(app, restore_only),
     }
 }
 
@@ -357,12 +431,22 @@ fn sync_webview_window_position(window: &tauri::Window) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(OpenWindowStore::load_default())
+        .manage(LauncherRestoreMode::new())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             open_from_handler(app, move |app| {
                 apply_launch_intent(app, parse_launch_args(argv))
             });
         }))
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { .. } = event {
+                if let Some(workspace_id) = parse_project_label(window.label()) {
+                    window
+                        .app_handle()
+                        .state::<OpenWindowStore>()
+                        .record_closed(&workspace_id);
+                }
+            }
             #[cfg(windows)]
             if matches!(
                 event,
@@ -372,8 +456,6 @@ pub fn run() {
             ) {
                 sync_webview_window_position(window);
             }
-            #[cfg(not(windows))]
-            let _ = (window, event);
         })
         .setup(|app| {
             tray::install(app)?;
@@ -389,7 +471,8 @@ pub fn run() {
             set_window_always_on_top,
             open_web_page,
             open_project_window,
-            open_project_windows
+            open_project_windows,
+            reveal_launcher
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mellos Workstation desktop shell")

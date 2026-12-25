@@ -22,11 +22,14 @@ impl NonEmptyId {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LaunchIntent {
-    /// Show a project's own window, or every open project when none is named.
+    /// Show a project's own window, or reopen previously-open projects when none is named.
     OpenProject {
         workspace: Option<NonEmptyId>,
         node: Option<NonEmptyId>,
         clicked_path: Option<NonEmptyId>,
+        /// True when launched by an automated restart (e.g. update script): stay in the tray if
+        /// the user had closed all project windows instead of popping up the launcher.
+        restore_only: bool,
     },
     OpenPopup {
         workspace: NonEmptyId,
@@ -49,6 +52,7 @@ where
     S: AsRef<str>,
 {
     let mut is_popup = false;
+    let mut restore_only = false;
     let mut workspace: Option<NonEmptyId> = None;
     let mut node: Option<NonEmptyId> = None;
     let mut clicked_path: Option<NonEmptyId> = None;
@@ -58,6 +62,7 @@ where
         let value = arg.as_ref();
         match value {
             "--popup" => is_popup = true,
+            "--restore" => restore_only = true,
             "--workspace" => {
                 if let Some(next) = iter.next() {
                     workspace = NonEmptyId::parse(next.as_ref());
@@ -99,6 +104,7 @@ where
         workspace,
         node,
         clicked_path,
+        restore_only,
     }
 }
 
@@ -110,6 +116,12 @@ pub fn build_project_label(workspace: &NonEmptyId) -> String {
 
 pub fn is_project_label(label: &str) -> bool {
     label.starts_with(PROJECT_LABEL_PREFIX)
+}
+
+pub fn parse_project_label(label: &str) -> Option<NonEmptyId> {
+    let hex = label.strip_prefix(PROJECT_LABEL_PREFIX)?;
+    let decoded = hex_decode(hex)?;
+    NonEmptyId::parse(&decoded)
 }
 
 pub fn build_project_relative_url(
@@ -148,6 +160,32 @@ fn hex_encode(input: &str) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+fn hex_decode(input: &str) -> Option<String> {
+    if input.is_empty() || !input.len().is_multiple_of(2) {
+        return None;
+    }
+    let (pairs, remainder) = input.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        bytes.push((hi << 4) | lo);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 pub fn build_popup_relative_url(
@@ -236,6 +274,29 @@ mod tests {
         assert_ne!(
             build_popup_label(&ws, &cjk_one),
             build_popup_label(&ws, &cjk_two)
+        );
+    }
+
+    #[test]
+    fn project_label_round_trips_workspace_id() {
+        let ws = NonEmptyId::parse("ws_mellossim/中文-1").unwrap();
+        let label = build_project_label(&ws);
+        assert!(is_project_label(&label));
+        assert_eq!(parse_project_label(&label), Some(ws));
+        assert_eq!(parse_project_label("main"), None);
+        assert_eq!(parse_project_label("project-zz"), None);
+    }
+
+    #[test]
+    fn parses_restore_flag_for_background_relaunch() {
+        assert_eq!(
+            parse_launch_args(["mellos-desktop.exe", "--restore"]),
+            LaunchIntent::OpenProject {
+                workspace: None,
+                node: None,
+                clicked_path: None,
+                restore_only: true,
+            }
         );
     }
 }

@@ -23,6 +23,9 @@ export const zhCN: Readonly<Record<string, string>> = {
 
   'No workspace': '无工作区',
   'No workspace is open.': '尚未打开工作区。',
+  'Choose a project to open': '选择要打开的项目',
+  'Only the projects you open here will be restored next time.':
+    '下次重启或更新时，只会恢复你实际打开着的这些项目窗口。',
   'mellosd connecting': 'mellosd 连接中',
   'mellosd connected': 'mellosd 已连接',
   'mellosd offline': 'mellosd 离线',

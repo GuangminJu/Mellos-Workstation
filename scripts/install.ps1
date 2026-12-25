@@ -26,8 +26,32 @@ function Invoke-Step([string]$Dir, [string]$Exe, [string[]]$Arguments) {
     }
 }
 
+function Get-InputsHash([string]$Root, [System.IO.FileInfo[]]$Files, [string]$Extra = '') {
+    $lines = @($Files | Sort-Object FullName | Get-FileHash -Algorithm SHA256 |
+        ForEach-Object { "$($_.Hash) $($_.Path.Substring($Root.Length))" })
+    if ($Extra) { $lines += $Extra }
+    return ($lines -join "`n")
+}
+
 Invoke-Step $repo 'git' @('submodule', 'update', '--init', '--depth', '1')
-Invoke-Step $repo 'cargo' @('build', '--release', '-p', 'mellos-cli', '-p', 'mellos-daemon')
+
+# Skip relinking mellosd / mellos CLI when Rust crate inputs and their latest commit are unchanged,
+# because MSVC embeds fresh PE timestamps on every relink and would falsely trigger a daemon restart.
+$rustInputs = @(Get-ChildItem -Recurse -File "$repo\crates") + @(
+    'Cargo.toml', 'Cargo.lock' | ForEach-Object { Get-Item "$repo\$_" })
+$rustCommit = (& git -C $repo log -1 --format=%H -- crates Cargo.toml Cargo.lock 2>$null | Out-String).Trim()
+$rustInputsHash = Get-InputsHash $repo $rustInputs "commit=$rustCommit"
+$rustBuiltFrom = "$repo\target\release\.rust-built-from"
+$rustOutputs = @(
+    "$repo\target\release\mellos.exe",
+    "$repo\target\release\mellos-open.exe",
+    "$repo\target\release\mellosd.exe"
+)
+$rustMissing = @($rustOutputs | Where-Object { -not (Test-Path $_) }).Count -gt 0
+if ($rustMissing -or -not (Test-Path $rustBuiltFrom) -or (Get-Content -Raw $rustBuiltFrom) -ne $rustInputsHash) {
+    Invoke-Step $repo 'cargo' @('build', '--release', '-p', 'mellos-cli', '-p', 'mellos-daemon')
+    Set-Content -NoNewline -Path $rustBuiltFrom -Value $rustInputsHash
+}
 
 # The desktop program embeds the built interface, so a rebuilt interface also rebuilds the
 # program around it.
@@ -35,8 +59,7 @@ $desktop = "$repo\apps\desktop"
 $inputs = @(Get-ChildItem -Recurse -File "$desktop\src") + @(
     'index.html', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json', 'vite.config.ts' |
         ForEach-Object { Get-Item "$desktop\$_" })
-$inputsHash = ($inputs | Sort-Object FullName | Get-FileHash -Algorithm SHA256 |
-    ForEach-Object { "$($_.Hash) $($_.Path.Substring($desktop.Length))" }) -join "`n"
+$inputsHash = Get-InputsHash $desktop $inputs
 $builtFrom = "$desktop\dist\.built-from"
 if (-not (Test-Path $builtFrom) -or (Get-Content -Raw $builtFrom) -ne $inputsHash) {
     Invoke-Step $desktop 'pnpm' @('install', '--frozen-lockfile')
@@ -44,7 +67,19 @@ if (-not (Test-Path $builtFrom) -or (Get-Content -Raw $builtFrom) -ne $inputsHas
     Set-Content -NoNewline -Path $builtFrom -Value $inputsHash
 }
 # custom-protocol embeds the built frontend; without it the app loads the dev server URL.
-Invoke-Step "$repo\apps\desktop\src-tauri" 'cargo' @('build', '--release', '--features', 'tauri/custom-protocol')
+$tauriDir = "$repo\apps\desktop\src-tauri"
+$tauriInputs = @(Get-ChildItem -Recurse -File "$tauriDir\src") +
+    @(Get-ChildItem -Recurse -File "$tauriDir\capabilities") +
+    @(Get-ChildItem -Recurse -File "$tauriDir\icons") + @(
+    'Cargo.toml', 'Cargo.lock', 'tauri.conf.json', 'build.rs' |
+        ForEach-Object { Get-Item "$tauriDir\$_" }) + @(Get-ChildItem -Recurse -File "$repo\crates\mellos-core")
+$desktopInputsHash = Get-InputsHash $repo $tauriInputs "frontend=$inputsHash"
+$desktopBuiltFrom = "$tauriDir\target\release\.desktop-built-from"
+$desktopExe = "$tauriDir\target\release\mellos-desktop.exe"
+if (-not (Test-Path $desktopExe) -or -not (Test-Path $desktopBuiltFrom) -or (Get-Content -Raw $desktopBuiltFrom) -ne $desktopInputsHash) {
+    Invoke-Step $tauriDir 'cargo' @('build', '--release', '--features', 'tauri/custom-protocol')
+    Set-Content -NoNewline -Path $desktopBuiltFrom -Value $desktopInputsHash
+}
 
 $programs = @(
     "$repo\target\release\mellos.exe",
@@ -124,7 +159,7 @@ if ('mellosd' -in $stoppedNames) {
 }
 
 if ('mellos-desktop' -in $stoppedNames) {
-    Start-Process (Join-Path $InstallDir 'mellos-desktop.exe')
+    Start-Process (Join-Path $InstallDir 'mellos-desktop.exe') -ArgumentList '--restore'
 }
 
 $names = ($changed | ForEach-Object { Split-Path -Leaf $_ }) -join ', '

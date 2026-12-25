@@ -169,7 +169,7 @@ export async function focusMainStudioWindow(
   window.location.href = `${window.location.pathname}?${query.toString()}`;
 }
 
-/** Asks for a window per project; with none, the calling window shows itself. */
+/** Asks the shell to reopen previously-open project windows from the daemon's workspace list. */
 export async function openProjectWindows(
   workspaceIds: readonly string[],
 ): Promise<Result<null, string>> {
@@ -181,6 +181,15 @@ export async function openProjectWindows(
     () => ok(null),
     (reason: unknown) => err(String(reason)),
   );
+}
+
+/** Shows the hidden launcher window on connection errors without altering saved open windows. */
+export async function revealLauncher(): Promise<void> {
+  if (!detectTauriRuntime()) {
+    return;
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('reveal_launcher').catch(() => {});
 }
 
 function decodeFocusTarget(payload: unknown): FocusTargetSignal | null {
