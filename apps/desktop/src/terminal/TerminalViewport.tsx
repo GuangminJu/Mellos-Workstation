@@ -9,6 +9,7 @@ import { openWebPage } from '../api/tauriBridge';
 import type { PtyId } from '../domain/identifiers';
 import { t } from '../i18n/translate';
 import { KeyRecord } from './keyRecord';
+import { TerminalImeAnchor } from './imePositioning';
 import { NewestLineFollower } from './newestLineFollower';
 import { DirectPtySocket } from './ptySocket';
 import { readSmartClipboardPayload } from './clipboardPaste';
@@ -63,6 +64,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
   const fitAddonRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<DirectPtySocket | null>(null);
   const followerRef = useRef<NewestLineFollower | null>(null);
+  const imeAnchorRef = useRef<TerminalImeAnchor | null>(null);
   const keyRecordRef = useRef(new KeyRecord());
 
   const onImagePasteRef = useRef(onImagePaste);
@@ -101,11 +103,16 @@ export function TerminalViewport(props: TerminalViewportProps) {
     });
 
     const follower = new NewestLineFollower(term, container);
+    const imeAnchor = new TerminalImeAnchor(term, container);
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;
     followerRef.current = follower;
+    imeAnchorRef.current = imeAnchor;
     if (focusRef) {
-      focusRef.current = () => term.focus();
+      focusRef.current = () => {
+        imeAnchor.sync();
+        term.focus();
+      };
     }
 
     const keyRecord = keyRecordRef.current;
@@ -192,6 +199,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
           fitAddon.fit();
           socketRef.current?.sendResize(term.cols, term.rows);
           follower.follow();
+          imeAnchor.sync();
         } catch {
           // Ignore transient resize errors while hidden.
         }
@@ -207,6 +215,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
       container.removeEventListener('compositionstart', composition, true);
       container.removeEventListener('compositionend', composition, true);
       dataDisposable.dispose();
+      imeAnchor.dispose();
       follower.dispose();
       webglPool.release(slotId);
       if (focusRef) {
@@ -216,6 +225,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
       terminalRef.current = null;
       fitAddonRef.current = null;
       followerRef.current = null;
+      imeAnchorRef.current = null;
     };
   }, [slotId, webglPool, focusRef]);
 
@@ -225,6 +235,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
     webglPool.acquire(slotId, term, () => new WebglAddon(), () => {});
     try {
       fitAddonRef.current?.fit();
+      imeAnchorRef.current?.sync();
     } catch {
       // Ignore fit before paint.
     }
@@ -263,6 +274,7 @@ export function TerminalViewport(props: TerminalViewportProps) {
         } else if (frame.type === 'ReplayEnd') {
           fitAddonRef.current?.fit();
           socket.sendResize(term.cols, term.rows);
+          imeAnchorRef.current?.sync();
         } else if (frame.type === 'PtyExited') {
           term.writeln(
             `\r\n\x1b[38;5;214m[mellos] ${t('PTY exited (code={code}, reason={reason})', {

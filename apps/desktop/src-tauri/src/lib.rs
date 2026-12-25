@@ -12,6 +12,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::utils::config::Color;
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(windows)]
+use tauri::WindowEvent;
 
 use crate::daemon_config::DaemonConnectionPayload;
 use crate::daemon_launcher::DEFAULT_DAEMON_LAUNCH_TIMEOUT;
@@ -338,6 +340,20 @@ fn apply_launch_intent(app: &AppHandle, intent: LaunchIntent) -> Result<(), Stri
     }
 }
 
+#[cfg(windows)]
+fn sync_webview_window_position(window: &tauri::Window) {
+    if let Some(webview_window) = window.app_handle().get_webview_window(window.label()) {
+        let target = webview_window.clone();
+        // Run after the current Win32 focus/size message settles so WebView2's TSF IME
+        // coordinator refreshes its screen-space origin without re-entering WM_SETFOCUS.
+        let _ = webview_window.run_on_main_thread(move || {
+            let _ = target.with_webview(|webview| unsafe {
+                let _ = webview.controller().NotifyParentWindowPositionChanged();
+            });
+        });
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -346,6 +362,19 @@ pub fn run() {
                 apply_launch_intent(app, parse_launch_args(argv))
             });
         }))
+        .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(
+                event,
+                WindowEvent::Focused(true)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                sync_webview_window_position(window);
+            }
+            #[cfg(not(windows))]
+            let _ = (window, event);
+        })
         .setup(|app| {
             tray::install(app)?;
             let opened = apply_launch_intent(app.handle(), parse_launch_args(std::env::args()));

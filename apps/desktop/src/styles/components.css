@@ -443,6 +443,29 @@
   height: 100%;
 }
 
+/* Keep xterm's IME helper anchored within the terminal screen so Windows TSF never
+ * falls back to screen (0, 0) on initial focus, resize, or compositionstart. */
+.terminal-canvas-host .xterm .xterm-helpers {
+  left: 0;
+  top: 0;
+}
+
+.terminal-canvas-host .xterm .xterm-helper-textarea {
+  left: 0;
+  top: 0;
+  width: 1ch;
+  height: 1em;
+  caret-color: transparent;
+}
+
+.terminal-canvas-host .xterm .composition-view {
+  background: var(--surface-card);
+  color: var(--text-primary);
+  border-bottom: 1.5px solid var(--accent-cyan);
+  border-radius: 2px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
 /* The scrollback is dragged by this bar, so it is wider and plainer to see than the others. */
 .terminal-canvas-host .xterm-viewport::-webkit-scrollbar {
   width: 12px;
@@ -814,50 +837,254 @@
 
 .native-input-collapsed {
   flex-shrink: 0;
-  display: flex;
-  justify-content: flex-end;
-  padding: 3px 8px;
+  padding: 5px 10px 6px;
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-panel);
 }
 
+.native-input-expand-trigger {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-secondary);
+  font-size: 12px;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.native-input-expand-trigger:hover {
+  background: var(--surface-card);
+  border-color: var(--accent-cyan-border);
+  color: var(--text-primary);
+}
+
+.native-input-expand-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.native-input-expand-left svg {
+  color: var(--accent-cyan);
+}
+
 .native-input-shell {
+  container-type: inline-size;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--border-default);
-  background: var(--surface-panel);
+  background: linear-gradient(180deg, #0d1118 0%, var(--surface-panel) 100%);
 }
 
-.native-input-row {
+.native-input-composer {
   display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  padding: 6px 8px;
-  min-height: 38px;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #121722;
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+
+.native-input-composer:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.native-input-composer:focus-within {
+  background: #141a27;
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow:
+    0 4px 20px rgba(0, 0, 0, 0.36),
+    0 0 0 2px rgba(56, 189, 248, 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.native-input-composer.is-busy {
+  border-color: rgba(56, 189, 248, 0.42);
 }
 
 .native-input-textarea {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  min-height: 24px;
-  max-height: 96px;
-  padding: 3px 8px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  background: #0a0d13;
+  min-height: 48px;
+  max-height: 160px;
+  padding: 10px 12px 6px;
+  border: 0;
+  background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
-  line-height: 1.4;
+  font-size: 13.5px;
+  line-height: 1.55;
   resize: none;
   outline: none;
   overflow-y: auto;
   user-select: text;
 }
 
-.native-input-textarea:focus {
-  border-color: var(--accent-cyan-border);
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+.native-input-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.native-input-textarea[readonly] {
+  opacity: 0.72;
+}
+
+.native-input-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 7px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.055);
+}
+
+.native-input-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.native-input-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  background: rgba(56, 189, 248, 0.1);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.native-input-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.native-input-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.native-input-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.native-input-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.native-input-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.native-input-btn.icon {
+  width: 26px;
+  padding: 0;
+}
+
+.native-input-btn.ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.065);
+  color: var(--text-primary);
+}
+
+.native-input-btn.subtle {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+}
+
+.native-input-btn.subtle:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.native-input-btn.primary {
+  padding: 0 12px;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.28) 0%, rgba(14, 165, 233, 0.22) 100%);
+  color: #f0f9ff;
+  box-shadow: 0 1px 6px rgba(14, 165, 233, 0.18);
+}
+
+.native-input-btn.primary:hover:not(:disabled) {
+  border-color: rgba(125, 211, 252, 0.78);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.38) 0%, rgba(14, 165, 233, 0.3) 100%);
+  box-shadow: 0 2px 10px rgba(56, 189, 248, 0.26);
+}
+
+.native-input-btn:disabled {
+  opacity: 0.38;
+  box-shadow: none;
+}
+
+.native-input-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  font-size: 12px;
 }
 
 .native-input-notice {
@@ -865,28 +1092,33 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 10px;
+  padding: 6px 10px;
   font-size: 11.5px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
 }
 
 .native-input-notice.warning {
-  background: rgba(245, 158, 11, 0.11);
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.32);
   color: #fcd34d;
 }
 
 .native-input-notice.error {
-  background: rgba(239, 68, 68, 0.11);
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.34);
   color: #fca5a5;
 }
 
 .native-input-preview {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: rgba(56, 189, 248, 0.06);
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  background: rgba(56, 189, 248, 0.065);
+  box-shadow: inset 2px 0 0 var(--accent-cyan);
 }
 
 .native-input-preview-header {
@@ -894,23 +1126,73 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 11.5px;
   color: #7dd3fc;
+}
+
+.native-input-preview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.native-input-preview-hint {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
 }
 
 .native-input-preview-text {
   width: 100%;
-  padding: 5px 8px;
-  border: 1px solid var(--accent-cyan-border);
-  border-radius: var(--radius-sm);
-  background: #0a0d13;
+  min-height: 54px;
+  padding: 7px 10px;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  border-radius: 6px;
+  background: #0b0f17;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.5;
   resize: vertical;
   outline: none;
   user-select: text;
+}
+
+.native-input-preview-text:focus {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+}
+
+@container (max-width: 820px) {
+  .native-input-hint.tertiary {
+    display: none;
+  }
+}
+
+@container (max-width: 720px) {
+  .native-input-hint.secondary {
+    display: none;
+  }
+}
+
+@container (max-width: 600px) {
+  .native-input-hints,
+  .native-input-preview-hint {
+    display: none;
+  }
+}
+
+@container (max-width: 400px) {
+  .native-input-mode-pill span {
+    display: none;
+  }
+
+  .native-input-btn {
+    padding: 0 7px;
+  }
 }
 
 .inspector-tabs {
