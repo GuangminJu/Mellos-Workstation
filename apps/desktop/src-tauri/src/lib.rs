@@ -191,6 +191,7 @@ async fn open_project_windows(
     app: AppHandle,
     launcher: WebviewWindow,
     workspaces: Vec<String>,
+    active_workspaces: Option<Vec<String>>,
 ) -> Result<(), String> {
     let restore_only = app
         .try_state::<LauncherRestoreMode>()
@@ -208,7 +209,15 @@ async fn open_project_windows(
         return Ok(());
     }
 
-    let plan = app.state::<OpenWindowStore>().plan_restore(&available);
+    let active_fallback: Vec<NonEmptyId> = active_workspaces
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|workspace| NonEmptyId::parse(workspace))
+        .collect();
+
+    let plan = app
+        .state::<OpenWindowStore>()
+        .plan_restore(&available, &active_fallback);
     if plan.to_open.is_empty() {
         if restore_only && plan.had_saved_state {
             // The user had explicitly closed every window before the update: stay quietly in tray.

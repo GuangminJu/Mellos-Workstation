@@ -90,11 +90,14 @@ impl OpenWindowsRecord {
 ///
 /// - When an `open-windows.json` record exists, only the previously-open workspaces that still
 ///   exist in the daemon are reopened; closed projects stay closed.
-/// - When no record exists yet (first run after upgrade), a single workspace opens directly,
-///   while multiple workspaces fall back to the launcher selector instead of opening all of them.
+/// - When no record exists yet (first run after upgrade), workspaces with currently-running units
+///   (`active_fallback`) are reopened automatically so active projects are never dropped; if none
+///   are running and only one workspace exists, that single workspace opens; otherwise the launcher
+///   shows its project picker.
 pub fn select_restore_targets(
     saved: Option<&OpenWindowsRecord>,
     available: &[NonEmptyId],
+    active_fallback: &[NonEmptyId],
 ) -> RestorePlan {
     let available_set: HashSet<&str> = available.iter().map(NonEmptyId::as_str).collect();
     match saved {
@@ -118,7 +121,17 @@ pub fn select_restore_targets(
             }
         }
         None => {
-            let to_open = if available.len() == 1 {
+            let active: Vec<NonEmptyId> = OpenWindowsRecord::new(
+                active_fallback
+                    .iter()
+                    .filter(|id| available_set.contains(id.as_str()))
+                    .cloned(),
+            )
+            .workspaces()
+            .to_vec();
+            let to_open = if !active.is_empty() {
+                active
+            } else if available.len() == 1 {
                 vec![available[0].clone()]
             } else {
                 Vec::new()
@@ -188,13 +201,17 @@ impl OpenWindowStore {
         self.write_snapshot(&snapshot);
     }
 
-    pub fn plan_restore(&self, available: &[NonEmptyId]) -> RestorePlan {
+    pub fn plan_restore(
+        &self,
+        available: &[NonEmptyId],
+        active_fallback: &[NonEmptyId],
+    ) -> RestorePlan {
         let plan = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let plan = select_restore_targets(guard.as_ref(), available);
+            let plan = select_restore_targets(guard.as_ref(), available, active_fallback);
             if let Some(pruned) = &plan.pruned {
                 *guard = Some(pruned.clone());
             }
@@ -273,8 +290,9 @@ mod tests {
     fn restore_opens_only_previously_open_workspaces_and_prunes_missing_ones() {
         let saved = OpenWindowsRecord::new([id("ws_b"), id("ws_gone"), id("ws_a")]);
         let available = vec![id("ws_a"), id("ws_b"), id("ws_c"), id("ws_d")];
+        let active = vec![id("ws_a"), id("ws_b"), id("ws_c"), id("ws_d")];
 
-        let plan = select_restore_targets(Some(&saved), &available);
+        let plan = select_restore_targets(Some(&saved), &available, &active);
         assert!(plan.had_saved_state);
         assert_eq!(plan.to_open, vec![id("ws_b"), id("ws_a")]);
         assert_eq!(
@@ -288,7 +306,7 @@ mod tests {
         let saved = OpenWindowsRecord::default();
         let available = vec![id("ws_a"), id("ws_b")];
 
-        let plan = select_restore_targets(Some(&saved), &available);
+        let plan = select_restore_targets(Some(&saved), &available, &available);
         assert!(plan.had_saved_state);
         assert!(plan.to_open.is_empty());
         assert_eq!(plan.pruned, None);
@@ -297,20 +315,29 @@ mod tests {
     #[test]
     fn restore_never_prunes_saved_windows_when_daemon_reports_empty_list() {
         let saved = OpenWindowsRecord::new([id("ws_a")]);
-        let plan = select_restore_targets(Some(&saved), &[]);
+        let plan = select_restore_targets(Some(&saved), &[], &[]);
         assert!(plan.had_saved_state);
         assert!(plan.to_open.is_empty());
         assert_eq!(plan.pruned, None);
     }
 
     #[test]
-    fn first_run_without_saved_state_opens_single_workspace_only() {
-        let single = select_restore_targets(None, &[id("ws_only")]);
+    fn first_run_without_saved_state_opens_active_workspaces_or_single_fallback() {
+        let active_subset = select_restore_targets(
+            None,
+            &[id("ws_a"), id("ws_dormant"), id("ws_b")],
+            &[id("ws_a"), id("ws_b")],
+        );
+        assert!(!active_subset.had_saved_state);
+        assert_eq!(active_subset.to_open, vec![id("ws_a"), id("ws_b")]);
+
+        let single = select_restore_targets(None, &[id("ws_only")], &[]);
         assert!(!single.had_saved_state);
         assert_eq!(single.to_open, vec![id("ws_only")]);
 
-        let multiple = select_restore_targets(None, &[id("ws_a"), id("ws_b"), id("ws_c")]);
-        assert!(!multiple.had_saved_state);
-        assert!(multiple.to_open.is_empty());
+        let multiple_dormant =
+            select_restore_targets(None, &[id("ws_a"), id("ws_b"), id("ws_c")], &[]);
+        assert!(!multiple_dormant.had_saved_state);
+        assert!(multiple_dormant.to_open.is_empty());
     }
 }

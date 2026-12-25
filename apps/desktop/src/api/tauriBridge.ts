@@ -172,12 +172,16 @@ export async function focusMainStudioWindow(
 /** Asks the shell to reopen previously-open project windows from the daemon's workspace list. */
 export async function openProjectWindows(
   workspaceIds: readonly string[],
+  activeWorkspaceIds: readonly string[] = [],
 ): Promise<Result<null, string>> {
   if (!detectTauriRuntime()) {
     return ok(null);
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke('open_project_windows', { workspaces: workspaceIds }).then(
+  return invoke('open_project_windows', {
+    workspaces: workspaceIds,
+    activeWorkspaces: activeWorkspaceIds,
+  }).then(
     () => ok(null),
     (reason: unknown) => err(String(reason)),
   );

@@ -177,7 +177,8 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
       <StatusBanners session={session} />
 
       <div className="workspace-body">
-        <aside className="left-pane">
+        {(tree !== null || state.workspaces.length === 0) && (
+          <aside className="left-pane">
           <div className="pane-header">
             <div className="mode-switch" role="tablist">
               {UNIT_TREE_MODES.map((mode) => {
@@ -247,6 +248,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             />
           </div>
         </aside>
+        )}
 
         <UnitTerminalPane
           node={selectedNode}

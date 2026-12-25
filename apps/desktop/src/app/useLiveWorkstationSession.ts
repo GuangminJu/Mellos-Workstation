@@ -15,6 +15,7 @@ import {
   type WorkspaceId,
 } from '../domain/identifiers';
 import { isTranslationMode } from '../domain/translation';
+import type { WorkspaceSummary } from '../domain/workspace';
 import { t } from '../i18n/translate';
 import type { AppLaunchRoute } from '../rules/launchMode';
 import { readPastedImage, type PastedImage } from '../rules/screenshotClipboard';
@@ -190,7 +191,12 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
       setState((prev) => ({ ...prev, daemonVersion: health.value, workspaces: workspaces.value }));
 
       if (isLauncher) {
-        const opened = await openProjectWindows(workspaces.value.map((workspace) => workspace.id));
+        const activeWorkspaceIds = await findWorkspacesWithRunningUnits(client, workspaces.value);
+        if (cancelled) return;
+        const opened = await openProjectWindows(
+          workspaces.value.map((workspace) => workspace.id),
+          activeWorkspaceIds,
+        );
         if (cancelled) return;
         if (!opened.ok) return goOffline(opened.error);
       }
@@ -420,4 +426,29 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     reportError,
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };
+}
+
+/**
+ * Used only as a first-run fallback when `open-windows.json` does not exist yet: identifies which
+ * workspaces currently have running agent units so active projects reopen without opening dormant ones.
+ */
+async function findWorkspacesWithRunningUnits(
+  client: DaemonClient,
+  workspaces: readonly WorkspaceSummary[],
+): Promise<readonly WorkspaceId[]> {
+  const checked = await Promise.all(
+    workspaces.map(async (workspace) => {
+      const tree = await client.getTree(workspace.id);
+      if (!tree.ok) return null;
+      const hasRunning = tree.value.nodes.some(
+        (node) =>
+          node.active_pty_id !== null ||
+          node.runtime_state === 'Working' ||
+          node.runtime_state === 'Waiting' ||
+          node.runtime_state === 'Blocked',
+      );
+      return hasRunning ? workspace.id : null;
+    }),
+  );
+  return checked.filter((id): id is WorkspaceId => id !== null);
 }
