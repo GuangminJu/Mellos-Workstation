@@ -70,7 +70,10 @@ fn unit_model_round_trips_in_node_toml_and_rejects_flag_injection_or_control_cha
     let model = ModelName::parse("gemini-4-carbon-medium").unwrap();
     let overridden = base.with_model(Some(model.clone()));
     let saved = render_node_toml(&overridden);
-    assert!(saved.contains("model = \"gemini-4-carbon-medium\""), "{saved}");
+    assert!(
+        saved.contains("model = \"gemini-4-carbon-medium\""),
+        "{saved}"
+    );
     assert_eq!(
         parse_node_toml(RelDirPath::parse("Source/Sim").unwrap(), &saved).unwrap(),
         overridden

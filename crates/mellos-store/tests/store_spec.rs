@@ -112,6 +112,8 @@ fn installed_version_3_database_keeps_workspaces_and_the_newest_session_of_each_
             "messages",
             "schema_migrations",
             "sessions",
+            "ticket_comments",
+            "tickets",
             "translation_cache",
             "workspaces"
         ]
@@ -689,4 +691,55 @@ fn translation_cache_handles_oversized_entry_without_looping_or_wiping_cache() {
         .unwrap();
     assert_eq!(cache.get(&keep_key, at(301)).unwrap(), None);
     assert_eq!(cache.total_bytes().unwrap(), 0);
+}
+
+#[test]
+fn version_7_database_migrates_to_version_8_with_tickets_and_keeps_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mellos.db");
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+             INSERT INTO schema_migrations (version, applied_at_ms) VALUES (7, 1000);
+             CREATE TABLE workspaces (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_root TEXT NOT NULL UNIQUE,
+                 emergency_brake_active INTEGER NOT NULL DEFAULT 0, emergency_brake_reason TEXT,
+                 created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE sessions (
+                 workspace_id TEXT NOT NULL, node_id TEXT NOT NULL, agent TEXT NOT NULL,
+                 session_id TEXT, runtime_state TEXT NOT NULL, status_summary TEXT,
+                 status_at_ms INTEGER, updated_at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (workspace_id, node_id)
+             );
+             CREATE TABLE messages (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                 workspace_id TEXT NOT NULL, from_node TEXT NOT NULL, to_node TEXT NOT NULL,
+                 direction TEXT NOT NULL, body TEXT NOT NULL, created_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE inbox (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL,
+                 node_id TEXT NOT NULL, from_unit TEXT, waits_out_stop INTEGER NOT NULL,
+                 rendered TEXT NOT NULL
+             );
+             CREATE TABLE translation_cache (
+                 cache_key TEXT PRIMARY KEY, source_hash TEXT NOT NULL, direction TEXT NOT NULL,
+                 target_lang TEXT NOT NULL, model_id TEXT NOT NULL, prompt_version INTEGER NOT NULL,
+                 glossary_fingerprint TEXT NOT NULL, translated_text TEXT NOT NULL,
+                 byte_len INTEGER NOT NULL, last_used_at_ms INTEGER NOT NULL
+             );
+             INSERT INTO workspaces VALUES ('ws_v7', 'V7Proj', 'C:/Projects/V7', 0, NULL, 100, 100);",
+        )
+        .unwrap();
+    }
+
+    let store = StoreConnection::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let workspaces = WorkspaceRepository::new(store.conn()).list().unwrap();
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0].id.as_str(), "ws_v7");
+
+    let repo = mellos_store::tickets::TicketRepository::new(store.conn());
+    assert_eq!(repo.next_number(&workspaces[0].id).unwrap(), 1);
 }

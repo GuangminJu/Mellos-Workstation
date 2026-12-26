@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { DISABLED_TRANSLATION_SESSION } from '../app/useTranslationSession';
 import type { TranslationSession, WorkstationSession } from '../app/workstationSessionTypes';
-import type { IsoTimestamp, NodeId } from '../domain/identifiers';
+import type { IsoTimestamp, NodeId, TicketCommentId, TicketId } from '../domain/identifiers';
 import { involvesUnit } from '../domain/message';
 import { ok } from '../domain/result';
+import { isTicketTerminal, type Ticket, type TicketChildProgress, type TicketComment } from '../domain/ticket';
 import {
   isTranslationMode,
   type BossExchange,
@@ -31,6 +32,7 @@ import {
   setEmergencyBrake,
   showCharter,
   showMessages,
+  showTickets,
   showTree,
   withNotice,
   type WorkstationState,
@@ -98,12 +100,14 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
         connectionPhase: 'preview',
         workspaces: [data.tree.workspace],
         activeWorkspaceId: workspaceId,
+        ticketCommentsById: new Map(data.ticketComments),
       },
       data.tree,
     );
+    const withTickets = showTickets(opened, data.tickets);
     const requested = route.kind === 'popup' ? route.nodeId : route.initialNodeId;
     const initial = findUnit(data.tree, requested)?.id ?? data.initialNodeId;
-    return selectPreviewUnit(opened, data, initial);
+    return selectPreviewUnit(withTickets, data, initial);
   });
 
   const [translationState, setTranslationState] = useState<TranslationState>(() =>
@@ -227,7 +231,144 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       return true;
     },
 
+    async loadTicketDetail(ticketId) {
+      const ticket = state.tickets.find((item) => item.id === ticketId);
+      if (!ticket) return null;
+      const comments = state.ticketCommentsById.get(ticketId) ?? [];
+      const children = state.tickets.filter((item) => item.parent_id === ticketId);
+      return { ticket, comments, children };
+    },
+
+    async createTicket(request) {
+      const nowIso = new Date().toISOString() as IsoTimestamp;
+      const nextNum = state.tickets.reduce((max, item) => Math.max(max, item.number), 0) + 1;
+      const created: Ticket = {
+        id: `tkt_preview_${Date.now()}_${nextNum}` as TicketId,
+        workspace_id: workspaceId,
+        number: nextNum,
+        parent_id: request.parent_id ?? null,
+        title: request.title.trim(),
+        description: request.description?.trim() ?? '',
+        status: 'open',
+        priority: request.priority ?? 'normal',
+        assignee: request.assignee,
+        created_by: { kind: 'boss' },
+        created_at: nowIso,
+        updated_at: nowIso,
+        closed_at: null,
+        child_progress: { total: 0, done: 0, in_review: 0, in_progress: 0, open: 0, cancelled: 0 },
+        comment_count: 0,
+      };
+      setState((prev) => showTickets(prev, recomputePreviewProgress([...prev.tickets, created])));
+      return created;
+    },
+
+    async updateTicket(ticketId, patch) {
+      const nowIso = new Date().toISOString() as IsoTimestamp;
+      let updatedTicket: Ticket | null = null;
+      setState((prev) => {
+        const nextComments = new Map(prev.ticketCommentsById);
+        const nextTickets = prev.tickets.map((item) => {
+          if (item.id !== ticketId) return item;
+          const nextStatus = patch.status ?? item.status;
+          let nextCommentCount = item.comment_count;
+          if (patch.comment?.trim()) {
+            const existingComments = nextComments.get(ticketId) ?? [];
+            const comment: TicketComment = {
+              id: `tcmt_preview_${Date.now()}` as TicketCommentId,
+              ticket_id: ticketId,
+              author: { kind: 'boss' },
+              body: patch.comment.trim(),
+              created_at: nowIso,
+            };
+            nextComments.set(ticketId, [...existingComments, comment]);
+            nextCommentCount += 1;
+          }
+          updatedTicket = {
+            ...item,
+            title: patch.title?.trim() ?? item.title,
+            description: patch.description !== undefined ? patch.description.trim() : item.description,
+            status: nextStatus,
+            priority: patch.priority ?? item.priority,
+            assignee: patch.assignee ?? item.assignee,
+            parent_id:
+              patch.parent_id === undefined
+                ? item.parent_id
+                : patch.parent_id === ''
+                  ? null
+                  : patch.parent_id,
+            updated_at: nowIso,
+            closed_at: isTicketTerminal(nextStatus) ? (item.closed_at ?? nowIso) : null,
+            comment_count: nextCommentCount,
+          };
+          return updatedTicket;
+        });
+        return {
+          ...showTickets(prev, recomputePreviewProgress(nextTickets)),
+          ticketCommentsById: nextComments,
+        };
+      });
+      return updatedTicket;
+    },
+
+    async addTicketComment(ticketId, body) {
+      const trimmed = body.trim();
+      if (!trimmed) return false;
+      const nowIso = new Date().toISOString() as IsoTimestamp;
+      setState((prev) => {
+        const nextComments = new Map(prev.ticketCommentsById);
+        const existing = nextComments.get(ticketId) ?? [];
+        const comment: TicketComment = {
+          id: `tcmt_preview_${Date.now()}_${existing.length}` as TicketCommentId,
+          ticket_id: ticketId,
+          author: { kind: 'boss' },
+          body: trimmed,
+          created_at: nowIso,
+        };
+        nextComments.set(ticketId, [...existing, comment]);
+        const nextTickets = prev.tickets.map((item) =>
+          item.id === ticketId
+            ? { ...item, updated_at: nowIso, comment_count: item.comment_count + 1 }
+            : item,
+        );
+        return { ...showTickets(prev, nextTickets), ticketCommentsById: nextComments };
+      });
+      return true;
+    },
+
     reportError: (text) => setState((prev) => withNotice(prev, 'error', text)),
     clearNotice: () => setState((prev) => ({ ...prev, lastNotice: null })),
   };
+}
+
+function recomputePreviewProgress(tickets: readonly Ticket[]): readonly Ticket[] {
+  const byParent = new Map<TicketId, TicketChildProgress>();
+  for (const item of tickets) {
+    if (!item.parent_id) continue;
+    const prev = byParent.get(item.parent_id) ?? {
+      total: 0,
+      done: 0,
+      in_review: 0,
+      in_progress: 0,
+      open: 0,
+      cancelled: 0,
+    };
+    byParent.set(item.parent_id, {
+      total: prev.total + 1,
+      done: prev.done + (item.status === 'done' ? 1 : 0),
+      in_review: prev.in_review + (item.status === 'in_review' ? 1 : 0),
+      in_progress: prev.in_progress + (item.status === 'in_progress' ? 1 : 0),
+      open: prev.open + (item.status === 'open' ? 1 : 0),
+      cancelled: prev.cancelled + (item.status === 'cancelled' ? 1 : 0),
+    });
+  }
+  const empty: TicketChildProgress = {
+    total: 0,
+    done: 0,
+    in_review: 0,
+    in_progress: 0,
+    open: 0,
+    cancelled: 0,
+  };
+  return tickets.map((item) => ({ ...item, child_progress: byParent.get(item.id) ?? empty }));
 }

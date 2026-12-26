@@ -1,6 +1,12 @@
 import type { DaemonClient, NewUnitRequest } from '../api/daemonClient';
-import type { NodeId } from '../domain/identifiers';
+import type { NodeId, TicketId } from '../domain/identifiers';
 import type { Result } from '../domain/result';
+import type {
+  CreateTicketInput,
+  Ticket,
+  TicketDetail,
+  UpdateTicketInput,
+} from '../domain/ticket';
 import type {
   BossMessageOutcome,
   DocumentRequest,
@@ -56,6 +62,10 @@ export interface WorkstationSession {
   readonly saveCharter: (node: UnitNode, charterMd: string) => Promise<boolean>;
   /** Resolves to whether the instructions were saved. Only that unit's agent is told of the change. */
   readonly saveInstructions: (node: UnitNode, instructionsMd: string) => Promise<boolean>;
+  readonly loadTicketDetail: (ticketId: TicketId) => Promise<TicketDetail | null>;
+  readonly createTicket: (request: CreateTicketInput) => Promise<Ticket | null>;
+  readonly updateTicket: (ticketId: TicketId, patch: UpdateTicketInput) => Promise<Ticket | null>;
+  readonly addTicketComment: (ticketId: TicketId, body: string) => Promise<boolean>;
   readonly reportError: (text: string) => void;
   readonly clearNotice: () => void;
 }

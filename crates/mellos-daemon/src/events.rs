@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mellos_core::data::message::Message;
 use mellos_core::data::node::NodeId;
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::ticket::{TicketComment, TicketId};
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::workspace::WorkspaceId;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use tokio::sync::broadcast;
 
 use crate::dto::{NodeDto, NodeRuntimeDto, UnmanagedDirDto};
 use crate::id_gen::now_timestamp_ms;
+use crate::tickets::TicketDto;
 use crate::unit_replies::ReplyDto;
 
 const EVENT_CHANNEL_CAPACITY: usize = 512;
@@ -62,6 +64,13 @@ pub enum ServerEvent {
         blocks_ready: Option<usize>,
         blocks_total: Option<usize>,
         error: Option<String>,
+    },
+    TicketUpdated {
+        ticket: TicketDto,
+    },
+    TicketCommentAdded {
+        ticket_id: TicketId,
+        comment: TicketComment,
     },
 }
 

@@ -289,6 +289,8 @@ export function useLiveTranslationSession(options: {
         case 'NodeRuntimeChanged':
         case 'MessageSent':
         case 'EmergencyBrakeChanged':
+        case 'TicketUpdated':
+        case 'TicketCommentAdded':
           break;
       }
     },

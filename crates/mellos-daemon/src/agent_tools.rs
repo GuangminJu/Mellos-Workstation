@@ -3,6 +3,7 @@ use std::sync::Arc;
 use mellos_core::data::node::{AgentKind, ModelName, NodeId};
 use mellos_core::data::runtime::{MAX_STATUS_SUMMARY_CHARS, ProgramActivity};
 use mellos_core::data::text::NonEmptyText;
+use mellos_core::data::ticket::{TicketActor, TicketId};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::terminal_key::TerminalKey;
 use serde::de::DeserializeOwned;
@@ -16,6 +17,9 @@ use crate::orchestrator::{Orchestrator, node_not_found};
 use crate::program_activity_fusion::OutOfBandSource;
 use crate::security::AgentPrincipal;
 use crate::terminal_delivery::AgyHookKind;
+use crate::tickets::{
+    CreateTicketRequest, ListTicketsOptions, UpdateTicketRequest, parse_optional_status,
+};
 use crate::unit_conversation::write_agy_conversation_if_changed;
 use crate::unit_creation::NewUnitRequest;
 use crate::waiting_messages::TurnNews;
@@ -71,6 +75,49 @@ struct PressKeysInput {
 #[derive(Deserialize)]
 struct ReportStatusInput {
     summary: String,
+}
+
+#[derive(Deserialize)]
+struct TicketListInput {
+    #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    mine: bool,
+}
+
+#[derive(Deserialize)]
+struct TicketShowInput {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct TicketCreateInput {
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TicketUpdateInput {
+    id: String,
+    #[serde(flatten)]
+    patch: UpdateTicketRequest,
+}
+
+#[derive(Deserialize)]
+struct TicketCommentInput {
+    id: String,
+    body: String,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +251,10 @@ impl Orchestrator {
                 let snapshot = self.get_tree_snapshot(workspace_id)?;
                 json!({ "you": caller, "nodes": snapshot.nodes })
             }
+            "ticket_list" | "ticket_show" | "ticket_create" | "ticket_update"
+            | "ticket_comment" => {
+                self.dispatch_ticket_tool(workspace_id, caller, tool_name, payload)?
+            }
             unknown => {
                 return Err(ApiError::not_found(
                     ApiErrorCode::InvalidRequest,
@@ -216,6 +267,90 @@ impl Orchestrator {
             tool: tool_name.to_owned(),
             result,
         })
+    }
+
+    fn dispatch_ticket_tool(
+        self: &Arc<Self>,
+        workspace_id: &mellos_core::data::workspace::WorkspaceId,
+        caller: &NodeId,
+        tool_name: &str,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
+        let actor = TicketActor::Unit {
+            node_id: caller.clone(),
+        };
+        match tool_name {
+            "ticket_list" => {
+                let input: TicketListInput = parse_input(payload)?;
+                let assignee = if input.mine {
+                    Some(caller.clone())
+                } else {
+                    input
+                        .assignee
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(unit_id)
+                        .transpose()?
+                };
+                let status = parse_optional_status(input.status.as_deref())?;
+                let parent_id = input
+                    .parent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|raw| {
+                        TicketId::parse(raw).map_err(|err| {
+                            ApiError::invalid_request(format!("invalid parent_id '{raw}': {err}"))
+                        })
+                    })
+                    .transpose()?;
+                let tickets = self.list_tickets(
+                    workspace_id,
+                    &ListTicketsOptions {
+                        assignee,
+                        status,
+                        parent_id,
+                    },
+                )?;
+                Ok(json!({ "tickets": tickets }))
+            }
+            "ticket_show" => {
+                let input: TicketShowInput = parse_input(payload)?;
+                let detail = self.get_ticket_detail(workspace_id, &input.id)?;
+                Ok(json!(detail))
+            }
+            "ticket_create" => {
+                let input: TicketCreateInput = parse_input(payload)?;
+                let ticket = self.create_ticket(
+                    workspace_id,
+                    &actor,
+                    &CreateTicketRequest {
+                        title: input.title,
+                        description: input.description,
+                        assignee: input
+                            .assignee
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| caller.as_str().to_owned()),
+                        priority: input.priority,
+                        parent_id: input.parent_id,
+                    },
+                )?;
+                Ok(json!({ "ticket": ticket }))
+            }
+            "ticket_update" => {
+                let input: TicketUpdateInput = parse_input(payload)?;
+                let ticket = self.update_ticket(workspace_id, &actor, &input.id, &input.patch)?;
+                Ok(json!({ "ticket": ticket }))
+            }
+            "ticket_comment" => {
+                let input: TicketCommentInput = parse_input(payload)?;
+                let (comment, ticket) =
+                    self.add_ticket_comment(workspace_id, &actor, &input.id, &input.body)?;
+                Ok(json!({ "comment": comment, "ticket": ticket }))
+            }
+            _ => unreachable!("routed only for ticket tools"),
+        }
     }
 
     fn terminal_of(&self, principal: &AgentPrincipal) -> Result<Option<PtyId>, ApiError> {

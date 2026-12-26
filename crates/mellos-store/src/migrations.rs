@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 /// The only earlier schema that was ever installed; older development schemas are not migrated.
 const OLDEST_MIGRATABLE_VERSION: u32 = 3;
@@ -72,6 +72,42 @@ CREATE TABLE translation_cache (
     last_used_at_ms INTEGER NOT NULL
 );
 CREATE INDEX idx_translation_cache_lru ON translation_cache (last_used_at_ms ASC);";
+
+const CREATE_TICKETS_SQL: &str = "
+CREATE TABLE tickets (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    parent_id TEXT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    assignee TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    closed_at_ms INTEGER,
+    UNIQUE (workspace_id, number),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (parent_id) REFERENCES tickets(id) ON DELETE SET NULL
+);
+CREATE INDEX idx_tickets_workspace_updated ON tickets (workspace_id, updated_at_ms DESC, number DESC);
+CREATE INDEX idx_tickets_assignee ON tickets (workspace_id, assignee, status);
+CREATE INDEX idx_tickets_parent ON tickets (workspace_id, parent_id);
+
+CREATE TABLE ticket_comments (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL,
+    ticket_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (ticket_id) REFERENCES tickets(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_ticket_comments_ticket ON ticket_comments (ticket_id, seq ASC);";
 
 /// Up to version 5 a message held by the emergency stop was marked in the messages themselves.
 const MIGRATE_V5_HELD_MESSAGES_SQL: &str = "
@@ -152,7 +188,7 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             tx.execute_batch(CREATE_INBOX_SQL)?;
             tx.execute_batch(MIGRATE_V5_HELD_MESSAGES_SQL)?;
         }
-        6 => {}
+        6 | 7 => {}
         _ => {
             return Err(StoreError::UnsupportedSchemaVersion {
                 found,
@@ -161,7 +197,10 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<u32, StoreError> {
             });
         }
     }
-    tx.execute_batch(CREATE_TRANSLATION_CACHE_SQL)?;
+    if found < 7 {
+        tx.execute_batch(CREATE_TRANSLATION_CACHE_SQL)?;
+    }
+    tx.execute_batch(CREATE_TICKETS_SQL)?;
     tx.execute(
         "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, strftime('%s', 'now') * 1000)",
         [CURRENT_SCHEMA_VERSION],

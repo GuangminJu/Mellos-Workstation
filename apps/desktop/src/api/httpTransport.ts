@@ -17,7 +17,7 @@ export interface HttpTransport {
   readonly baseUrl: string;
   readonly wsBaseUrl: string;
   requestJson<T>(
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH',
     path: string,
     body: unknown,
     decode: (raw: unknown) => Result<T, DecodeError>,
@@ -53,7 +53,7 @@ export function createHttpTransport(options: {
     wsBaseUrl: options.wsBaseUrl,
 
     async requestJson<T>(
-      method: 'GET' | 'POST' | 'PUT',
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH',
       path: string,
       body: unknown,
       decode: (raw: unknown) => Result<T, DecodeError>,

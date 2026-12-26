@@ -21,11 +21,13 @@ import type { WorkstationSession } from './app/workstationSessionTypes';
 import { CreateUnitModal } from './components/CreateUnitModal';
 import { PaneResizeHandle } from './components/PaneResizeHandle';
 import { StatusBar } from './components/StatusBar';
+import { TicketBoardOverlay, type TicketBoardLaunchState } from './components/TicketBoardOverlay';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TreeContextMenu, type UnitMenuCommand } from './components/TreeContextMenu';
 import { UnitInspector, type InspectorTab } from './components/UnitInspector';
 import { UnitTerminalPane } from './components/UnitTerminalPane';
 import { UnitTree } from './components/UnitTree';
+import { countActiveTickets, countInReviewTickets } from './domain/ticket';
 import {
   DEFAULT_LEFT_PANE_WIDTH,
   DEFAULT_RIGHT_PANE_WIDTH,
@@ -103,6 +105,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
     readonly node: UnitNode;
   } | null>(null);
   const [newUnit, setNewUnit] = useState<NewUnitDraft | null>(null);
+  const [ticketBoardLaunch, setTicketBoardLaunch] = useState<TicketBoardLaunchState | null>(null);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(() => loadPaneWidths());
   const [bodyWidth, setBodyWidth] = useState<number>(0);
   const [resizingPanes, setResizingPanes] = useState(false);
@@ -205,6 +208,9 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
     <div className="app-shell">
       <TopCommandBar
         activeWorkspace={workspace}
+        activeTicketCount={countActiveTickets(state.tickets)}
+        inReviewTicketCount={countInReviewTickets(state.tickets)}
+        onOpenTickets={() => setTicketBoardLaunch({})}
         onToggleEmergencyBrake={session.toggleEmergencyBrake}
         onChangeLanguage={(language) => {
           void saveLanguage(language).then(async (saved) => {
@@ -355,10 +361,12 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
               tree={tree}
               node={selectedNode}
               messages={state.selectedMessages}
+              tickets={state.tickets}
               charter={state.selectedCharter}
               translation={translation}
               activeTab={inspectorTab}
               onChangeTab={setInspectorTab}
+              onOpenTicketBoard={(launch) => setTicketBoardLaunch(launch)}
               selectedDocPath={selectedDocPath}
               onSelectDocPath={setSelectedDocPath}
               onSelectNode={session.selectNode}
@@ -390,6 +398,22 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           existingRelDir={newUnit.existingRelDir}
           onCreate={session.createUnit}
           onClose={() => setNewUnit(null)}
+        />
+      )}
+
+      {tree && ticketBoardLaunch !== null && (
+        <TicketBoardOverlay
+          tree={tree}
+          tickets={state.tickets}
+          ticketCommentsById={state.ticketCommentsById}
+          translation={translation}
+          initialLaunch={ticketBoardLaunch}
+          onLoadDetail={session.loadTicketDetail}
+          onCreateTicket={session.createTicket}
+          onUpdateTicket={session.updateTicket}
+          onAddComment={session.addTicketComment}
+          onSelectUnit={session.selectNode}
+          onClose={() => setTicketBoardLaunch(null)}
         />
       )}
     </div>

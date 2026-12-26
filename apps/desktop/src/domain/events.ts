@@ -1,5 +1,6 @@
-import type { NodeId, WorkspaceId } from './identifiers';
+import type { NodeId, TicketId, WorkspaceId } from './identifiers';
 import type { UnitMessage } from './message';
+import type { Ticket, TicketComment } from './ticket';
 import type { TranslationUpdatePayload, UnitReply } from './translation';
 import type { UnitRuntimePatch, UnitTree } from './tree';
 
@@ -13,7 +14,9 @@ export type ServerEvent =
       readonly reason: string | null;
     }
   | { readonly type: 'NodeReplyUpdated'; readonly node_id: NodeId; readonly reply: UnitReply }
-  | { readonly type: 'TranslationUpdated'; readonly update: TranslationUpdatePayload };
+  | { readonly type: 'TranslationUpdated'; readonly update: TranslationUpdatePayload }
+  | { readonly type: 'TicketUpdated'; readonly ticket: Ticket }
+  | { readonly type: 'TicketCommentAdded'; readonly ticket_id: TicketId; readonly comment: TicketComment };
 
 export interface ServerEventEnvelope {
   readonly workspace_id: WorkspaceId;

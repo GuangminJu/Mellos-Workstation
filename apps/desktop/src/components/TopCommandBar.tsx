@@ -1,16 +1,26 @@
-import { FolderGit2, Languages, OctagonAlert } from 'lucide-react';
+import { ClipboardList, FolderGit2, Languages, OctagonAlert } from 'lucide-react';
 import type { WorkspaceSummary } from '../domain/workspace';
 import { WindowControls } from './WindowControls';
 import { t, UI_LANGUAGES, uiLanguage, type UiLanguage } from '../i18n/translate';
 
 export interface TopCommandBarProps {
   readonly activeWorkspace: WorkspaceSummary | null;
+  readonly activeTicketCount: number;
+  readonly inReviewTicketCount: number;
+  readonly onOpenTickets: () => void;
   readonly onToggleEmergencyBrake: () => void;
   readonly onChangeLanguage: (language: UiLanguage) => void;
 }
 
 export function TopCommandBar(props: TopCommandBarProps) {
-  const { activeWorkspace, onToggleEmergencyBrake, onChangeLanguage } = props;
+  const {
+    activeWorkspace,
+    activeTicketCount,
+    inReviewTicketCount,
+    onOpenTickets,
+    onToggleEmergencyBrake,
+    onChangeLanguage,
+  } = props;
 
   const stopped = activeWorkspace?.emergency_brake_active ?? false;
 
@@ -29,6 +39,26 @@ export function TopCommandBar(props: TopCommandBarProps) {
       </div>
 
       <div className="topbar-group" data-tauri-drag-region>
+        <button
+          type="button"
+          className={`btn topbar-ticket-btn ${inReviewTicketCount > 0 ? 'has-review' : ''}`}
+          title={t('Open workspace ticket board')}
+          disabled={!activeWorkspace}
+          onClick={onOpenTickets}
+        >
+          <ClipboardList size={13} />
+          <span>{t('Tickets')}</span>
+          {activeTicketCount > 0 && (
+            <span className="topbar-ticket-badge mono tabular">{activeTicketCount}</span>
+          )}
+          {inReviewTicketCount > 0 && (
+            <span
+              className="topbar-ticket-review-dot"
+              title={t('{count} in review', { count: inReviewTicketCount })}
+            />
+          )}
+        </button>
+
         <button
           type="button"
           className={`btn danger ${stopped ? 'engaged' : ''}`}

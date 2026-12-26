@@ -47,8 +47,9 @@ impl Orchestrator {
             .map(str::trim)
             .filter(|raw| !raw.is_empty())
             .map(|raw| {
-                ModelName::parse(raw)
-                    .map_err(|err| ApiError::invalid_request(format!("invalid model '{raw}': {err}")))
+                ModelName::parse(raw).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid model '{raw}': {err}"))
+                })
             })
             .transpose()?;
 

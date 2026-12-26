@@ -7,6 +7,8 @@ type Brand<T, Name extends string> = T & { readonly [brandSymbol]: Name };
 export type WorkspaceId = Brand<string, 'WorkspaceId'>;
 export type NodeId = Brand<string, 'NodeId'>;
 export type MessageId = Brand<string, 'MessageId'>;
+export type TicketId = Brand<string, 'TicketId'>;
+export type TicketCommentId = Brand<string, 'TicketCommentId'>;
 export type PtyId = Brand<string, 'PtyId'>;
 export type IsoTimestamp = Brand<string, 'IsoTimestamp'>;
 
@@ -35,6 +37,9 @@ export const parseWorkspaceId = (raw: string, field = 'workspace_id') =>
   parseBrand<WorkspaceId>(raw, field);
 export const parseNodeId = (raw: string, field = 'node_id') => parseBrand<NodeId>(raw, field);
 export const parseMessageId = (raw: string, field = 'id') => parseBrand<MessageId>(raw, field);
+export const parseTicketId = (raw: string, field = 'id') => parseBrand<TicketId>(raw, field);
+export const parseTicketCommentId = (raw: string, field = 'id') =>
+  parseBrand<TicketCommentId>(raw, field);
 export const parsePtyId = (raw: string, field = 'pty_id') => parseBrand<PtyId>(raw, field);
 
 export function parseIsoTimestamp(

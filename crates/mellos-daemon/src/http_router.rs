@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use mellos_core::data::language::BossLanguage;
 use mellos_core::data::node::{AgentKind, CodexAppListing, ModelName, NodeId};
+use mellos_core::data::ticket::{TicketActor, TicketId};
 use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::rules::unit_files::UnitText;
 use serde::Deserialize;
@@ -23,6 +24,10 @@ use crate::orchestrator::Orchestrator;
 use crate::runtime_files::{DAEMON_VERSION, MAX_SCREENSHOT_BYTES, PROTOCOL_VERSION};
 use crate::security::apply_cors_headers;
 use crate::session_lifecycle::WakeNodeRequest;
+use crate::tickets::{
+    AddTicketCommentRequest, CreateTicketRequest, ListTicketsOptions, UpdateTicketRequest,
+    parse_optional_status,
+};
 use crate::unit_creation::NewUnitRequest;
 use crate::unit_replies::{DEFAULT_REPLIES_LIMIT, TranslateTextsRequest};
 use crate::workspace_docs::TranslateDocumentRequest;
@@ -79,6 +84,18 @@ fn workspace_routes() -> Router<Arc<Orchestrator>> {
         .route(
             "/api/v1/workspaces/{id}/translate-document",
             post(translate_document_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/tickets",
+            get(list_tickets_handler).post(create_ticket_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/tickets/{ticket}",
+            get(get_ticket_handler).patch(update_ticket_handler),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/tickets/{ticket}/comments",
+            post(add_ticket_comment_handler),
         )
 }
 
@@ -580,4 +597,100 @@ async fn agent_tool_handler(
         .dispatch_agent_tool(&principal, &tool_name, payload)
         .await?;
     Ok(Json(json!(resp)))
+}
+
+#[derive(Deserialize)]
+struct TicketsQuery {
+    assignee: Option<String>,
+    status: Option<String>,
+    parent_id: Option<String>,
+}
+
+async fn list_tickets_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<TicketsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let assignee = query
+        .assignee
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|node| resolve_node_in_ws(&orch, &ws_id, node))
+        .transpose()?;
+    let status = parse_optional_status(query.status.as_deref())?;
+    let parent_id = query
+        .parent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            TicketId::parse(raw).map_err(|err| {
+                ApiError::invalid_request(format!("invalid parent_id '{raw}': {err}"))
+            })
+        })
+        .transpose()?;
+    let tickets = orch.list_tickets(
+        &ws_id,
+        &ListTicketsOptions {
+            assignee,
+            status,
+            parent_id,
+        },
+    )?;
+    Ok(Json(json!({ "tickets": tickets })))
+}
+
+async fn create_ticket_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CreateTicketRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let ticket = orch.create_ticket(&ws_id, &TicketActor::Boss, &body)?;
+    Ok((StatusCode::CREATED, Json(json!({ "ticket": ticket }))))
+}
+
+async fn get_ticket_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, ticket)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let detail = orch.get_ticket_detail(&ws_id, &ticket)?;
+    Ok(Json(json!(detail)))
+}
+
+async fn update_ticket_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, ticket)): Path<(String, String)>,
+    Json(body): Json<UpdateTicketRequest>,
+) -> Result<Json<Value>, ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let updated = orch.update_ticket(&ws_id, &TicketActor::Boss, &ticket, &body)?;
+    Ok(Json(json!({ "ticket": updated })))
+}
+
+async fn add_ticket_comment_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path((id, ticket)): Path<(String, String)>,
+    Json(body): Json<AddTicketCommentRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let (comment, ticket_dto) =
+        orch.add_ticket_comment(&ws_id, &TicketActor::Boss, &ticket, &body.body)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "comment": comment, "ticket": ticket_dto })),
+    ))
 }

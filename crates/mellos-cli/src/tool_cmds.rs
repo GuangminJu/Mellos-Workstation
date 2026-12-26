@@ -105,6 +105,11 @@ pub enum ToolCommand {
     },
     /// Show every unit with its superior, its subordinates and what it last reported.
     GetTree,
+    /// Manage workspace tickets (list, inspect, create, split, update status, and comment).
+    Ticket {
+        #[command(subcommand)]
+        action: TicketCommand,
+    },
     /// Run by Claude Code in the background: ends when messages wait for the agent, with exit
     /// code 2 and the call to read them on the error output, which Claude passes on to the
     /// agent. Ends with 0 when a newer one waits instead.
@@ -124,6 +129,80 @@ pub enum ToolCommand {
     /// that the unit's brief has changed since the launch, and nothing when it has not.
     #[command(hide = true)]
     ReportCompaction,
+}
+
+/// Ticket subcommands for managed agents (`mellos ticket <action>`).
+#[derive(Debug, Clone, Subcommand)]
+pub enum TicketCommand {
+    /// List tickets in this workspace (optionally filtered by assignee, status, or parent).
+    List {
+        /// Only show tickets assigned to this unit.
+        #[arg(long)]
+        mine: bool,
+        #[arg(long, conflicts_with = "mine")]
+        assignee: Option<String>,
+        /// Filter by status: open, in_progress, in_review, done, cancelled.
+        #[arg(long)]
+        status: Option<String>,
+        /// Filter by parent ticket id.
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// Show one ticket with its child tickets and comments.
+    Show {
+        /// Ticket number (e.g. 12) or ticket id (tkt_...).
+        #[arg(long)]
+        id: String,
+    },
+    /// Create a ticket (or a child ticket under --parent) assigned to yourself, a direct
+    /// subordinate, your direct superior, or a peer.
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        description: Option<String>,
+        /// Target unit id; omit to assign to yourself.
+        #[arg(long)]
+        assignee: Option<String>,
+        /// low, normal, high, or urgent (default: normal).
+        #[arg(long)]
+        priority: Option<String>,
+        /// Parent ticket number or id when splitting a larger ticket.
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// Update a ticket's status, priority, assignee, title, description, or add a note.
+    Update {
+        /// Ticket number (e.g. 12) or ticket id (tkt_...).
+        #[arg(long)]
+        id: String,
+        /// open, in_progress, in_review, done, or cancelled.
+        #[arg(long)]
+        status: Option<String>,
+        /// low, normal, high, or urgent.
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        assignee: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// Set parent ticket id/number, or pass "" to detach from parent.
+        #[arg(long)]
+        parent: Option<String>,
+        /// Optional progress or review comment recorded atomically with the update.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Append a progress or review comment to a ticket.
+    Comment {
+        /// Ticket number (e.g. 12) or ticket id (tkt_...).
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        body: String,
+    },
 }
 
 /// The one tool whose answer may take as long as the session lasts.
@@ -311,6 +390,105 @@ impl From<ToolCommand> for ToolInvocation {
             ToolCommand::GetTree => Self {
                 tool_name: "get_tree",
                 payload: json!({}),
+            },
+            ToolCommand::Ticket { action } => Self::from(action),
+        }
+    }
+}
+
+impl From<TicketCommand> for ToolInvocation {
+    fn from(action: TicketCommand) -> Self {
+        match action {
+            TicketCommand::List {
+                mine,
+                assignee,
+                status,
+                parent,
+            } => {
+                let mut payload = json!({ "mine": mine });
+                if let Some(assignee) = assignee {
+                    payload["assignee"] = Value::String(assignee);
+                }
+                if let Some(status) = status {
+                    payload["status"] = Value::String(status);
+                }
+                if let Some(parent) = parent {
+                    payload["parent_id"] = Value::String(parent);
+                }
+                Self {
+                    tool_name: "ticket_list",
+                    payload,
+                }
+            }
+            TicketCommand::Show { id } => Self {
+                tool_name: "ticket_show",
+                payload: json!({ "id": id }),
+            },
+            TicketCommand::Create {
+                title,
+                description,
+                assignee,
+                priority,
+                parent,
+            } => {
+                let mut payload = json!({ "title": title });
+                if let Some(description) = description {
+                    payload["description"] = Value::String(description);
+                }
+                if let Some(assignee) = assignee {
+                    payload["assignee"] = Value::String(assignee);
+                }
+                if let Some(priority) = priority {
+                    payload["priority"] = Value::String(priority);
+                }
+                if let Some(parent) = parent {
+                    payload["parent_id"] = Value::String(parent);
+                }
+                Self {
+                    tool_name: "ticket_create",
+                    payload,
+                }
+            }
+            TicketCommand::Update {
+                id,
+                status,
+                priority,
+                assignee,
+                title,
+                description,
+                parent,
+                comment,
+            } => {
+                let mut payload = json!({ "id": id });
+                if let Some(status) = status {
+                    payload["status"] = Value::String(status);
+                }
+                if let Some(priority) = priority {
+                    payload["priority"] = Value::String(priority);
+                }
+                if let Some(assignee) = assignee {
+                    payload["assignee"] = Value::String(assignee);
+                }
+                if let Some(title) = title {
+                    payload["title"] = Value::String(title);
+                }
+                if let Some(description) = description {
+                    payload["description"] = Value::String(description);
+                }
+                if let Some(parent) = parent {
+                    payload["parent_id"] = Value::String(parent);
+                }
+                if let Some(comment) = comment {
+                    payload["comment"] = Value::String(comment);
+                }
+                Self {
+                    tool_name: "ticket_update",
+                    payload,
+                }
+            }
+            TicketCommand::Comment { id, body } => Self {
+                tool_name: "ticket_comment",
+                payload: json!({ "id": id, "body": body }),
             },
         }
     }

@@ -21,6 +21,7 @@ import type { AppLaunchRoute } from '../rules/launchMode';
 import { readPastedImage, type PastedImage } from '../rules/screenshotClipboard';
 import {
   INITIAL_WORKSTATION_STATE,
+  appendTicketComment,
   enterWorkspace,
   patchUnit,
   projectServerEvent,
@@ -28,7 +29,10 @@ import {
   setEmergencyBrake,
   showCharter,
   showMessages,
+  showTicketDetail,
+  showTickets,
   showTree,
+  upsertTicket,
   withNotice,
   type WorkstationState,
 } from '../state/workstationState';
@@ -107,6 +111,18 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     [],
   );
 
+  const loadTickets = useCallback(
+    async (client: DaemonClient, workspaceId: WorkspaceId) => {
+      const listed = await client.listTickets(workspaceId);
+      if (listed.ok) {
+        setState((prev) =>
+          prev.activeWorkspaceId === workspaceId ? showTickets(prev, listed.value) : prev,
+        );
+      }
+    },
+    [],
+  );
+
   const openWorkspace = useCallback(
     async (client: DaemonClient, workspaceId: WorkspaceId, preferred: NodeId | null) => {
       const generation = ++openGenerationRef.current;
@@ -116,6 +132,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
 
       const loaded = await loadTree(client, workspaceId, preferred);
       if (!loaded || generation !== openGenerationRef.current) return;
+      void loadTickets(client, workspaceId);
 
       const socket = new DaemonEventsSocket(client, workspaceId, {
         onStatusChanged(status, detail) {
@@ -143,13 +160,14 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         },
         onReconnected() {
           void loadTree(client, workspaceId, null);
+          void loadTickets(client, workspaceId);
           setStreamEpoch((epoch) => epoch + 1);
         },
       });
       eventsSocketRef.current = socket;
       socket.start();
     },
-    [loadCharter, loadTree, reportError],
+    [loadCharter, loadTickets, loadTree, reportError],
   );
 
   useEffect(() => {
@@ -293,6 +311,21 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     [loadTree, reportError, target],
   );
 
+  const loadTicketDetail: WorkstationSession['loadTicketDetail'] = useCallback(
+    async (ticketId) => {
+      const at = target();
+      if (!at) return null;
+      const fetched = await at.client.getTicketDetail(at.workspaceId, ticketId);
+      if (!fetched.ok) {
+        reportError(formatApiError(fetched.error));
+        return null;
+      }
+      setState((prev) => showTicketDetail(prev, fetched.value));
+      return fetched.value;
+    },
+    [reportError, target],
+  );
+
   return {
     state,
     client: clientRef.current,
@@ -421,6 +454,48 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
         reportError(formatApiError(saved.error));
       }
       return saved.ok;
+    },
+
+    loadTicketDetail,
+
+    async createTicket(request) {
+      const at = target();
+      if (!at) return null;
+      const created = await at.client.createTicket(at.workspaceId, request);
+      if (!created.ok) {
+        reportError(formatApiError(created.error));
+        return null;
+      }
+      setState((prev) => upsertTicket(prev, created.value));
+      void loadTickets(at.client, at.workspaceId);
+      return created.value;
+    },
+
+    async updateTicket(ticketId, patch) {
+      const at = target();
+      if (!at) return null;
+      const updated = await at.client.updateTicket(at.workspaceId, ticketId, patch);
+      if (!updated.ok) {
+        reportError(formatApiError(updated.error));
+        return null;
+      }
+      setState((prev) => upsertTicket(prev, updated.value));
+      void loadTickets(at.client, at.workspaceId);
+      return updated.value;
+    },
+
+    async addTicketComment(ticketId, body) {
+      const at = target();
+      if (!at) return false;
+      const posted = await at.client.addTicketComment(at.workspaceId, ticketId, body);
+      if (!posted.ok) {
+        reportError(formatApiError(posted.error));
+        return false;
+      }
+      setState((prev) =>
+        appendTicketComment(upsertTicket(prev, posted.value.ticket), ticketId, posted.value.comment),
+      );
+      return true;
     },
 
     reportError,

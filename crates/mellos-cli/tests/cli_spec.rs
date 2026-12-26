@@ -98,6 +98,11 @@ fn tool_catalog_matches_every_public_tool_command_and_required_arguments() {
             "tell_superior",
             "tell_subordinate",
             "tell_peer",
+            "ticket_list",
+            "ticket_show",
+            "ticket_create",
+            "ticket_update",
+            "ticket_comment",
             "read_screen",
             "press_keys",
             "confirm_started",
@@ -111,31 +116,21 @@ fn tool_catalog_matches_every_public_tool_command_and_required_arguments() {
 
     let cmd = ToolOnlyCli::command();
     let mut public_cli_tools = BTreeSet::new();
-    for sub in cmd.get_subcommands() {
-        let cli_name = sub.get_name();
-        let tool_name = cli_name.replace('-', "_");
-        if sub.is_hide_set() {
-            assert!(
-                !catalog.iter().any(|entry| entry.name == tool_name),
-                "hidden hook command '{cli_name}' must not appear in tool_catalog"
-            );
-            continue;
-        }
-
+    let mut check_leaf = |cli_prefix: String, tool_name: String, leaf: &clap::Command| {
         public_cli_tools.insert(tool_name.clone());
         let entry = catalog
             .iter()
             .find(|entry| entry.name == tool_name)
             .unwrap_or_else(|| {
-                panic!("public ToolCommand '{cli_name}' is missing from tool_catalog")
+                panic!("public ToolCommand '{cli_prefix}' is missing from tool_catalog")
             });
         assert!(
-            entry.command.starts_with(&format!("mellos {cli_name}")),
-            "tool_catalog command '{}' does not match CLI subcommand '{cli_name}'",
+            entry.command.starts_with(&format!("mellos {cli_prefix}")),
+            "tool_catalog command '{}' does not match CLI subcommand '{cli_prefix}'",
             entry.command
         );
 
-        let cli_required: BTreeSet<String> = sub
+        let cli_required: BTreeSet<String> = leaf
             .get_arguments()
             .filter(|arg| arg.is_required_set())
             .map(|arg| arg.get_id().as_str().replace('-', "_"))
@@ -150,6 +145,31 @@ fn tool_catalog_matches_every_public_tool_command_and_required_arguments() {
             cli_required, schema_required,
             "required fields drifted between ToolCommand and tool_catalog for '{tool_name}'"
         );
+    };
+
+    for sub in cmd.get_subcommands() {
+        let cli_name = sub.get_name();
+        let tool_name = cli_name.replace('-', "_");
+        if sub.is_hide_set() {
+            assert!(
+                !catalog.iter().any(|entry| entry.name == tool_name),
+                "hidden hook command '{cli_name}' must not appear in tool_catalog"
+            );
+            continue;
+        }
+        if sub.has_subcommands() {
+            for child in sub.get_subcommands() {
+                if child.is_hide_set() {
+                    continue;
+                }
+                let child_cli = format!("{cli_name} {}", child.get_name());
+                let child_tool = format!("{tool_name}_{}", child.get_name().replace('-', "_"));
+                check_leaf(child_cli, child_tool, child);
+            }
+            continue;
+        }
+
+        check_leaf(cli_name.to_owned(), tool_name, sub);
     }
 
     let catalog_set: BTreeSet<String> = catalog.iter().map(|t| t.name.to_owned()).collect();

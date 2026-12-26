@@ -13,6 +13,11 @@ the two disagree, one of them is changed in the same piece of work.
 3. The BOSS sees every unit at a glance: whether it is running, what it says it is doing, and
    the recent messages between units.
 4. An emergency stop that tells every agent to stop.
+5. A lightweight ticket board shared by the BOSS and agents: numbered tickets (`#1`, `#2`, …)
+   with status (`open` / `in_progress` / `in_review` / `done` / `cancelled`), priority
+   (`urgent` / `high` / `normal` / `low`), parent/child breakdown with rolled-up child
+   progress, and a comment timeline. Stored in local SQLite (`mellos.db`), never in project
+   Git.
 
 Kept because the BOSS asked for them separately: interface language (with automatic outer
 bidirectional translation when non-English), the background daemon with tray icon, and
@@ -22,8 +27,8 @@ Rules an agent can follow are told to it in its session brief. Mellos does not c
 
 ## What is removed
 
-Thoughts (levels, categories, pulses, soft pause, watchlist, conflict rulings, War Room), work
-orders (rounds, structured rejection, groups, completion), waivers, directory-delete
+Thoughts (levels, categories, pulses, soft pause, watchlist, conflict rulings, War Room), legacy
+work orders (rounds, structured rejection, groups, completion), waivers, directory-delete
 approvals, file-ownership checks, contract / frozen / sandbox modes and allowed dependencies,
 scope gate and diff gate, the build runner and error attribution, metrics and anti-demo
 findings, voice (TTS, push-to-talk, watch), participation depth, git integration (worktrees,
@@ -140,7 +145,9 @@ may be gone. The brief says, in this order:
 - **Commands**: how to talk (`tell-superior` for questions, objections, and results, with the
   root asking the BOSS in its terminal; `tell-peer` for what a peer should know now;
   `tell-subordinate` for plans and assignments), `report-status` (a line on what it is doing
-  whenever that changes), `create-unit`, `set-agent`, `set-model`, `get-tree`, and `tools`; answer what you
+  whenever that changes), `ticket` (`list`, `show`, `create`, `update`, `comment` for tracking
+  work orders and splitting child tickets to subordinates), `create-unit`, `set-agent`,
+  `set-model`, `get-tree`, and `tools`; answer what you
   can answer yourself, and pass up what you cannot with your own view attached. A unit with
   subordinates is also told how to inspect and unstick a silent subordinate with
   `read-screen`, `press-keys`, `confirm-started`, `set-model`, or `set-agent` (never typing
@@ -214,6 +221,11 @@ automatically enables outer bidirectional translation.
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/charter` | `{ "charter_md" }` | The same as the `GET`, after the unit's `CHARTER.md` was replaced. |
 | `PUT /api/v1/workspaces/{id}/nodes/{node}/instructions` | `{ "instructions_md" }` | The same as the `GET`, after the unit's `INSTRUCTIONS.md` was replaced. |
 | `GET /api/v1/workspaces/{id}/messages?node={node}&limit={n}` | | `{ "messages": [Message] }`, newest first; `node` limits to messages from or to that unit |
+| `GET /api/v1/workspaces/{id}/tickets?status=&assignee=&parent_id=` | | `{ "tickets": [Ticket] }`; lists workspace tickets with rolled-up `child_progress` and `comment_count` |
+| `POST /api/v1/workspaces/{id}/tickets` | `{ "title", "description"?, "assignee", "priority"?, "parent_id"? }` | `{ "ticket": Ticket }`; creates a numbered ticket as BOSS and notifies the assignee's inbox |
+| `GET /api/v1/workspaces/{id}/tickets/{ticket}` | | `{ "ticket": Ticket, "comments": [TicketComment], "children": [Ticket] }`; accepts `tkt_...`, `12`, or `#12` |
+| `PATCH /api/v1/workspaces/{id}/tickets/{ticket}` | `{ "title"?, "description"?, "status"?, "priority"?, "assignee"?, "parent_id"?, "comment"? }` | `{ "ticket": Ticket }`; atomically updates fields (and optional comment), refreshes parent progress, and notifies the assignee |
+| `POST /api/v1/workspaces/{id}/tickets/{ticket}/comments` | `{ "body" }` | `{ "comment": TicketComment, "ticket": Ticket }` |
 | `POST /api/v1/workspaces/{id}/translate` | `{ "direction": "to_english" \| "to_boss", "texts": [string], "priority"?: "interactive" \| "background" }` | `{ "items": [{ "source_hash": string, "translated_text": string, "cached": bool }] }` |
 | `GET /api/v1/workspaces/{id}/nodes/{node}/replies?limit={n}&translate={bool}` | | `{ "node_id": string, "supported": bool, "replies": [Reply] }`; when `translate=true` and language is non-`en`, cache hits return `ready` and misses return `pending` while enqueuing background translation |
 | `GET /api/v1/workspaces/{id}/docs` | | `{ "files": [{ "rel_path": string, "size_bytes": number }] }`; lists readable `.md` files in the repository, honoring `.gitignore` and skipping `.git`, `target`, `node_modules`, and `practice` |
@@ -253,6 +265,21 @@ Every other path that existed before is gone.
 // Message
 { "id", "from_node", "to_node", "direction": "up" | "down" | "across", "body", "created_at" }
 
+// Ticket
+{ "id", "workspace_id", "number": number, "parent_id": string | null,
+  "title": string, "description": string,
+  "status": "open" | "in_progress" | "in_review" | "done" | "cancelled",
+  "priority": "urgent" | "high" | "normal" | "low",
+  "assignee": string,
+  "created_by": { "kind": "boss" } | { "kind": "unit", "node_id": string },
+  "created_at": string, "updated_at": string, "closed_at": string | null,
+  "child_progress": { "total": number, "done": number, "in_review": number, "in_progress": number, "open": number, "cancelled": number },
+  "comment_count": number }
+
+// TicketComment
+{ "id", "ticket_id", "author": { "kind": "boss" } | { "kind": "unit", "node_id": string },
+  "body": string, "created_at": string }
+
 // Reply
 { "id": string, "created_at": string, "original_text": string,
   "translated_text": string | null,
@@ -274,7 +301,13 @@ Every other path that existed before is gone.
 | `report_status` | `{ "summary" }` | Records, in a line, what the caller is doing. `summary` is at most 200 characters. |
 | `create_unit` | `{ "rel_dir", "display_name", "agent", "mission" }` | Makes a directory under the caller's own directory a unit, as the caller's direct subordinate. |
 | `set_agent` | `{ "to", "agent" }` | Changes which agent runs a direct subordinate. One that is running is restarted with the new agent in a new conversation. |
+| `set_model` | `{ "to", "model": string \| null }` | Overrides or clears a direct subordinate's model in its `node.toml`, restarting a running subordinate in the same conversation. |
 | `get_tree` | `{}` | The tree: every unit with its superior, subordinates, agent and state. |
+| `ticket_list` | `{ "status"?, "assignee"?, "parent_id"?, "mine"?, "include_closed"? }` | Lists tickets in the workspace with rolled-up child progress. |
+| `ticket_show` | `{ "ticket" }` | Returns a ticket's full details, comments timeline, and direct child tickets (accepts `#12`, `12`, or `tkt_...`). |
+| `ticket_create` | `{ "title", "description"?, "assignee"?, "priority"?, "parent_id"? }` | Creates a ticket for self or any subordinate in the caller's subtree (splitting under a parent ticket when `parent_id` is given) and wakes/notifies the assignee. |
+| `ticket_update` | `{ "ticket", "status"?, "priority"?, "assignee"?, "title"?, "description"?, "parent_id"?, "comment"? }` | Updates a ticket owned by the caller or its subtree (optionally recording a comment atomically) and notifies the relevant unit. |
+| `ticket_comment` | `{ "ticket", "body" }` | Adds a comment to a ticket and notifies the assignee when commented by another actor. |
 
 Internal hook tools on the same endpoint (hidden CLI subcommands called by Claude Code and
 `agy` session hooks / title command, not by the agent):
@@ -368,6 +401,7 @@ that were running when Mellos was asked to stop (`mellos daemon stop`, the tray)
 
 `TreeUpdated`, `NodeRuntimeChanged` (carrying the Node fields that changed, including
 `status_summary` and `status_at`), `MessageSent { message: Message }`,
+`TicketUpdated { ticket: Ticket }`, `TicketCommentAdded { ticket_id: string, comment: TicketComment }`,
 `EmergencyBrakeChanged`, `NodeReplyUpdated { node_id: string, reply: Reply }`,
 `TranslationUpdated { scope: "reply" | "document", node_id: string | null, target_id: string, source_hash: string, status: "ready" | "failed", translated_text: string | null, blocks_ready: number | null, blocks_total: number | null, error: string | null }`
 (for large documents exceeding the push threshold, `translated_text` may be `null` and the
@@ -377,7 +411,8 @@ interface re-fetches via `translate-document`), `Pong`. Every other event kind i
 
 SQLite (`%LOCALAPPDATA%\mellos\mellos.db`) keeps workspaces (id, name, repo root, emergency
 stop), each unit's last session (what is needed to continue it, its state, and with it whether
-it is to run after a restart), the messages as a history, each unit's inbox, and the
+it is to run after a restart), the messages as a history, each unit's inbox, the `tickets` and
+`ticket_comments` tables (schema v8), and the
 `translation_cache` table (keyed by content / direction / matched glossary subset / model /
 prompt version hash, 64 MB LRU). A migration removes the tables and columns of removed features
 from an existing database and keeps the workspaces.
@@ -403,13 +438,17 @@ When language is `en`, the window has no separate input line; when language is n
 collapsible native-language input bar sits beneath the terminal (translating to English and
 sending via `boss-message`) without disturbing the native terminal. The right pane shows the
 selected unit's status, agent selector (restarting a running unit in a fresh conversation on
-change), and Codex app listing toggle (`listed_in_codex_app`, shown for Codex units) in its
-upper section, and four tabs in its lower section: **Replies** (translated clean assistant
-replies for the selected unit), **Messages** (recent inter-unit messages, with local
-translation when non-English), **Charter** (the unit's charter and instructions, each labelled
-with who is shown it, supporting local translated view and English-persisted editing), and
+change), model override, and Codex app listing toggle (`listed_in_codex_app`, shown for Codex
+units) in its upper section, and tabbed views in its lower section: in English mode, **Messages**,
+**Tickets** (tickets assigned to this unit or its subtree), and **Charter**; in non-English
+mode, **Translations** (translated clean assistant replies for the selected unit), **Tickets**,
+**Messages** (recent inter-unit messages, with local translation), **Charter** (the unit's
+charter and instructions, supporting local translated view and English-persisted editing), and
 **Docs** (on-demand read-only viewer for repository `.md` files with local translation and no
-Git writes). The top bar holds the project's name, the emergency stop, and the language
+Git writes). The top bar holds the project's name, a **Tickets** button (with active count and
+in-review highlight) opening the global two-column Ticket Board overlay (cross-unit filters,
+search, hierarchical parent/child list with progress bars, ticket creation/splitting, status
+transitions, and translated comment timeline), the emergency stop, and the language
 selector; a bottom line shows the daemon's connection and version, the project's path, and how
 many units are in each state. A control whose meaning an icon carries shows the icon alone,
 with its name as the tooltip.

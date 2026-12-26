@@ -246,6 +246,12 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
         out,
         "- `{mellos} report-status --summary \"...\"`: one line, whenever what you are doing \
          changes.\n\
+         - `{mellos} ticket list --mine`, `{mellos} ticket show --id <n>`, \
+         `{mellos} ticket create --title \"...\" [--assignee <unit>] [--parent <n>]`, \
+         `{mellos} ticket update --id <n> --status <open|in_progress|in_review|done|cancelled> [--comment \"...\"]`, \
+         `{mellos} ticket comment --id <n> --body \"...\"`: track structured work orders, split \
+         larger tickets into child tickets for subordinates, mark `in_progress` when starting, and \
+         submit `in_review` (or `done`) with verification notes.\n\
          - `{mellos} create-unit`, `{mellos} set-agent`, `{mellos} set-model`, `{mellos} get-tree`; `{mellos} tools` \
          lists every command with its arguments.\n\n\
          Work is finished only when whoever asked knows: say that it is done, how you know, and \

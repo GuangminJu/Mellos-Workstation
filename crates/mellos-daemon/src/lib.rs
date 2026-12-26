@@ -24,6 +24,7 @@ pub mod session_lifecycle;
 mod start_order;
 pub mod subordinate_terminal;
 mod terminal_delivery;
+pub mod tickets;
 pub mod translation_service;
 pub mod translator_worker;
 pub mod unit_agent;

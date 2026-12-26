@@ -1,5 +1,5 @@
 import type { EventsFrame, ServerEvent } from '../domain/events';
-import { parseNodeId, parseWorkspaceId } from '../domain/identifiers';
+import { parseNodeId, parseTicketId, parseWorkspaceId } from '../domain/identifiers';
 import { ok, type Result } from '../domain/result';
 import {
   asRecord,
@@ -9,6 +9,7 @@ import {
   readNullableString,
   type DecodeError,
 } from './decodePrimitives';
+import { decodeTicket, decodeTicketComment } from './ticketDecoders';
 import { decodeTranslationUpdatePayload, decodeUnitReply } from './translationDecoders';
 import { decodeUnitMessage, decodeUnitRuntimePatch, decodeUnitTree } from './treeDecoders';
 
@@ -25,6 +26,8 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
       'EmergencyBrakeChanged',
       'NodeReplyUpdated',
       'TranslationUpdated',
+      'TicketUpdated',
+      'TicketCommentAdded',
     ] as const,
     path,
   );
@@ -70,6 +73,22 @@ function decodeServerEvent(raw: unknown, path: string): Result<ServerEvent, Deco
       const update = decodeTranslationUpdatePayload(rec.value, path);
       if (!update.ok) return update;
       return ok({ type: 'TranslationUpdated', update: update.value });
+    }
+    case 'TicketUpdated': {
+      const ticket = decodeTicket(rec.value['ticket'], `${path}.ticket`);
+      if (!ticket.ok) return ticket;
+      return ok({ type: 'TicketUpdated', ticket: ticket.value });
+    }
+    case 'TicketCommentAdded': {
+      const ticketId = readBrand(rec.value, 'ticket_id', path, parseTicketId);
+      if (!ticketId.ok) return ticketId;
+      const comment = decodeTicketComment(rec.value['comment'], `${path}.comment`);
+      if (!comment.ok) return comment;
+      return ok({
+        type: 'TicketCommentAdded',
+        ticket_id: ticketId.value,
+        comment: comment.value,
+      });
     }
   }
 }

@@ -5,10 +5,18 @@ import {
   type DaemonKey,
   type NodeId,
   type PtyId,
+  type TicketId,
   type WorkspaceId,
 } from '../domain/identifiers';
 import type { UnitMessage } from '../domain/message';
 import { err, ok, type Result } from '../domain/result';
+import type {
+  CreateTicketInput,
+  Ticket,
+  TicketComment,
+  TicketDetail,
+  UpdateTicketInput,
+} from '../domain/ticket';
 import {
   RUNTIME_STATES,
   type RuntimeState,
@@ -37,6 +45,7 @@ import {
   readString,
 } from './decodePrimitives';
 import { createHttpTransport, type ApiError } from './httpTransport';
+import { decodeTicket, decodeTicketComment, decodeTicketDetail } from './ticketDecoders';
 import {
   decodeBossMessageOutcome,
   decodeTranslatedDocument,
@@ -137,6 +146,25 @@ export interface DaemonClient {
     workspaceId: WorkspaceId,
     request: DocumentRequest,
   ): Promise<Result<TranslatedDocument, ApiError>>;
+  listTickets(workspaceId: WorkspaceId): Promise<Result<readonly Ticket[], ApiError>>;
+  getTicketDetail(
+    workspaceId: WorkspaceId,
+    ticketId: TicketId,
+  ): Promise<Result<TicketDetail, ApiError>>;
+  createTicket(
+    workspaceId: WorkspaceId,
+    request: CreateTicketInput,
+  ): Promise<Result<Ticket, ApiError>>;
+  updateTicket(
+    workspaceId: WorkspaceId,
+    ticketId: TicketId,
+    patch: UpdateTicketInput,
+  ): Promise<Result<Ticket, ApiError>>;
+  addTicketComment(
+    workspaceId: WorkspaceId,
+    ticketId: TicketId,
+    body: string,
+  ): Promise<Result<{ readonly comment: TicketComment; readonly ticket: Ticket }, ApiError>>;
 }
 
 /** The root unit's id is `.`, which a URL path segment cannot carry. */
@@ -384,6 +412,71 @@ export function createHttpDaemonClient(options: {
         `${workspacePath(workspaceId)}/translate-document`,
         request,
         (raw) => decodeTranslatedDocument(raw, 'translate_document'),
+      );
+    },
+
+    listTickets(workspaceId) {
+      return transport.requestJson(
+        'GET',
+        `${workspacePath(workspaceId)}/tickets`,
+        undefined,
+        (raw) => {
+          const rec = asRecord(raw, 'tickets');
+          if (!rec.ok) return rec;
+          return readArray(rec.value, 'tickets', 'tickets', decodeTicket);
+        },
+      );
+    },
+
+    getTicketDetail(workspaceId, ticketId) {
+      return transport.requestJson(
+        'GET',
+        `${workspacePath(workspaceId)}/tickets/${encodeURIComponent(ticketId)}`,
+        undefined,
+        (raw) => decodeTicketDetail(raw, 'ticket_detail'),
+      );
+    },
+
+    createTicket(workspaceId, request) {
+      return transport.requestJson(
+        'POST',
+        `${workspacePath(workspaceId)}/tickets`,
+        request,
+        (raw) => {
+          const rec = asRecord(raw, 'ticket_create');
+          if (!rec.ok) return rec;
+          return decodeTicket(rec.value['ticket'], 'ticket_create.ticket');
+        },
+      );
+    },
+
+    updateTicket(workspaceId, ticketId, patch) {
+      return transport.requestJson(
+        'PATCH',
+        `${workspacePath(workspaceId)}/tickets/${encodeURIComponent(ticketId)}`,
+        patch,
+        (raw) => {
+          const rec = asRecord(raw, 'ticket_update');
+          if (!rec.ok) return rec;
+          return decodeTicket(rec.value['ticket'], 'ticket_update.ticket');
+        },
+      );
+    },
+
+    addTicketComment(workspaceId, ticketId, body) {
+      return transport.requestJson(
+        'POST',
+        `${workspacePath(workspaceId)}/tickets/${encodeURIComponent(ticketId)}/comments`,
+        { body },
+        (raw) => {
+          const rec = asRecord(raw, 'ticket_comment');
+          if (!rec.ok) return rec;
+          const comment = decodeTicketComment(rec.value['comment'], 'ticket_comment.comment');
+          if (!comment.ok) return comment;
+          const ticket = decodeTicket(rec.value['ticket'], 'ticket_comment.ticket');
+          if (!ticket.ok) return ticket;
+          return ok({ comment: comment.value, ticket: ticket.value });
+        },
       );
     },
   };

@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ClipboardList,
   FileText,
   Languages,
   MessagesSquare,
@@ -14,6 +15,7 @@ import {
 import type { TranslationSession } from '../app/workstationSessionTypes';
 import type { NodeId } from '../domain/identifiers';
 import type { MessageDirection, UnitMessage } from '../domain/message';
+import { isTicketActive, type Ticket } from '../domain/ticket';
 import {
   AGENT_KINDS,
   findUnit,
@@ -28,9 +30,11 @@ import { documentRequestKey } from '../state/translationState';
 import { DocTranslationPanel } from './DocTranslationPanel';
 import { ReplyTranslationPanel } from './ReplyTranslationPanel';
 import { RuntimeBadge } from './RuntimeBadge';
+import type { TicketBoardLaunchState } from './TicketBoardOverlay';
 import { UnitTextPanel } from './UnitTextPanel';
+import { UnitTicketsPanel } from './UnitTicketsPanel';
 
-export type InspectorTab = 'replies' | 'messages' | 'charter' | 'docs';
+export type InspectorTab = 'replies' | 'tickets' | 'messages' | 'charter' | 'docs';
 
 const DIRECTION_ICON: Record<MessageDirection, LucideIcon> = {
   up: ArrowUp,
@@ -298,10 +302,12 @@ export interface UnitInspectorProps {
   readonly tree: UnitTree;
   readonly node: UnitNode;
   readonly messages: readonly UnitMessage[];
+  readonly tickets: readonly Ticket[];
   readonly charter: UnitCharter | null;
   readonly translation: TranslationSession;
   readonly activeTab: InspectorTab;
   readonly onChangeTab: (tab: InspectorTab) => void;
+  readonly onOpenTicketBoard: (launch: TicketBoardLaunchState) => void;
   readonly selectedDocPath: string | null;
   readonly onSelectDocPath: (relPath: string) => void;
   readonly onSelectNode: (nodeId: NodeId) => void;
@@ -317,10 +323,12 @@ export function UnitInspector({
   tree,
   node,
   messages,
+  tickets,
   charter,
   translation,
   activeTab,
   onChangeTab,
+  onOpenTicketBoard,
   selectedDocPath,
   onSelectDocPath,
   onSelectNode,
@@ -483,59 +491,111 @@ export function UnitInspector({
     </section>
   );
 
-  // English mode: keep the original 3-section vertical layout with zero translation residue.
+  const unitActiveTicketCount = tickets.filter(
+    (ticket) => ticket.assignee === node.id && isTicketActive(ticket.status),
+  ).length;
+
+  // English mode: clean 3-tab inspector with zero translation residue.
   if (!translationEnabled) {
+    const englishTab =
+      activeTab === 'tickets' || activeTab === 'charter' ? activeTab : 'messages';
     return (
       <aside className="right-pane">
         {statusSection}
 
-        <section className="inspector-section grow">
-          <div className="pane-header">
-            <span className="pane-title">
-              <MessagesSquare size={12} />
-              {t('Recent messages')}
-            </span>
-            <span className="pane-count tabular">{messages.length}</span>
-          </div>
-          <div className="pane-scroll">
-            {messages.length === 0 ? (
-              <div className="empty-state">
-                <span>{t('No messages from or to this unit yet.')}</span>
-              </div>
-            ) : (
-              messages.map((message) => (
-                <MessageCard
-                  key={message.id}
-                  message={message}
-                  translatedBody={null}
-                  translationEnabled={false}
-                  now={now}
-                  locale={locale}
-                  unitLink={unitLink}
-                />
-              ))
+        <div className="inspector-tabs" role="tablist" aria-label={t('Inspector views')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={englishTab === 'messages'}
+            className={`inspector-tab ${englishTab === 'messages' ? 'selected' : ''}`}
+            onClick={() => onChangeTab('messages')}
+          >
+            <MessagesSquare size={12} />
+            {t('Messages')}
+            {messages.length > 0 && <span className="tab-count tabular">{messages.length}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={englishTab === 'tickets'}
+            className={`inspector-tab ${englishTab === 'tickets' ? 'selected' : ''}`}
+            onClick={() => onChangeTab('tickets')}
+          >
+            <ClipboardList size={12} />
+            {t('Tickets')}
+            {unitActiveTicketCount > 0 && (
+              <span className="tab-count tabular">{unitActiveTicketCount}</span>
             )}
-          </div>
-        </section>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={englishTab === 'charter'}
+            className={`inspector-tab ${englishTab === 'charter' ? 'selected' : ''}`}
+            onClick={() => onChangeTab('charter')}
+          >
+            <ScrollText size={12} />
+            {t('Charter')}
+          </button>
+        </div>
 
-        <UnitTextPanel
-          key={`charter:${node.id}`}
-          icon={<ScrollText size={12} />}
-          title={t('Charter')}
-          audience={t('what it is responsible for; shown to it and the units below it')}
-          text={charter ? charter.charter_md : undefined}
-          emptyText={t('This unit has no charter.')}
-          onSave={(charterMd) => onSaveCharter(node, charterMd)}
-        />
-        <UnitTextPanel
-          key={`instructions:${node.id}`}
-          icon={<UserRound size={12} />}
-          title={t('Instructions')}
-          audience={t('what you ask of this unit; shown to it alone')}
-          text={charter ? charter.instructions_md : undefined}
-          emptyText={t('Nothing is asked of this unit alone.')}
-          onSave={(instructionsMd) => onSaveInstructions(node, instructionsMd)}
-        />
+        {englishTab === 'messages' && (
+          <div className="translation-tab-body">
+            <div className="pane-scroll">
+              {messages.length === 0 ? (
+                <div className="empty-state">
+                  <span>{t('No messages from or to this unit yet.')}</span>
+                </div>
+              ) : (
+                messages.map((message) => (
+                  <MessageCard
+                    key={message.id}
+                    message={message}
+                    translatedBody={null}
+                    translationEnabled={false}
+                    now={now}
+                    locale={locale}
+                    unitLink={unitLink}
+                  />
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {englishTab === 'tickets' && (
+          <UnitTicketsPanel
+            tree={tree}
+            node={node}
+            tickets={tickets}
+            translation={translation}
+            onOpenTicketBoard={onOpenTicketBoard}
+          />
+        )}
+
+        {englishTab === 'charter' && (
+          <div className="translation-tab-body charter-stack">
+            <UnitTextPanel
+              key={`charter:${node.id}`}
+              icon={<ScrollText size={12} />}
+              title={t('Charter')}
+              audience={t('what it is responsible for; shown to it and the units below it')}
+              text={charter ? charter.charter_md : undefined}
+              emptyText={t('This unit has no charter.')}
+              onSave={(charterMd) => onSaveCharter(node, charterMd)}
+            />
+            <UnitTextPanel
+              key={`instructions:${node.id}`}
+              icon={<UserRound size={12} />}
+              title={t('Instructions')}
+              audience={t('what you ask of this unit; shown to it alone')}
+              text={charter ? charter.instructions_md : undefined}
+              emptyText={t('Nothing is asked of this unit alone.')}
+              onSave={(instructionsMd) => onSaveInstructions(node, instructionsMd)}
+            />
+          </div>
+        )}
       </aside>
     );
   }
@@ -557,6 +617,19 @@ export function UnitInspector({
         >
           <Languages size={12} />
           {t('Translations')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'tickets'}
+          className={`inspector-tab ${activeTab === 'tickets' ? 'selected' : ''}`}
+          onClick={() => onChangeTab('tickets')}
+        >
+          <ClipboardList size={12} />
+          {t('Tickets')}
+          {unitActiveTicketCount > 0 && (
+            <span className="tab-count tabular">{unitActiveTicketCount}</span>
+          )}
         </button>
         <button
           type="button"
@@ -597,6 +670,16 @@ export function UnitInspector({
           exchanges={bossExchanges}
           onRefresh={() => translation.loadReplies(node.id)}
           onError={onError}
+        />
+      )}
+
+      {activeTab === 'tickets' && (
+        <UnitTicketsPanel
+          tree={tree}
+          node={node}
+          tickets={tickets}
+          translation={translation}
+          onOpenTicketBoard={onOpenTicketBoard}
         />
       )}
 

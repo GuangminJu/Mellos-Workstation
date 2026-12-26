@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod secret;
 pub mod sha256;
 pub mod text;
+pub mod ticket;
 pub mod timestamp;
 pub mod tree;
 pub mod workspace;

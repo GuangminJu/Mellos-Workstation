@@ -1,6 +1,7 @@
 import type { ServerEventEnvelope } from '../domain/events';
-import type { NodeId, WorkspaceId } from '../domain/identifiers';
+import type { NodeId, TicketId, WorkspaceId } from '../domain/identifiers';
 import { involvesUnit, type UnitMessage } from '../domain/message';
+import { compareTickets, type Ticket, type TicketComment, type TicketDetail } from '../domain/ticket';
 import {
   findUnit,
   rootUnit,
@@ -26,6 +27,8 @@ export interface WorkstationState {
   /** Messages from or to the selected unit, newest first. */
   readonly selectedMessages: readonly UnitMessage[];
   readonly selectedCharter: UnitCharter | null;
+  readonly tickets: readonly Ticket[];
+  readonly ticketCommentsById: ReadonlyMap<TicketId, readonly TicketComment[]>;
   readonly lastNotice: Notice | null;
 }
 
@@ -39,6 +42,8 @@ export const INITIAL_WORKSTATION_STATE: WorkstationState = {
   selectedNodeId: null,
   selectedMessages: [],
   selectedCharter: null,
+  tickets: [],
+  ticketCommentsById: new Map(),
   lastNotice: null,
 };
 
@@ -54,6 +59,8 @@ export function enterWorkspace(state: WorkstationState, workspaceId: WorkspaceId
     selectedNodeId: null,
     selectedMessages: [],
     selectedCharter: null,
+    tickets: [],
+    ticketCommentsById: new Map(),
   };
 }
 
@@ -108,6 +115,45 @@ export function showCharter(state: WorkstationState, charter: UnitCharter): Work
   return { ...state, selectedCharter: charter };
 }
 
+export function showTickets(state: WorkstationState, tickets: readonly Ticket[]): WorkstationState {
+  const byId = new Map(tickets.map((ticket) => [ticket.id, ticket]));
+  return { ...state, tickets: [...byId.values()].sort(compareTickets) };
+}
+
+export function upsertTicket(state: WorkstationState, ticket: Ticket): WorkstationState {
+  const byId = new Map(state.tickets.map((item) => [item.id, item]));
+  byId.set(ticket.id, ticket);
+  return { ...state, tickets: [...byId.values()].sort(compareTickets) };
+}
+
+export function showTicketDetail(state: WorkstationState, detail: TicketDetail): WorkstationState {
+  const byId = new Map(state.tickets.map((item) => [item.id, item]));
+  byId.set(detail.ticket.id, detail.ticket);
+  for (const child of detail.children) {
+    byId.set(child.id, child);
+  }
+  const commentsById = new Map(state.ticketCommentsById);
+  commentsById.set(detail.ticket.id, detail.comments);
+  return {
+    ...state,
+    tickets: [...byId.values()].sort(compareTickets),
+    ticketCommentsById: commentsById,
+  };
+}
+
+export function appendTicketComment(
+  state: WorkstationState,
+  ticketId: TicketId,
+  comment: TicketComment,
+): WorkstationState {
+  const existing = state.ticketCommentsById.get(ticketId);
+  if (!existing) return state;
+  if (existing.some((item) => item.id === comment.id)) return state;
+  const commentsById = new Map(state.ticketCommentsById);
+  commentsById.set(ticketId, [...existing, comment]);
+  return { ...state, ticketCommentsById: commentsById };
+}
+
 export function setEmergencyBrake(
   state: WorkstationState,
   workspaceId: WorkspaceId,
@@ -159,5 +205,9 @@ export function projectServerEvent(
     case 'NodeReplyUpdated':
     case 'TranslationUpdated':
       return state;
+    case 'TicketUpdated':
+      return upsertTicket(state, event.ticket);
+    case 'TicketCommentAdded':
+      return appendTicketComment(state, event.ticket_id, event.comment);
   }
 }

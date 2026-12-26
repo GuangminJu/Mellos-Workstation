@@ -15,6 +15,7 @@ pub struct ToolDescriptor {
 pub fn all_tools() -> Vec<ToolDescriptor> {
     [
         message_tools(),
+        ticket_tools(),
         subordinate_terminal_tools(),
         own_unit_tools(),
     ]
@@ -65,6 +66,85 @@ fn message_tools() -> Vec<ToolDescriptor> {
                     "body": { "type": "string", "minLength": 1 }
                 },
                 "required": ["to", "body"]
+            }),
+        },
+    ]
+}
+
+fn ticket_tools() -> Vec<ToolDescriptor> {
+    vec![
+        ToolDescriptor {
+            name: "ticket_list",
+            command: "mellos ticket list [--mine] [--assignee <unit>] [--status <status>] [--parent <id>]",
+            description: "List workspace tickets with their status, priority, assignee, and child-ticket progress.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mine": { "type": "boolean" },
+                    "assignee": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "in_progress", "in_review", "done", "cancelled"] },
+                    "parent_id": { "type": "string" }
+                }
+            }),
+        },
+        ToolDescriptor {
+            name: "ticket_show",
+            command: "mellos ticket show --id <number-or-id>",
+            description: "Show full ticket details, child tickets, and progress comments.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "minLength": 1 }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDescriptor {
+            name: "ticket_create",
+            command: "mellos ticket create --title <text> [--description <text>] [--assignee <unit>] [--priority <low|normal|high|urgent>] [--parent <id>]",
+            description: "Create a ticket (or child ticket under --parent) for yourself, a direct subordinate, your direct superior, or a peer.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "description": { "type": "string" },
+                    "assignee": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                    "parent_id": { "type": "string" }
+                },
+                "required": ["title"]
+            }),
+        },
+        ToolDescriptor {
+            name: "ticket_update",
+            command: "mellos ticket update --id <number-or-id> [--status <status>] [--priority <priority>] [--assignee <unit>] [--title <text>] [--description <text>] [--parent <id>] [--comment <text>]",
+            description: "Update a ticket's status, priority, assignee, or content, optionally appending a progress or review comment.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "minLength": 1 },
+                    "status": { "type": "string", "enum": ["open", "in_progress", "in_review", "done", "cancelled"] },
+                    "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                    "assignee": { "type": "string" },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "description": { "type": "string" },
+                    "parent_id": { "type": "string" },
+                    "comment": { "type": "string" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolDescriptor {
+            name: "ticket_comment",
+            command: "mellos ticket comment --id <number-or-id> --body <text>",
+            description: "Add a progress update, review note, or finding to a ticket.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "minLength": 1 },
+                    "body": { "type": "string", "minLength": 1 }
+                },
+                "required": ["id", "body"]
             }),
         },
     ]

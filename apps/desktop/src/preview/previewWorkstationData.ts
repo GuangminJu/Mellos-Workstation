@@ -3,9 +3,12 @@ import type {
   MessageId,
   NodeId,
   PtyId,
+  TicketCommentId,
+  TicketId,
   WorkspaceId,
 } from '../domain/identifiers';
 import type { UnitMessage } from '../domain/message';
+import type { Ticket, TicketComment } from '../domain/ticket';
 import type { TreeSnapshot, UnitNode } from '../domain/tree';
 
 const WS_ID = 'ws_agame_48a1' as WorkspaceId;
@@ -20,6 +23,8 @@ export interface PreviewWorkstationData {
   readonly tree: TreeSnapshot;
   readonly initialNodeId: NodeId;
   readonly messages: readonly UnitMessage[];
+  readonly tickets: readonly Ticket[];
+  readonly ticketComments: ReadonlyMap<TicketId, readonly TicketComment[]>;
   readonly charters: ReadonlyMap<NodeId, string>;
   readonly instructions: ReadonlyMap<NodeId, string>;
   readonly transcripts: ReadonlyMap<NodeId, readonly string[]>;
@@ -177,6 +182,129 @@ export function createPreviewWorkstationData(now: number): PreviewWorkstationDat
     },
   ];
 
+  const tkt1 = 'tkt_01' as TicketId;
+  const tkt2 = 'tkt_02' as TicketId;
+  const tkt3 = 'tkt_03' as TicketId;
+  const tkt4 = 'tkt_04' as TicketId;
+
+  const tickets: readonly Ticket[] = [
+    {
+      id: tkt1,
+      workspace_id: WS_ID,
+      number: 1,
+      parent_id: null,
+      title: 'Dual-wield weapon slot table and offhand critical bonus',
+      description:
+        'Replace the special cases in EquipSlot.cpp with a unified slot table and wire the offhand crit modifier.',
+      status: 'in_progress',
+      priority: 'high',
+      assignee: N_SOURCE,
+      created_by: { kind: 'boss' },
+      created_at: minutesAgo(now, 90),
+      updated_at: minutesAgo(now, 5),
+      closed_at: null,
+      child_progress: {
+        total: 2,
+        done: 1,
+        in_review: 1,
+        in_progress: 0,
+        open: 0,
+        cancelled: 0,
+      },
+      comment_count: 1,
+    },
+    {
+      id: tkt2,
+      workspace_id: WS_ID,
+      number: 2,
+      parent_id: tkt1,
+      title: 'Extend IAttributeSet v2 with 64-bit hand modifier mask',
+      description: 'Expose hand selector bits so GameCore can apply offhand-only crit bonuses.',
+      status: 'done',
+      priority: 'normal',
+      assignee: N_SHARED,
+      created_by: { kind: 'unit', node_id: N_SOURCE },
+      created_at: minutesAgo(now, 60),
+      updated_at: minutesAgo(now, 15),
+      closed_at: minutesAgo(now, 15),
+      child_progress: { total: 0, done: 0, in_review: 0, in_progress: 0, open: 0, cancelled: 0 },
+      comment_count: 1,
+    },
+    {
+      id: tkt3,
+      workspace_id: WS_ID,
+      number: 3,
+      parent_id: tkt1,
+      title: 'Migrate EquipSlot.cpp to table-driven slot descriptors',
+      description: 'Remove hard-coded special cases at lines 74 and 96 and cover with unit tests.',
+      status: 'in_review',
+      priority: 'high',
+      assignee: N_GAMECORE,
+      created_by: { kind: 'unit', node_id: N_SOURCE },
+      created_at: minutesAgo(now, 55),
+      updated_at: minutesAgo(now, 4),
+      closed_at: null,
+      child_progress: { total: 0, done: 0, in_review: 0, in_progress: 0, open: 0, cancelled: 0 },
+      comment_count: 1,
+    },
+    {
+      id: tkt4,
+      workspace_id: WS_ID,
+      number: 4,
+      parent_id: null,
+      title: 'Investigate fog reprojection frame-time spike on high preset',
+      description: 'GPU timing jumped by 1.4ms after the temporal clamp change.',
+      status: 'open',
+      priority: 'urgent',
+      assignee: N_RENDERING,
+      created_by: { kind: 'boss' },
+      created_at: minutesAgo(now, 30),
+      updated_at: minutesAgo(now, 30),
+      closed_at: null,
+      child_progress: { total: 0, done: 0, in_review: 0, in_progress: 0, open: 0, cancelled: 0 },
+      comment_count: 0,
+    },
+  ];
+
+  const ticketComments = new Map<TicketId, readonly TicketComment[]>([
+    [
+      tkt1,
+      [
+        {
+          id: 'tcmt_01' as TicketCommentId,
+          ticket_id: tkt1,
+          author: { kind: 'unit', node_id: N_SOURCE },
+          body: 'Split into #2 (Shared interface) and #3 (GameCore slot table).',
+          created_at: minutesAgo(now, 50),
+        },
+      ],
+    ],
+    [
+      tkt2,
+      [
+        {
+          id: 'tcmt_02' as TicketCommentId,
+          ticket_id: tkt2,
+          author: { kind: 'unit', node_id: N_SHARED },
+          body: 'Header merged and verified by attribute mask unit tests.',
+          created_at: minutesAgo(now, 15),
+        },
+      ],
+    ],
+    [
+      tkt3,
+      [
+        {
+          id: 'tcmt_03' as TicketCommentId,
+          ticket_id: tkt3,
+          author: { kind: 'unit', node_id: N_GAMECORE },
+          body: 'Slot table implemented and all combat tests pass. Ready for review.',
+          created_at: minutesAgo(now, 4),
+        },
+      ],
+    ],
+  ]);
+
   return {
     tree: {
       workspace: {
@@ -195,6 +323,8 @@ export function createPreviewWorkstationData(now: number): PreviewWorkstationDat
     },
     initialNodeId: N_GAMECORE,
     messages,
+    tickets,
+    ticketComments,
     instructions: new Map([[N_ROOT, 'Ask me before a milestone date moves.']]),
     charters: new Map([
       [N_ROOT, '# AGame\n\nShip the milestone build. Decide what the game does; leave how to the units.'],
