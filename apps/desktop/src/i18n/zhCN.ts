@@ -40,6 +40,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Interface language, also told to every agent when it starts': '界面语言，Agent 启动时也会被告知',
 
   Units: '单元',
+  'Drag to resize unit list (double-click to reset)': '拖动调整左侧单元列表宽度（双击恢复默认）',
+  'Drag to resize inspector panel (double-click to reset)': '拖动调整右侧面板宽度（双击恢复默认）',
   'Only the units, each under its superior': '只显示单元，每个单元排在它的上级下面',
   'Every folder of the project, as it lies on disk': '项目的全部文件夹，按磁盘上的结构显示',
   Working: '工作中',

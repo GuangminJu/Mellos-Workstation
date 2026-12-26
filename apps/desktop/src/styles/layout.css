@@ -104,13 +104,18 @@
   overflow: hidden;
 }
 
+.workspace-body.is-resizing-panes,
+.workspace-body.is-resizing-panes * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 .left-pane {
   width: var(--tree-width);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--surface-panel);
-  border-right: 1px solid var(--border-subtle);
   min-height: 0;
 }
 
@@ -129,8 +134,44 @@
   display: flex;
   flex-direction: column;
   background: var(--surface-panel);
-  border-left: 1px solid var(--border-subtle);
   min-height: 0;
+}
+
+.pane-resizer {
+  position: relative;
+  width: 1px;
+  flex-shrink: 0;
+  background: var(--border-subtle);
+  cursor: col-resize;
+  z-index: 20;
+  outline: none;
+  transition: background-color 120ms ease;
+}
+
+.pane-resizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+}
+
+.pane-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 3px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.pane-resizer.dragging::after {
+  background: var(--accent-cyan);
 }
 
 .inspector-section {

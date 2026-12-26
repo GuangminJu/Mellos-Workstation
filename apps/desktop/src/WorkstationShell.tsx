@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import {
   ChevronsDownUp,
   ChevronsUpDown,
@@ -19,12 +19,26 @@ import {
 } from './api/tauriBridge';
 import type { WorkstationSession } from './app/workstationSessionTypes';
 import { CreateUnitModal } from './components/CreateUnitModal';
+import { PaneResizeHandle } from './components/PaneResizeHandle';
 import { StatusBar } from './components/StatusBar';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TreeContextMenu, type UnitMenuCommand } from './components/TreeContextMenu';
 import { UnitInspector, type InspectorTab } from './components/UnitInspector';
 import { UnitTerminalPane } from './components/UnitTerminalPane';
 import { UnitTree } from './components/UnitTree';
+import {
+  DEFAULT_LEFT_PANE_WIDTH,
+  DEFAULT_RIGHT_PANE_WIDTH,
+  MAX_SIDE_PANE_WIDTH,
+  MIN_LEFT_PANE_WIDTH,
+  MIN_RIGHT_PANE_WIDTH,
+  clampPaneWidths,
+  loadPaneWidths,
+  resizeLeftPane,
+  resizeRightPane,
+  savePaneWidths,
+  type PaneWidths,
+} from './rules/paneLayout';
 import {
   foldedBy,
   UNIT_TREE_MODES,
@@ -89,6 +103,20 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
     readonly node: UnitNode;
   } | null>(null);
   const [newUnit, setNewUnit] = useState<NewUnitDraft | null>(null);
+  const [paneWidths, setPaneWidths] = useState<PaneWidths>(() => loadPaneWidths());
+  const [bodyWidth, setBodyWidth] = useState<number>(0);
+  const [resizingPanes, setResizingPanes] = useState(false);
+  const workspaceBodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = workspaceBodyRef.current;
+    if (!el) return;
+    const measure = () => setBodyWidth(el.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [route.kind]);
 
   const projectName = route.kind === 'main' ? (tree?.workspace.name ?? null) : null;
   useEffect(() => {
@@ -129,6 +157,22 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
 
   const workspace = tree?.workspace ?? null;
   const selectedNode = tree ? findUnit(tree, state.selectedNodeId) : null;
+  const showLeftPane = tree !== null || state.workspaces.length === 0;
+  const showRightPane = Boolean(tree && selectedNode);
+  const effectivePaneWidths = clampPaneWidths(paneWidths, bodyWidth, {
+    hasLeft: showLeftPane,
+    hasRight: showRightPane,
+  });
+
+  function updatePaneWidths(next: PaneWidths) {
+    setPaneWidths(next);
+    savePaneWidths(next);
+  }
+
+  const workspaceBodyStyle = {
+    '--tree-width': `${effectivePaneWidths.left}px`,
+    '--right-pane-width': `${effectivePaneWidths.right}px`,
+  } as CSSProperties;
 
   function openPopup(node: UnitNode) {
     if (state.activeWorkspaceId) {
@@ -176,9 +220,14 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
 
       <StatusBanners session={session} />
 
-      <div className="workspace-body">
-        {(tree !== null || state.workspaces.length === 0) && (
-          <aside className="left-pane">
+      <div
+        ref={workspaceBodyRef}
+        className={`workspace-body ${resizingPanes ? 'is-resizing-panes' : ''}`}
+        style={workspaceBodyStyle}
+      >
+        {showLeftPane && (
+          <>
+            <aside className="left-pane">
           <div className="pane-header">
             <div className="mode-switch" role="tablist">
               {UNIT_TREE_MODES.map((mode) => {
@@ -248,6 +297,23 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
             />
           </div>
         </aside>
+            <PaneResizeHandle
+              side="left"
+              value={effectivePaneWidths.left}
+              min={MIN_LEFT_PANE_WIDTH}
+              max={MAX_SIDE_PANE_WIDTH}
+              label={t('Drag to resize unit list (double-click to reset)')}
+              onChange={(nextLeft) =>
+                updatePaneWidths(resizeLeftPane(effectivePaneWidths, nextLeft, bodyWidth, showRightPane))
+              }
+              onReset={() =>
+                updatePaneWidths(
+                  resizeLeftPane(effectivePaneWidths, DEFAULT_LEFT_PANE_WIDTH, bodyWidth, showRightPane),
+                )
+              }
+              onDraggingChange={setResizingPanes}
+            />
+          </>
         )}
 
         <UnitTerminalPane
@@ -268,24 +334,42 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         />
 
         {tree && selectedNode && (
-          <UnitInspector
-            tree={tree}
-            node={selectedNode}
-            messages={state.selectedMessages}
-            charter={state.selectedCharter}
-            translation={translation}
-            activeTab={inspectorTab}
-            onChangeTab={setInspectorTab}
-            selectedDocPath={selectedDocPath}
-            onSelectDocPath={setSelectedDocPath}
-            onSelectNode={session.selectNode}
-            onChangeAgent={session.setUnitAgent}
-            onChangeModel={session.setUnitModel}
-            onChangeCodexAppListing={session.setUnitCodexAppListing}
-            onSaveCharter={session.saveCharter}
-            onSaveInstructions={session.saveInstructions}
-            onError={session.reportError}
-          />
+          <>
+            <PaneResizeHandle
+              side="right"
+              value={effectivePaneWidths.right}
+              min={MIN_RIGHT_PANE_WIDTH}
+              max={MAX_SIDE_PANE_WIDTH}
+              label={t('Drag to resize inspector panel (double-click to reset)')}
+              onChange={(nextRight) =>
+                updatePaneWidths(resizeRightPane(effectivePaneWidths, nextRight, bodyWidth, showLeftPane))
+              }
+              onReset={() =>
+                updatePaneWidths(
+                  resizeRightPane(effectivePaneWidths, DEFAULT_RIGHT_PANE_WIDTH, bodyWidth, showLeftPane),
+                )
+              }
+              onDraggingChange={setResizingPanes}
+            />
+            <UnitInspector
+              tree={tree}
+              node={selectedNode}
+              messages={state.selectedMessages}
+              charter={state.selectedCharter}
+              translation={translation}
+              activeTab={inspectorTab}
+              onChangeTab={setInspectorTab}
+              selectedDocPath={selectedDocPath}
+              onSelectDocPath={setSelectedDocPath}
+              onSelectNode={session.selectNode}
+              onChangeAgent={session.setUnitAgent}
+              onChangeModel={session.setUnitModel}
+              onChangeCodexAppListing={session.setUnitCodexAppListing}
+              onSaveCharter={session.saveCharter}
+              onSaveInstructions={session.saveInstructions}
+              onError={session.reportError}
+            />
+          </>
         )}
       </div>
 
