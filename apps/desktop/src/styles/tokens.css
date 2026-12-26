@@ -14,6 +14,7 @@
   --text-muted: #6c788e;
 
   --state-working: #22c55e;
+  --state-subordinates-working: #34d399;
   --state-working-soft: rgba(34, 197, 94, 0.14);
   --state-working-border: rgba(34, 197, 94, 0.36);
 

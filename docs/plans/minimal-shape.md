@@ -429,7 +429,10 @@ the selected unit's inspector on the right. The left pane switches between two v
 only (each under its superior) or every folder of the project on disk (unmanaged directories
 offer a Make unit action) — and has two buttons that open every directory or close all but the
 root. Each unit row shows the name of its directory, the unit's name when that differs, its
-agent, whether it is running, how many messages wait in its inbox, and its status summary.
+agent, its status marker (including a distinct "subordinates working" marker when an idle
+or dormant unit has any descendant currently `Working`, while preserving alert markers such
+as `Blocked`, `Failed`, or `Crashed`), how many messages wait in its inbox, and its status
+summary.
 The middle pane keeps the native terminal untouched as the primary interactive surface — with
 scrollback, a scroll bar, bottom-right controls (`KeyRecord` diagnostic log copy button without
 recording typed text, plus jump-to-ends buttons), clickable web addresses opening in the default

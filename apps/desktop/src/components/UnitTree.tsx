@@ -1,7 +1,13 @@
 import { ChevronDown, ChevronRight, FileText, Folder, Plus } from 'lucide-react';
-import type { MouseEvent } from 'react';
+import { useMemo, type MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
-import type { TreeSnapshot, UnitNode, UnmanagedDir } from '../domain/tree';
+import {
+  countWorkingDescendantsByUnit,
+  resolveTreeUnitDisplayState,
+  type TreeSnapshot,
+  type UnitNode,
+  type UnmanagedDir,
+} from '../domain/tree';
 import type { WorkspaceDocFile } from '../domain/translation';
 import { t } from '../i18n/translate';
 import {
@@ -11,7 +17,12 @@ import {
   type UnitTreeMode,
 } from '../rules/unitTreeLayout';
 import { AgentIcon } from './AgentIcon';
-import { RuntimeDot, runtimeLabel } from './RuntimeBadge';
+import {
+  TreeUnitDot,
+  runtimeLabel,
+  subordinatesWorkingLabel,
+  treeUnitStateClass,
+} from './RuntimeBadge';
 
 export interface UnitTreeProps {
   readonly tree: TreeSnapshot | null;
@@ -46,6 +57,11 @@ export function UnitTree(props: UnitTreeProps) {
     onMakeUnit,
     onOpenDoc,
   } = props;
+
+  const workingDescendants = useMemo(
+    () => (tree ? countWorkingDescendantsByUnit(tree) : new Map<NodeId, number>()),
+    [tree],
+  );
 
   if (!tree) {
     return (
@@ -130,7 +146,16 @@ export function UnitTree(props: UnitTreeProps) {
         }
 
         const { node } = row;
-        const state = runtimeLabel(node.runtime_state);
+        const workingSubordinates = workingDescendants.get(node.id) ?? 0;
+        const displayState = resolveTreeUnitDisplayState(node.runtime_state, workingSubordinates);
+        const ownStateLabel = runtimeLabel(node.runtime_state);
+        const subWorkingLabel =
+          workingSubordinates > 0 ? subordinatesWorkingLabel(workingSubordinates) : null;
+        const fallbackStateLabel =
+          displayState === 'SubordinatesWorking' && subWorkingLabel
+            ? subWorkingLabel
+            : ownStateLabel;
+        const stateClass = treeUnitStateClass(displayState);
         const folder = row.name || rootFolder;
         const originalSummary = node.status_summary;
         const displaySummary = originalSummary
@@ -142,9 +167,14 @@ export function UnitTree(props: UnitTreeProps) {
             key={node.id}
             role="treeitem"
             aria-selected={node.id === selectedNodeId}
-            className={`tree-row unit ${node.runtime_state.toLowerCase()} ${node.id === selectedNodeId ? 'selected' : ''}`}
+            className={`tree-row unit ${stateClass} ${node.id === selectedNodeId ? 'selected' : ''}`}
             style={{ paddingLeft }}
-            title={[node.rel_dir || tree.workspace.repo_root, state, originalSummary]
+            title={[
+              node.rel_dir || tree.workspace.repo_root,
+              displayState === 'SubordinatesWorking' ? subWorkingLabel : ownStateLabel,
+              displayState === 'SubordinatesWorking' ? ownStateLabel : subWorkingLabel,
+              originalSummary,
+            ]
               .filter(Boolean)
               .join(' · ')}
             onClick={() => onSelectNode(node.id)}
@@ -152,7 +182,11 @@ export function UnitTree(props: UnitTreeProps) {
           >
             {guides}
             {chevron}
-            <RuntimeDot state={node.runtime_state} />
+            <TreeUnitDot
+              displayState={displayState}
+              ownState={node.runtime_state}
+              workingSubordinates={workingSubordinates}
+            />
             <div className="tree-unit-text">
               <div className="tree-unit-heading">
                 <span className="tree-folder">{folder}</span>
@@ -169,7 +203,7 @@ export function UnitTree(props: UnitTreeProps) {
                 </span>
               </div>
               <div className="tree-unit-status">
-                {displaySummary ?? <span className="tree-unit-state">{state}</span>}
+                {displaySummary ?? <span className="tree-unit-state">{fallbackStateLabel}</span>}
               </div>
             </div>
           </div>

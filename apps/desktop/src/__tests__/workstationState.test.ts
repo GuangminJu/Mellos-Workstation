@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { ServerEvent } from '../domain/events';
 import type { IsoTimestamp, MessageId, NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitMessage } from '../domain/message';
-import { isUnitRunning, type TreeSnapshot, type UnitNode } from '../domain/tree';
+import {
+  countWorkingDescendantsByUnit,
+  isUnitRunning,
+  resolveTreeUnitDisplayState,
+  type TreeSnapshot,
+  type UnitNode,
+} from '../domain/tree';
 import { flattenUnitTree, foldedBy, withToggledDir } from '../rules/unitTreeLayout';
 import {
   INITIAL_WORKSTATION_STATE,
@@ -193,5 +199,42 @@ describe('unit tree rows', () => {
     expect(isUnitRunning({ ...dormant, runtime_state: 'Working' })).toBe(true);
     expect(isUnitRunning({ ...dormant, runtime_state: 'Waiting' })).toBe(true);
     expect(isUnitRunning({ ...dormant, active_pty_id: 'pty_1' as UnitNode['active_pty_id'] })).toBe(true);
+  });
+
+  it('counts working descendants across all depths and resolves left-tree display status', () => {
+    const deepWorkingTree: TreeSnapshot = {
+      ...TREE,
+      nodes: [
+        { ...unit(ROOT, null, [SOURCE]), runtime_state: 'Waiting' },
+        { ...unit(SOURCE, ROOT, [CORE]), runtime_state: 'Dormant' },
+        { ...unit(CORE, SOURCE, []), runtime_state: 'Working' },
+      ],
+    };
+
+    const counts = countWorkingDescendantsByUnit(deepWorkingTree);
+    expect(counts.get(ROOT)).toBe(1);
+    expect(counts.get(SOURCE)).toBe(1);
+    expect(counts.get(CORE)).toBeUndefined();
+
+    expect(resolveTreeUnitDisplayState('Waiting', 1)).toBe('SubordinatesWorking');
+    expect(resolveTreeUnitDisplayState('Dormant', 1)).toBe('SubordinatesWorking');
+    expect(resolveTreeUnitDisplayState('Working', 2)).toBe('Working');
+    expect(resolveTreeUnitDisplayState('Blocked', 1)).toBe('Blocked');
+    expect(resolveTreeUnitDisplayState('Failed', 1)).toBe('Failed');
+    expect(resolveTreeUnitDisplayState('Crashed', 1)).toBe('Crashed');
+    expect(resolveTreeUnitDisplayState('Waiting', 0)).toBe('Waiting');
+    expect(resolveTreeUnitDisplayState('Dormant', 0)).toBe('Dormant');
+
+    const multiWorkingTree: TreeSnapshot = {
+      ...TREE,
+      nodes: [
+        { ...unit(ROOT, null, [SOURCE]), runtime_state: 'Waiting' },
+        { ...unit(SOURCE, ROOT, [CORE]), runtime_state: 'Working' },
+        { ...unit(CORE, SOURCE, []), runtime_state: 'Working' },
+      ],
+    };
+    const multiCounts = countWorkingDescendantsByUnit(multiWorkingTree);
+    expect(multiCounts.get(ROOT)).toBe(2);
+    expect(multiCounts.get(SOURCE)).toBe(1);
   });
 });

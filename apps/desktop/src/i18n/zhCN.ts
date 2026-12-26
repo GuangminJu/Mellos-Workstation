@@ -45,6 +45,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Only the units, each under its superior': '只显示单元，每个单元排在它的上级下面',
   'Every folder of the project, as it lies on disk': '项目的全部文件夹，按磁盘上的结构显示',
   Working: '工作中',
+  'Subordinates working ({count})': '下级工作中（{count}）',
   Waiting: '等待中',
   'Needs an answer': '等人回答',
   'Stopped on an error': '出错停下',

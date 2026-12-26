@@ -1,4 +1,4 @@
-import type { RuntimeState } from '../domain/tree';
+import type { RuntimeState, TreeUnitDisplayState } from '../domain/tree';
 import { t } from '../i18n/translate';
 
 export function runtimeLabel(state: RuntimeState): string {
@@ -18,8 +18,45 @@ export function runtimeLabel(state: RuntimeState): string {
   }
 }
 
+export function subordinatesWorkingLabel(count: number): string {
+  return t('Subordinates working ({count})', { count });
+}
+
+export function treeUnitStateClass(state: TreeUnitDisplayState): string {
+  return state === 'SubordinatesWorking' ? 'subordinates-working' : state.toLowerCase();
+}
+
 export function RuntimeDot({ state }: { readonly state: RuntimeState }) {
   return <span className={`runtime-dot ${state.toLowerCase()}`} title={runtimeLabel(state)} />;
+}
+
+export function TreeUnitDot({
+  displayState,
+  ownState,
+  workingSubordinates,
+}: {
+  readonly displayState: TreeUnitDisplayState;
+  readonly ownState: RuntimeState;
+  readonly workingSubordinates: number;
+}) {
+  const ownLabel = runtimeLabel(ownState);
+  const subLabel =
+    workingSubordinates > 0 ? subordinatesWorkingLabel(workingSubordinates) : null;
+  const title =
+    displayState === 'SubordinatesWorking'
+      ? [subLabel, ownLabel].filter(Boolean).join(' · ')
+      : [ownLabel, subLabel].filter(Boolean).join(' · ');
+  const hasWorkingSubordinatesRing =
+    displayState !== 'SubordinatesWorking' &&
+    displayState !== 'Working' &&
+    workingSubordinates > 0;
+
+  return (
+    <span
+      className={`runtime-dot ${treeUnitStateClass(displayState)} ${hasWorkingSubordinatesRing ? 'has-working-subordinates' : ''}`}
+      title={title}
+    />
+  );
 }
 
 export function RuntimeBadge({ state }: { readonly state: RuntimeState }) {

@@ -5,6 +5,9 @@ export const RUNTIME_STATES = ['Dormant', 'Working', 'Waiting', 'Blocked', 'Fail
 
 export type RuntimeState = (typeof RUNTIME_STATES)[number];
 
+/** Left-tree display status: adds a rolled-up state when an idle unit has working descendants. */
+export type TreeUnitDisplayState = RuntimeState | 'SubordinatesWorking';
+
 /** The agent kinds the daemon has adapters for. */
 export const AGENT_KINDS = ['claude', 'codex', 'agy', 'generic'] as const;
 
@@ -75,6 +78,44 @@ export function isUnitRunning(node: UnitNode): boolean {
     node.active_pty_id !== null ||
     (node.runtime_state !== 'Dormant' && node.runtime_state !== 'Crashed')
   );
+}
+
+/**
+ * Counts how many strict descendant units (at any depth below a unit) are currently `Working`.
+ * Walks `parent_id` links with cycle guards so malformed trees never loop.
+ */
+export function countWorkingDescendantsByUnit(tree: UnitTree): ReadonlyMap<NodeId, number> {
+  const byId = new Map(tree.nodes.map((node) => [node.id, node]));
+  const counts = new Map<NodeId, number>();
+
+  for (const node of tree.nodes) {
+    if (node.runtime_state !== 'Working') continue;
+    const seen = new Set<NodeId>([node.id]);
+    let ancestorId = node.parent_id;
+    while (ancestorId !== null && !seen.has(ancestorId)) {
+      seen.add(ancestorId);
+      counts.set(ancestorId, (counts.get(ancestorId) ?? 0) + 1);
+      ancestorId = byId.get(ancestorId)?.parent_id ?? null;
+    }
+  }
+
+  return counts;
+}
+
+/**
+ * Resolves the status indicator shown for a unit row in the left tree.
+ * An idle (`Waiting` or `Dormant`) unit with any working descendant shows `SubordinatesWorking`
+ * so active branches remain visible at a glance even when collapsed. Alert states (`Blocked`,
+ * `Failed`, `Crashed`) and `Working` keep their own primary state.
+ */
+export function resolveTreeUnitDisplayState(
+  state: RuntimeState,
+  workingDescendantCount: number,
+): TreeUnitDisplayState {
+  if (workingDescendantCount > 0 && (state === 'Waiting' || state === 'Dormant')) {
+    return 'SubordinatesWorking';
+  }
+  return state;
 }
 
 export interface UnitCharter {

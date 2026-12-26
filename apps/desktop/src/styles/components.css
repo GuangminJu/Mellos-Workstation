@@ -165,8 +165,36 @@
   flex-shrink: 0;
 }
 
+@keyframes subordinates-working-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.34);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.14);
+  }
+}
+
 .runtime-dot.working {
   background: var(--state-working);
+}
+
+.runtime-dot.subordinates-working {
+  border: 1.5px solid var(--state-subordinates-working);
+  background: rgba(52, 211, 153, 0.2);
+  animation: subordinates-working-pulse 2s ease-in-out infinite;
+}
+
+.runtime-dot.has-working-subordinates {
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.45);
+  animation: subordinates-working-pulse 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runtime-dot.subordinates-working,
+  .runtime-dot.has-working-subordinates {
+    animation: none;
+  }
 }
 
 .runtime-dot.waiting {
@@ -205,6 +233,10 @@
 .runtime-badge.working,
 .tree-row.working .tree-unit-state {
   color: #86efac;
+}
+
+.tree-row.subordinates-working .tree-unit-state {
+  color: #6ee7b7;
 }
 
 .runtime-badge.waiting,
