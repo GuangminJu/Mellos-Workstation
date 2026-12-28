@@ -671,16 +671,57 @@ fn spawn_reader_thread(
         })
 }
 
+struct ExitSenderGuard {
+    exit_tx: watch::Sender<Option<PtyExitInfo>>,
+}
+
+impl ExitSenderGuard {
+    const fn new(exit_tx: watch::Sender<Option<PtyExitInfo>>) -> Self {
+        Self { exit_tx }
+    }
+
+    fn send(&self, exit_info: PtyExitInfo) {
+        let _ = self.exit_tx.send(Some(exit_info));
+    }
+}
+
+impl Drop for ExitSenderGuard {
+    fn drop(&mut self) {
+        if self.exit_tx.borrow().is_none() {
+            let _ = self.exit_tx.send(Some(PtyExitInfo {
+                exit_code: None,
+                reason: PtyExitReason::WaitError,
+                signal: None,
+            }));
+        }
+    }
+}
+
 fn spawn_waiter_thread(
-    mut child: Box<dyn Child + Send + Sync>,
+    child: Box<dyn Child + Send + Sync>,
     gate: Arc<ShutdownGate<ActivePtyHandles>>,
     exit_tx: watch::Sender<Option<PtyExitInfo>>,
     shutdown_requested: Arc<AtomicBool>,
     reader_done: Arc<ReaderDoneSignal>,
 ) -> Result<(), PtySessionError> {
+    spawn_waiter_thread_with_cleanup(child, exit_tx, shutdown_requested, reader_done, move || {
+        // Release ConPTY master once so Windows ConPTY flushes buffered stdout and closes
+        // the pipe cleanly while the reader thread drains all trailing output.
+        let _ = release_handles(&gate, false);
+    })
+}
+
+fn spawn_waiter_thread_with_cleanup(
+    mut child: Box<dyn Child + Send + Sync>,
+    exit_tx: watch::Sender<Option<PtyExitInfo>>,
+    shutdown_requested: Arc<AtomicBool>,
+    reader_done: Arc<ReaderDoneSignal>,
+    on_exit: impl FnOnce() + Send + 'static,
+) -> Result<(), PtySessionError> {
     thread::Builder::new()
         .name("mellos-pty-waiter".to_owned())
         .spawn(move || {
+            let exit_guard = ExitSenderGuard::new(exit_tx);
             let exit_info = match child.wait() {
                 Ok(status) => {
                     let reason = if shutdown_requested.load(Ordering::SeqCst) {
@@ -705,11 +746,9 @@ fn spawn_waiter_thread(
                 },
             };
 
-            // Release ConPTY master once so Windows ConPTY flushes buffered stdout and closes
-            // the pipe cleanly while the reader thread drains all trailing output.
-            let _ = release_handles(&gate, false);
+            on_exit();
             let _ = reader_done.wait_timeout(READER_DRAIN_WAIT_TIMEOUT);
-            let _ = exit_tx.send(Some(exit_info));
+            exit_guard.send(exit_info);
         })
         .map(|_| ())
         .map_err(|err| PtySessionError::ThreadSpawnFailed {
@@ -808,5 +847,114 @@ mod tests {
         assert_eq!(late.initial, ProgramStatus::Cleared);
         assert_eq!(late.initial_seq, 4);
         assert!(matches!(late.events.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[derive(Debug)]
+    struct StubChild {
+        panic_on_wait: bool,
+        exit_code: u32,
+    }
+
+    impl portable_pty::ChildKiller for StubChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(Self {
+                panic_on_wait: self.panic_on_wait,
+                exit_code: self.exit_code,
+            })
+        }
+    }
+
+    impl portable_pty::Child for StubChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            assert!(!self.panic_on_wait, "simulated waiter thread unwind");
+            Ok(portable_pty::ExitStatus::with_exit_code(self.exit_code))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+
+        #[cfg(windows)]
+        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn waiter_thread_early_unwind_delivers_wait_error_exit_status() {
+        let (exit_tx, mut exit_rx) = tokio::sync::watch::channel(None);
+        let shutdown_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_done = std::sync::Arc::new(super::ReaderDoneSignal::new());
+        reader_done.mark_done();
+
+        super::spawn_waiter_thread_with_cleanup(
+            Box::new(StubChild {
+                panic_on_wait: true,
+                exit_code: 0,
+            }),
+            exit_tx,
+            shutdown_requested,
+            reader_done,
+            || {},
+        )
+        .expect("spawn waiter thread");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), exit_rx.changed())
+            .await
+            .expect("exit watch timed out")
+            .expect("exit watch must receive fallback WaitError status");
+
+        let status = exit_rx.borrow().clone().expect("fallback exit info");
+        assert_eq!(
+            status,
+            crate::protocol::PtyExitInfo {
+                exit_code: None,
+                reason: crate::protocol::PtyExitReason::WaitError,
+                signal: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn waiter_thread_normal_exit_preserves_process_exit_status() {
+        let (exit_tx, mut exit_rx) = tokio::sync::watch::channel(None);
+        let shutdown_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_done = std::sync::Arc::new(super::ReaderDoneSignal::new());
+        reader_done.mark_done();
+
+        super::spawn_waiter_thread_with_cleanup(
+            Box::new(StubChild {
+                panic_on_wait: false,
+                exit_code: 42,
+            }),
+            exit_tx,
+            shutdown_requested,
+            reader_done,
+            || {},
+        )
+        .expect("spawn waiter thread");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), exit_rx.changed())
+            .await
+            .expect("exit watch timed out")
+            .expect("exit watch must receive process exit status");
+
+        let status = exit_rx.borrow().clone().expect("process exit info");
+        assert_eq!(
+            status,
+            crate::protocol::PtyExitInfo {
+                exit_code: Some(42),
+                reason: crate::protocol::PtyExitReason::ProcessExited,
+                signal: None,
+            }
+        );
     }
 }
