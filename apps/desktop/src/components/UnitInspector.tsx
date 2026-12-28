@@ -360,13 +360,20 @@ export function UnitInspector({
   const instructionsTranslated = translation.state.documentsByKey.get(instructionsKey) ?? null;
   const charterLoading = translation.state.loadingDocumentKeys.has(charterKey);
   const instructionsLoading = translation.state.loadingDocumentKeys.has(instructionsKey);
+  const charterError = translation.state.documentErrorsByKey.get(charterKey) ?? null;
+  const instructionsError = translation.state.documentErrorsByKey.get(instructionsKey) ?? null;
 
   useEffect(() => {
     if (!translationEnabled || activeTab !== 'charter' || !charter) return;
-    if (charter.charter_md && !charterTranslated && !charterLoading) {
+    if (charter.charter_md && !charterTranslated && !charterLoading && !charterError) {
       translation.requestDocumentTranslation({ kind: 'charter', node_id: node.id });
     }
-    if (charter.instructions_md && !instructionsTranslated && !instructionsLoading) {
+    if (
+      charter.instructions_md &&
+      !instructionsTranslated &&
+      !instructionsLoading &&
+      !instructionsError
+    ) {
       translation.requestDocumentTranslation({ kind: 'instructions', node_id: node.id });
     }
   }, [
@@ -378,6 +385,8 @@ export function UnitInspector({
     instructionsTranslated,
     charterLoading,
     instructionsLoading,
+    charterError,
+    instructionsError,
     translation,
   ]);
 
@@ -386,13 +395,24 @@ export function UnitInspector({
     : null;
   const selectedDoc = docKey ? (translation.state.documentsByKey.get(docKey) ?? null) : null;
   const selectedDocLoading = docKey ? translation.state.loadingDocumentKeys.has(docKey) : false;
+  const selectedDocError = docKey
+    ? (translation.state.documentErrorsByKey.get(docKey) ?? null)
+    : null;
 
   useEffect(() => {
     if (!translationEnabled || activeTab !== 'docs' || !selectedDocPath) return;
-    if (!selectedDoc && !selectedDocLoading) {
+    if (!selectedDoc && !selectedDocLoading && !selectedDocError) {
       translation.requestDocumentTranslation({ kind: 'file', rel_path: selectedDocPath });
     }
-  }, [translationEnabled, activeTab, selectedDocPath, selectedDoc, selectedDocLoading, translation]);
+  }, [
+    translationEnabled,
+    activeTab,
+    selectedDocPath,
+    selectedDoc,
+    selectedDocLoading,
+    selectedDocError,
+    translation,
+  ]);
 
   function unitLink(nodeId: NodeId) {
     const unit = findUnit(tree, nodeId);
@@ -720,6 +740,7 @@ export function UnitInspector({
             translationEnabled={true}
             translatedDoc={charterTranslated}
             translationLoading={charterLoading}
+            translationError={charterError}
             onRefreshTranslation={() =>
               translation.requestDocumentTranslation({
                 kind: 'charter',
@@ -741,6 +762,7 @@ export function UnitInspector({
             translationEnabled={true}
             translatedDoc={instructionsTranslated}
             translationLoading={instructionsLoading}
+            translationError={instructionsError}
             onRefreshTranslation={() =>
               translation.requestDocumentTranslation({
                 kind: 'instructions',
@@ -765,6 +787,7 @@ export function UnitInspector({
           }}
           document={selectedDoc}
           loading={selectedDocLoading}
+          error={selectedDocError}
           onRefreshDoc={(relPath) =>
             translation.requestDocumentTranslation({
               kind: 'file',
