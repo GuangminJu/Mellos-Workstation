@@ -110,6 +110,36 @@ impl Drop for LiveWorker {
     }
 }
 
+struct InFlightWorker<'a> {
+    lane: &'a TranslatorLane,
+    worker: Option<LiveWorker>,
+}
+
+impl<'a> InFlightWorker<'a> {
+    fn new(lane: &'a TranslatorLane, worker: LiveWorker) -> Self {
+        Self {
+            lane,
+            worker: Some(worker),
+        }
+    }
+
+    fn worker_mut(&mut self) -> &mut LiveWorker {
+        self.worker.as_mut().expect("in-flight worker present")
+    }
+
+    fn take(mut self) -> LiveWorker {
+        self.worker.take().expect("in-flight worker present")
+    }
+}
+
+impl Drop for InFlightWorker<'_> {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.lane.retire_worker(worker);
+        }
+    }
+}
+
 /// One serialized warm worker lane (`Interactive` or `Background`).
 #[derive(Debug)]
 pub(crate) struct TranslatorLane {
@@ -183,27 +213,34 @@ impl TranslatorLane {
             return Err("mellosd is stopping".to_owned());
         }
 
-        if guard.is_none() {
-            *guard = Some(self.spawn_worker(&shutdown)?);
-        }
-
-        let worker = guard.as_mut().expect("worker just initialized");
-        let outcome = run_turn(worker, prompt, self.timeout, shutdown.clone()).await;
+        let worker = match guard.take() {
+            Some(worker) => worker,
+            None => self.spawn_worker(&shutdown)?,
+        };
+        let mut in_flight = InFlightWorker::new(self, worker);
+        let outcome = run_turn(
+            in_flight.worker_mut(),
+            prompt,
+            self.timeout,
+            shutdown.clone(),
+        )
+        .await;
 
         match outcome {
             Ok(result) => {
+                let worker = in_flight.take();
                 let should_rotate = worker.turns >= self.max_turns
                     || worker.input_tokens > self.max_input_tokens
                     || *shutdown.borrow();
-                if should_rotate && let Some(retired) = guard.take() {
-                    self.retire_worker(retired);
+                if should_rotate {
+                    self.retire_worker(worker);
+                } else {
+                    *guard = Some(worker);
                 }
                 Ok(result)
             }
             Err(err) => {
-                if let Some(broken) = guard.take() {
-                    self.retire_worker(broken);
-                }
+                // `in_flight` drops here and retires the broken worker.
                 Err(err)
             }
         }
@@ -269,8 +306,9 @@ impl TranslatorLane {
         drop(worker);
         if let Some(conv_id) = conversation_id
             && let Some(cleanup_spec) = self.launcher.cleanup_launch(&self.translator_dir, &conv_id)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
-            tokio::spawn(async move {
+            handle.spawn(async move {
                 let mut cmd = build_sanitized_command(&cleanup_spec);
                 cmd.stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -549,6 +587,108 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         .expect("cleanup command executed");
         let cleaned = fs::read_to_string(&cleanup_log).expect("read cleanup log");
         assert!(cleaned.contains("conv-rot-1"), "{cleaned}");
+
+        jobs.terminate_all();
+    }
+
+    #[tokio::test]
+    async fn cancelled_turn_retires_worker_and_next_turn_uses_fresh_worker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let translator_dir = dir.path().join("translator");
+        let cleanup_log = dir.path().join("cleaned.txt");
+        let stdin_seen = dir.path().join("stdin_seen.txt");
+        let script = dir.path().join(if cfg!(windows) {
+            "cancel_stub.ps1"
+        } else {
+            "cancel_stub.sh"
+        });
+        if cfg!(windows) {
+            fs::write(
+                &script,
+                format!(
+                    r#"
+Write-Output '{{"event":"init","conversation_id":"conv-cancel-1"}}'
+$turn = 0
+while ($null -ne ($line = [Console]::In.ReadLine())) {{
+    $turn++
+    if ($line -match 'SLOW_CANCEL') {{
+        Set-Content -LiteralPath '{}' -Value 'seen'
+        Start-Sleep -Seconds 5
+        Write-Output ('{{"event":"result","result":{{"status":"SUCCESS","conversation_id":"conv-cancel-1","response":"STALE-CANCELLED-RESPONSE","usage":{{"input_tokens":100}},"num_turns":' + $turn + '}}}}')
+    }} else {{
+        Write-Output ('{{"event":"result","result":{{"status":"SUCCESS","conversation_id":"conv-cancel-1","response":"FRESH-RESPONSE-' + $turn + '","usage":{{"input_tokens":100}},"num_turns":' + $turn + '}}}}')
+    }}
+}}
+"#,
+                    stdin_seen.display()
+                ),
+            )
+            .expect("write cancel stub");
+        } else {
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho '{{\"event\":\"init\",\"conversation_id\":\"conv-cancel-1\"}}'\nturn=0\nwhile IFS= read -r line; do\n  turn=$((turn+1))\n  case \"$line\" in\n    *SLOW_CANCEL*)\n      echo seen > \"{}\"\n      exec sleep 5\n      ;;\n    *)\n      echo \"{{\\\"event\\\":\\\"result\\\",\\\"result\\\":{{\\\"status\\\":\\\"SUCCESS\\\",\\\"conversation_id\\\":\\\"conv-cancel-1\\\",\\\"response\\\":\\\"FRESH-RESPONSE-$turn\\\",\\\"usage\\\":{{\\\"input_tokens\\\":100}},\\\"num_turns\\\":$turn}}}}\"\n      ;;\n  esac\ndone\n",
+                    stdin_seen.display()
+                ),
+            )
+            .expect("write cancel stub");
+        }
+
+        let jobs = Arc::new(ActiveTranslatorJobs::default());
+        let lane = Arc::new(
+            TranslatorLane::new(
+                translator_dir,
+                Arc::new(StubLauncher {
+                    script,
+                    cleanup_log: cleanup_log.clone(),
+                }),
+                Arc::clone(&jobs),
+            )
+            .with_limits(Duration::from_secs(10), 5, 10_000),
+        );
+        let (_tx, rx) = watch::channel(false);
+
+        // Start a translation turn and abort it after stdin is written & read by the worker,
+        // before stdout yields a result.
+        let cancelled_handle = tokio::spawn({
+            let lane = Arc::clone(&lane);
+            let rx = rx.clone();
+            async move { lane.translate("SLOW_CANCEL", rx).await }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !stdin_seen.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker received first prompt on stdin");
+
+        // Give run_turn a brief moment to read the init frame so conversation_id is populated.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        cancelled_handle.abort();
+        let join_err = cancelled_handle
+            .await
+            .expect_err("cancelled turn should be aborted");
+        assert!(join_err.is_cancelled());
+
+        // Subsequent turn must spawn a fresh worker (turn=1) and get its own response,
+        // never a stale response from the cancelled turn.
+        let next_res = lane.translate("FRESH_TURN", rx).await;
+        assert_eq!(next_res, Ok("FRESH-RESPONSE-1".to_owned()));
+
+        // Dropping the cancelled turn must also trigger best-effort async conversation cleanup.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !cleanup_log.exists() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("cleanup command executed for cancelled worker");
+        let cleaned = fs::read_to_string(&cleanup_log).expect("read cleanup log");
+        assert!(cleaned.contains("conv-cancel-1"), "{cleaned}");
 
         jobs.terminate_all();
     }
