@@ -398,7 +398,7 @@ fn a_bare_program_name_resolves_to_the_file_with_a_program_extension() {
 
     assert_eq!(
         mellos_pty::program_path::find_program("codex", &search_path, ".EXE;.CMD"),
-        Some(dir.path().join("codex.CMD"))
+        Some(dir.path().join("codex.cmd"))
     );
     assert_eq!(
         mellos_pty::program_path::find_program("absent", &search_path, ".EXE;.CMD"),
@@ -407,6 +407,117 @@ fn a_bare_program_name_resolves_to_the_file_with_a_program_extension() {
     assert_eq!(
         mellos_pty::program_path::find_program("C:/tools/agent.exe", &search_path, ".EXE"),
         Some(std::path::PathBuf::from("C:/tools/agent.exe"))
+    );
+}
+
+#[test]
+fn windows_extension_precedence_and_on_disk_casing_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_dir = dir.path().join("does-not-exist");
+    std::fs::write(dir.path().join("Codex.Cmd"), "@echo off\r\n").unwrap();
+    std::fs::write(dir.path().join("codex.exe"), "binary").unwrap();
+    let search_path = std::env::join_paths([missing_dir.as_path(), dir.path()]).unwrap();
+
+    assert_eq!(
+        mellos_pty::program_path::find_program("codex", &search_path, ".EXE;.CMD"),
+        Some(dir.path().join("codex.exe"))
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("codex", &search_path, ".CMD;.EXE"),
+        Some(dir.path().join("Codex.Cmd"))
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("tool.exe", &search_path, ".EXE;.CMD"),
+        Some(std::path::PathBuf::from("tool.exe"))
+    );
+}
+
+#[test]
+fn posix_bare_program_lookup_resolves_executables_and_dotted_names() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let missing_dir = first_dir.path().join("missing");
+
+    let bare = second_dir.path().join("my-shell");
+    let dotted = second_dir.path().join("python3.11");
+    std::fs::write(&bare, "#!/bin/sh\n").unwrap();
+    std::fs::write(&dotted, "#!/bin/sh\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&bare, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&dotted, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let search_path =
+        std::env::join_paths([missing_dir.as_path(), first_dir.path(), second_dir.path()]).unwrap();
+
+    assert_eq!(
+        mellos_pty::program_path::find_program("my-shell", &search_path, ""),
+        Some(bare)
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("python3.11", &search_path, ""),
+        Some(dotted)
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("absent", &search_path, ""),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_bare_program_lookup_requires_execute_bit_and_follows_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+
+    // Non-executable file in first_dir should be skipped in favor of executable in second_dir.
+    let non_exec = first_dir.path().join("tool");
+    std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let exec = second_dir.path().join("tool");
+    std::fs::write(&exec, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Directory with the same name as a program must be skipped.
+    std::fs::create_dir(first_dir.path().join("subdir-cmd")).unwrap();
+
+    // Symlink to an executable file should resolve; broken symlink should be skipped.
+    let target_bin = target_dir.path().join("real-sh");
+    std::fs::write(&target_bin, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let valid_link = first_dir.path().join("sh-link");
+    symlink(&target_bin, &valid_link).unwrap();
+
+    let broken_link = first_dir.path().join("broken-link");
+    symlink(target_dir.path().join("nonexistent"), &broken_link).unwrap();
+
+    let search_path = std::env::join_paths([first_dir.path(), second_dir.path()]).unwrap();
+
+    assert_eq!(
+        mellos_pty::program_path::find_program("tool", &search_path, ""),
+        Some(exec)
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("subdir-cmd", &search_path, ""),
+        None
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("sh-link", &search_path, ""),
+        Some(valid_link)
+    );
+    assert_eq!(
+        mellos_pty::program_path::find_program("broken-link", &search_path, ""),
+        None
     );
 }
 
