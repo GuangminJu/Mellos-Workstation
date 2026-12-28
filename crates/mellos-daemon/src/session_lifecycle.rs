@@ -208,27 +208,29 @@ impl Orchestrator {
         node_id: &NodeId,
         now: TimestampMs,
     ) -> Result<(), ApiError> {
-        let stopped = self.with_workspace_mut(workspace_id, |ws| {
-            let Some(pty_id) = ws
-                .nodes_runtime
-                .get_mut(node_id)
-                .and_then(|live| live.active_pty_id.take())
-            else {
+        let stopped_pty = self.with_workspace_mut(workspace_id, |ws| {
+            let Some(live) = ws.nodes_runtime.get_mut(node_id) else {
                 return Ok(None);
             };
-            if let Some(live) = ws.nodes_runtime.get_mut(node_id) {
-                live.runtime_state = NodeRuntimeState::Dormant;
-            }
+            let Some(pty_id) = live.active_pty_id.take() else {
+                return Ok(None);
+            };
+            live.runtime_state = NodeRuntimeState::Dormant;
+            let launch_id = live.session_id.clone();
             self.persist_node_session(ws, node_id, now)?;
-            Ok(Some((pty_id, self.node_runtime_changed_event(ws, node_id))))
-        })?;
-        if let Some((pty_id, event)) = stopped {
-            self.auth.agent_tokens().revoke_node(workspace_id, node_id);
-            self.terminal_mailboxes.close(&pty_id);
-            let _ = self.pty_registry.shutdown_session(&pty_id);
-            if let Some(event) = event {
+            if let Some(launch_id) = launch_id.as_ref() {
+                self.auth
+                    .agent_tokens()
+                    .revoke_launch(workspace_id, node_id, launch_id);
+            }
+            if let Some(event) = self.node_runtime_changed_event(ws, node_id) {
                 let _ = self.events.publish(workspace_id.clone(), event);
             }
+            Ok(Some(pty_id))
+        })?;
+        if let Some(pty_id) = stopped_pty {
+            self.terminal_mailboxes.close(&pty_id);
+            let _ = self.pty_registry.shutdown_session(&pty_id);
         }
         Ok(())
     }
@@ -261,7 +263,9 @@ impl Orchestrator {
             )
             .await
             .map_err(|reason| {
-                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+                self.auth
+                    .agent_tokens()
+                    .revoke_launch(workspace_id, node_id, &prep.launch_id);
                 ApiError::unprocessable(
                     ApiErrorCode::AgentUnavailable,
                     format!("failed starting agent '{}': {reason}", prep.agent),
@@ -269,7 +273,7 @@ impl Orchestrator {
                 )
             })?;
         let pty_id = session.id().clone();
-        let (runtime_event, runtime_state) = self
+        let runtime_state = self
             .commit_spawned_session(
                 workspace_id,
                 node_id,
@@ -281,18 +285,18 @@ impl Orchestrator {
                 now,
             )
             .inspect_err(|_| {
-                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+                self.auth
+                    .agent_tokens()
+                    .revoke_launch(workspace_id, node_id, &prep.launch_id);
                 self.terminal_mailboxes.close(&pty_id);
                 let _ = self.pty_registry.shutdown_session(&pty_id);
             })?;
-        if let Some(event) = runtime_event {
-            let _ = self.events.publish(workspace_id.clone(), event);
-        }
         spawn_pty_exit_monitor(
             Arc::clone(self),
             workspace_id.clone(),
             node_id.clone(),
             pty_id.clone(),
+            prep.launch_id.clone(),
             session.watch_exit(),
         );
         // A text that changed while the program was starting reached only the units running then.
@@ -380,7 +384,7 @@ impl Orchestrator {
         brief: NonEmptyText,
         from_boss: Option<&mellos_core::data::identity::Envelope>,
         now: TimestampMs,
-    ) -> Result<(Option<crate::events::ServerEvent>, NodeRuntimeState), ApiError> {
+    ) -> Result<NodeRuntimeState, ApiError> {
         self.queue_opening(workspace_id, node_id, from_boss)?;
         self.with_workspace_mut(workspace_id, |ws| {
             let live = ws
@@ -402,7 +406,10 @@ impl Orchestrator {
                 .map_or(NodeRuntimeState::Working, |node| {
                     self.node_runtime_dto(ws, node).runtime_state
                 });
-            Ok((self.node_runtime_changed_event(ws, node_id), runtime_state))
+            if let Some(event) = self.node_runtime_changed_event(ws, node_id) {
+                let _ = self.events.publish(workspace_id.clone(), event);
+            }
+            Ok(runtime_state)
         })
     }
 
@@ -450,6 +457,7 @@ impl Orchestrator {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn prepare_launch(
         &self,
         workspace_id: &WorkspaceId,
@@ -546,7 +554,12 @@ impl Orchestrator {
                 },
                 secret_token,
             )
-            .map_err(|err| agent_unavailable(&err))?;
+            .map_err(|err| {
+                self.auth
+                    .agent_tokens()
+                    .revoke_launch(workspace_id, node_id, &launch_id);
+                agent_unavailable(&err)
+            })?;
 
         Ok(PreparedNodeLaunch {
             agent,
@@ -582,6 +595,21 @@ impl Orchestrator {
         SecretEnvVar::new("MELLOS_TOKEN", &raw_token)
             .map_err(|err| ApiError::internal(format!("invalid secret env var: {err}")))
     }
+    /// Checks whether `launch_id` is still the unit's latest launch and no replacement session
+    /// has started since it exited.
+    fn is_launch_still_latest_stopped(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        launch_id: &NonEmptyText,
+    ) -> bool {
+        self.with_workspace(workspace_id, |ws| {
+            Ok(ws.nodes_runtime.get(node_id).is_some_and(|live| {
+                live.active_pty_id.is_none() && live.session_id.as_ref() == Some(launch_id)
+            }))
+        })
+        .unwrap_or(false)
+    }
 }
 
 pub(crate) fn attachment_path(ws: &WorkspaceContext, id: &str) -> Result<NonEmptyText, ApiError> {
@@ -598,6 +626,7 @@ fn spawn_pty_exit_monitor(
     workspace_id: WorkspaceId,
     node_id: NodeId,
     pty_id: PtyId,
+    launch_id: NonEmptyText,
     mut exit_rx: tokio::sync::watch::Receiver<Option<PtyExitInfo>>,
 ) {
     tokio::spawn(async move {
@@ -626,13 +655,13 @@ fn spawn_pty_exit_monitor(
         }
 
         let now = now_timestamp_ms();
-        let event = orchestrator
+        let owned_exit = orchestrator
             .with_workspace_mut(&workspace_id, |ws| {
                 let Some(live) = ws.nodes_runtime.get_mut(&node_id) else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 if live.active_pty_id.as_ref() != Some(&pty_id) {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 live.active_pty_id = None;
                 live.runtime_state = if crashed {
@@ -641,22 +670,25 @@ fn spawn_pty_exit_monitor(
                     NodeRuntimeState::Dormant
                 };
                 let _ = orchestrator.persist_node_session(ws, &node_id, now);
-                Ok(orchestrator.node_runtime_changed_event(ws, &node_id))
+                orchestrator
+                    .auth
+                    .agent_tokens()
+                    .revoke_launch(&workspace_id, &node_id, &launch_id);
+                if let Some(event) = orchestrator.node_runtime_changed_event(ws, &node_id) {
+                    let _ = orchestrator.events.publish(workspace_id.clone(), event);
+                }
+                Ok(true)
             })
-            .ok()
-            .flatten();
+            .unwrap_or(false);
 
         // Close the mailbox entry only AFTER `live.active_pty_id` has been cleared under the
         // workspace lock, so no reader ever observes `(Working, None)` during process exit.
         orchestrator.terminal_mailboxes.close(&pty_id);
         let _ = orchestrator.pty_registry.remove(&pty_id);
 
-        if let Some(event) = event {
-            orchestrator
-                .auth
-                .agent_tokens()
-                .revoke_node(&workspace_id, &node_id);
-            let _ = orchestrator.events.publish(workspace_id.clone(), event);
+        if owned_exit
+            && orchestrator.is_launch_still_latest_stopped(&workspace_id, &node_id, &launch_id)
+        {
             orchestrator.tell_senders_agent_ended(&workspace_id, &node_id);
         }
     });
@@ -945,6 +977,385 @@ mod tests {
         }
 
         let _ = ws.close(None).await;
+        daemon.shutdown().await;
+    }
+
+    async fn setup_daemon_with_two_units(
+        root_spec: CustomAgentSpec,
+        child_spec: CustomAgentSpec,
+    ) -> (tempfile::TempDir, DaemonHandle, WorkspaceId, NodeId, NodeId) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        let root_agent = root_spec.name.as_str().to_owned();
+        let child_agent = child_spec.name.as_str().to_owned();
+
+        fs::create_dir_all(repo.join(".mellos")).expect("root mellos dir");
+        fs::create_dir_all(repo.join("child/.mellos")).expect("child mellos dir");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project.toml");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            format!(
+                "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"{root_agent}\"\n"
+            ),
+        )
+        .expect("root node.toml");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("root charter");
+        fs::write(
+            repo.join("child/.mellos/node.toml"),
+            format!(
+                "schema_version = 1\nid = \"child\"\ndisplay_name = \"Child\"\nagent = \"{child_agent}\"\n"
+            ),
+        )
+        .expect("child node.toml");
+        fs::write(repo.join("child/.mellos/CHARTER.md"), "# Child\n").expect("child charter");
+
+        let mut custom_agents = CustomAgentRegistry::empty();
+        custom_agents.insert(root_spec);
+        custom_agents.insert(child_spec);
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            custom_agents: Some(custom_agents),
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start daemon");
+
+        let opened = daemon
+            .orchestrator()
+            .open_workspace(&repo.display().to_string())
+            .expect("open workspace");
+        let root_id = NodeId::parse("root").expect("root");
+        let child_id = NodeId::parse("child").expect("child");
+        (dir, daemon, opened.workspace.id, root_id, child_id)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn interleaved_exit_and_relaunch_preserves_token_and_orders_events() {
+        use crate::events::ServerEvent;
+
+        let scratch = tempfile::tempdir().expect("scratch tempdir");
+        let token_file = scratch.path().join("latest_token.txt");
+        let exit_flag = scratch.path().join("crash_once.flag");
+        fs::write(&exit_flag, "1").expect("write crash flag");
+
+        let unix_cmd = format!(
+            "printf '%s' \"$MELLOS_TOKEN\" > '{token}'; if [ -f '{flag}' ]; then rm -f '{flag}'; exit 7; else sleep 30; fi",
+            token = token_file.display(),
+            flag = exit_flag.display(),
+        );
+        let windows_cmd = format!(
+            "echo|set /p=\"%MELLOS_TOKEN%\" > \"{token}\" & if exist \"{flag}\" (del \"{flag}\" & exit /B 7) else (ping -n 30 127.0.0.1 >nul)",
+            token = token_file.display(),
+            flag = exit_flag.display(),
+        );
+
+        let (_dir, daemon, ws_id, root_id) =
+            setup_daemon_with_agent(shell_agent_spec("crash-then-stay", &unix_cmd, &windows_cmd))
+                .await;
+        let orch = daemon.orchestrator();
+        let mut events_rx = orch.events().subscribe();
+
+        // First launch crashes immediately; wait until active_pty_id clears and relaunch right away.
+        let first = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("first wake");
+        let first_launch_id = first.session_id.expect("first launch id");
+
+        wait_until(|| {
+            orch.with_workspace(&ws_id, |ws| {
+                Ok(ws
+                    .nodes_runtime
+                    .get(&root_id)
+                    .is_some_and(|live| live.active_pty_id.is_none()))
+            })
+            .unwrap_or(false)
+        })
+        .await;
+
+        let second = orch
+            .wake_node_to_the_end(
+                &ws_id,
+                &root_id,
+                &WakeNodeRequest::default(),
+                ExistingSession::KeepRunning,
+            )
+            .await
+            .expect("replacement wake");
+        let second_launch_id = second.session_id.expect("second launch id");
+        assert_ne!(first_launch_id, second_launch_id);
+
+        // Wait for the replacement process to write its MELLOS_TOKEN and ensure the first PTY is evicted.
+        wait_until(|| {
+            orch.pty_registry().get(&first.pty_id).is_none()
+                && fs::read_to_string(&token_file)
+                    .ok()
+                    .and_then(|tok| orch.auth().agent_tokens().authenticate(tok.trim()))
+                    .is_some_and(|p| p.launch_id == second_launch_id)
+        })
+        .await;
+
+        let replacement_token = fs::read_to_string(&token_file)
+            .expect("read replacement token")
+            .trim()
+            .to_owned();
+
+        // Verify the replacement MELLOS_TOKEN authenticates on a real daemon agent HTTP route.
+        let client = reqwest::Client::new();
+        let status_resp = client
+            .post(format!("{}/api/v1/agent/tool/get_tree", daemon.base_url()))
+            .header("Authorization", format!("Bearer {replacement_token}"))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("call agent get_tree API");
+        assert_eq!(
+            status_resp.status(),
+            reqwest::StatusCode::OK,
+            "replacement agent token must stay valid for daemon API calls"
+        );
+
+        // Drain events and verify Crashed for the first launch precedes Working for the replacement.
+        let mut transitions: Vec<(u64, Option<NonEmptyText>, NodeRuntimeState)> = Vec::new();
+        while let Ok(env) = events_rx.try_recv() {
+            if let ServerEvent::NodeRuntimeChanged { node_id, runtime } = env.event
+                && node_id == root_id
+            {
+                transitions.push((env.seq, runtime.session_id, runtime.runtime_state));
+            }
+        }
+        let crashed_idx = transitions
+            .iter()
+            .position(|(_, sid, state)| {
+                sid.as_ref() == Some(&first_launch_id) && *state == NodeRuntimeState::Crashed
+            })
+            .expect("must emit Crashed for first launch");
+        let replacement_working_idx = transitions
+            .iter()
+            .position(|(_, sid, state)| {
+                sid.as_ref() == Some(&second_launch_id) && *state == NodeRuntimeState::Working
+            })
+            .expect("must emit Working for replacement launch");
+        assert!(
+            crashed_idx < replacement_working_idx,
+            "Crashed event must strictly precede replacement Working event: {transitions:?}"
+        );
+        assert!(
+            transitions[crashed_idx].0 < transitions[replacement_working_idx].0,
+            "Crashed event seq must be strictly lower than replacement Working seq"
+        );
+        assert!(
+            !transitions[replacement_working_idx + 1..]
+                .iter()
+                .any(|(_, _, state)| matches!(
+                    state,
+                    NodeRuntimeState::Crashed | NodeRuntimeState::Dormant
+                )),
+            "no stale Crashed/Dormant event may appear after replacement Working: {transitions:?}"
+        );
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn delayed_exit_monitor_does_not_revoke_token_overwrite_state_or_notify_senders() {
+        use mellos_core::data::identity::{Envelope, Sender};
+        use mellos_pty::protocol::PtyExitReason;
+
+        use crate::events::ServerEvent;
+
+        let (_dir, daemon, ws_id, root_id, child_id) = setup_daemon_with_two_units(
+            shell_agent_spec("stay-root", "sleep 30", "ping -n 30 127.0.0.1 >nul"),
+            shell_agent_spec("stay-child", "sleep 30", "ping -n 30 127.0.0.1 >nul"),
+        )
+        .await;
+        let orch = daemon.orchestrator();
+
+        let root_resp = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake root");
+
+        let child_resp = orch
+            .wake_node(&ws_id, &child_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake child");
+        let active_launch_id = child_resp.session_id.expect("child launch id");
+
+        // Drain any initial messages (including the subordinate startup notice) on root.
+        if let Some(rx) = orch.terminal_mailboxes.collect(&root_resp.pty_id) {
+            let _ = rx.await;
+        }
+
+        // Issue a known token for the active child launch so we can assert it stays valid.
+        let active_token = orch
+            .auth()
+            .agent_tokens()
+            .issue(AgentPrincipal {
+                workspace_id: ws_id.clone(),
+                node_id: child_id.clone(),
+                launch_id: active_launch_id.clone(),
+            })
+            .expect("issue active token");
+
+        // Place an unread message from `root` in `child`'s stored inbox.
+        let envelope = Envelope {
+            sender: Sender::Superior(root_id.clone()),
+            body: NonEmptyText::parse("please inspect this").expect("body"),
+            image_attachments: Vec::new(),
+            created_at: now_timestamp_ms(),
+        };
+        orch.queue_for(&ws_id, &child_id, &envelope, None)
+            .expect("queue unread message for child");
+
+        let mut events_rx = orch.events().subscribe();
+
+        // Spawn a delayed exit monitor for an older, replaced PTY & launch_id.
+        let stale_pty_id = PtyId::parse("pty_stale_old_launch").expect("stale pty id");
+        let stale_launch_id = NonEmptyText::parse("launch_stale_old").expect("stale launch id");
+        let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
+        spawn_pty_exit_monitor(
+            Arc::clone(orch),
+            ws_id.clone(),
+            child_id.clone(),
+            stale_pty_id,
+            stale_launch_id.clone(),
+            exit_rx,
+        );
+        exit_tx
+            .send(Some(PtyExitInfo {
+                exit_code: Some(1),
+                reason: PtyExitReason::ProcessExited,
+                signal: None,
+            }))
+            .expect("send delayed exit");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Replacement launch token must still authenticate.
+        let principal = orch
+            .auth()
+            .agent_tokens()
+            .authenticate(&active_token)
+            .expect("active launch token must not be revoked by delayed exit monitor");
+        assert_eq!(principal.launch_id, active_launch_id);
+
+        // Runtime state must still be Working on the active PTY.
+        let (active_pty, state) = orch
+            .with_workspace(&ws_id, |ws| {
+                let live = ws.nodes_runtime.get(&child_id).expect("child live");
+                Ok((live.active_pty_id.clone(), live.runtime_state))
+            })
+            .expect("workspace");
+        assert_eq!(active_pty, Some(child_resp.pty_id.clone()));
+        assert_eq!(state, NodeRuntimeState::Working);
+
+        // No stale Crashed/Dormant NodeRuntimeChanged event was emitted for child.
+        while let Ok(env) = events_rx.try_recv() {
+            if let ServerEvent::NodeRuntimeChanged { node_id, runtime } = env.event
+                && node_id == child_id
+            {
+                assert_eq!(
+                    runtime.runtime_state,
+                    NodeRuntimeState::Working,
+                    "delayed exit monitor must not publish Crashed/Dormant for replaced launch"
+                );
+                assert_eq!(
+                    runtime.session_id.as_ref(),
+                    Some(&active_launch_id),
+                    "delayed exit monitor must not publish stale launch_id"
+                );
+            }
+        }
+
+        // Sender (`root`) must NOT have received a false termination notice.
+        let root_notices = orch
+            .terminal_mailboxes
+            .collect(&root_resp.pty_id)
+            .expect("root mailbox")
+            .await
+            .expect("collect root notices");
+        assert!(
+            root_notices.is_empty(),
+            "sender must not receive false termination notice for replaced launch: {root_notices:?}"
+        );
+
+        // Also verify the guard helper rejects a superseded launch even when stopped.
+        assert!(!orch.is_launch_still_latest_stopped(&ws_id, &child_id, &stale_launch_id));
+        assert!(!orch.is_launch_still_latest_stopped(&ws_id, &child_id, &active_launch_id));
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exit_monitor_notifies_sender_when_unit_genuinely_ends_without_replacement() {
+        use mellos_core::data::identity::{Envelope, Sender};
+
+        let (_dir, daemon, ws_id, root_id, child_id) = setup_daemon_with_two_units(
+            shell_agent_spec("stay-root", "sleep 30", "ping -n 30 127.0.0.1 >nul"),
+            shell_agent_spec(
+                "exit-child",
+                "sleep 0.2; exit 1",
+                "ping -n 2 127.0.0.1 >nul & exit /B 1",
+            ),
+        )
+        .await;
+        let orch = daemon.orchestrator();
+
+        let root_resp = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake root");
+        if let Some(rx) = orch.terminal_mailboxes.collect(&root_resp.pty_id) {
+            let _ = rx.await;
+        }
+
+        let child_resp = orch
+            .wake_node(&ws_id, &child_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake child");
+
+        // Queue an unread message from `root` to `child` before `child` exits.
+        let envelope = Envelope {
+            sender: Sender::Superior(root_id.clone()),
+            body: NonEmptyText::parse("unread work item").expect("body"),
+            image_attachments: Vec::new(),
+            created_at: now_timestamp_ms(),
+        };
+        orch.queue_for(&ws_id, &child_id, &envelope, None)
+            .expect("queue unread message for child");
+
+        wait_until(|| orch.pty_registry().get(&child_resp.pty_id).is_none()).await;
+        wait_until(|| {
+            orch.terminal_mailboxes
+                .status(&root_resp.pty_id)
+                .queued_messages
+                > 0
+        })
+        .await;
+
+        let notices = orch
+            .terminal_mailboxes
+            .collect(&root_resp.pty_id)
+            .expect("root mailbox")
+            .await
+            .expect("collect root notices");
+        assert!(
+            notices
+                .iter()
+                .any(|m| m.rendered.contains("ended before it read your message")),
+            "sender should be notified when recipient genuinely exits without replacement: {notices:?}"
+        );
+
         daemon.shutdown().await;
     }
 }
