@@ -10,7 +10,9 @@ use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
 use thiserror::Error;
 
 use crate::job_object::{JobObject, JobObjectError};
-use crate::program_path::{DEFAULT_PROGRAM_EXTENSIONS, find_program};
+#[cfg(windows)]
+use crate::program_path::DEFAULT_PROGRAM_EXTENSIONS;
+use crate::program_path::find_program;
 use crate::protocol::PtyDimensions;
 use crate::ring_buffer::DEFAULT_RING_CAPACITY_BYTES;
 
@@ -285,10 +287,16 @@ pub fn spawn_conpty(spec: &SpawnSpec) -> Result<SpawnedConPty, SpawnError> {
         return Err(SpawnError::InvalidWorkingDirectory { path: cwd.clone() });
     }
 
+    #[cfg(windows)]
+    let extensions =
+        std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PROGRAM_EXTENSIONS.to_owned());
+    #[cfg(not(windows))]
+    let extensions = String::new();
+
     let program = find_program(
         spec.program.as_str(),
         &std::env::var_os("PATH").unwrap_or_default(),
-        &std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PROGRAM_EXTENSIONS.to_owned()),
+        &extensions,
     )
     .ok_or_else(|| SpawnError::ProgramNotFound {
         program: spec.program.as_str().to_owned(),
