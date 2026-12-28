@@ -162,8 +162,30 @@ struct AgyHookInput {
     fully_idle: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct InboxAckInput {
+    delivery_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CollectedInbox {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_id: Option<String>,
+    messages: Vec<String>,
+}
+
+impl CollectedInbox {
+    const fn empty() -> Self {
+        Self {
+            delivery_id: None,
+            messages: Vec::new(),
+        }
+    }
+}
+
 impl Orchestrator {
     /// Runs the tool `tool_name` for the unit whose agent called it.
+    #[allow(clippy::too_many_lines)]
     pub async fn dispatch_agent_tool(
         self: &Arc<Self>,
         principal: &AgentPrincipal,
@@ -208,14 +230,18 @@ impl Orchestrator {
                 json!({ "started": unit })
             }
             "report_status" => self.report_status(principal, &parse_input(payload)?)?,
-            "inbox" => json!({ "messages": self.collect_inbox(principal).await? }),
+            "inbox" => json!(self.collect_inbox(principal).await?),
+            "inbox_ack" => {
+                let input: InboxAckInput = parse_input(payload)?;
+                json!({ "acknowledged": self.ack_inbox(principal, &input.delivery_id).await? })
+            }
             "program_activity" => {
                 let input: ProgramActivityInput = parse_input(payload)?;
                 json!({ "noted": self.program_activity_reported(principal, &input)? })
             }
             "agy_hook" => {
                 let input: AgyHookInput = parse_input(payload)?;
-                json!({ "messages": self.handle_agy_hook(principal, input).await? })
+                json!(self.handle_agy_hook(principal, input).await?)
             }
             "compaction" => {
                 json!({ "brief_change": self.brief_change_since_launch(principal)? })
@@ -422,13 +448,13 @@ impl Orchestrator {
     }
 
     /// Handles `agy`'s `PreInvocation` and `Stop` hooks: records conversation id and transcript
-    /// path, updates out-of-band state, refreshes structured replies on `Stop`, and atomically
-    /// collects deliverable inbox messages when appropriate.
+    /// path, updates out-of-band state, refreshes structured replies asynchronously on `Stop`, and
+    /// atomically leases deliverable inbox messages when appropriate.
     async fn handle_agy_hook(
         self: &Arc<Self>,
         principal: &AgentPrincipal,
         input: AgyHookInput,
-    ) -> Result<Vec<String>, ApiError> {
+    ) -> Result<CollectedInbox, ApiError> {
         self.persist_agy_conversation_if_present(principal, input.conversation_id.as_deref())?;
         self.record_agent_transcript_hint(
             &principal.workspace_id,
@@ -441,7 +467,12 @@ impl Orchestrator {
             AgyHookEventInput::Stop => AgyHookKind::Stop,
         };
         if kind == AgyHookKind::Stop {
-            self.refresh_agy_replies_after_stop(&principal.workspace_id, &principal.node_id);
+            let orchestrator = Arc::clone(self);
+            let workspace_id = principal.workspace_id.clone();
+            let node_id = principal.node_id.clone();
+            tokio::task::spawn_blocking(move || {
+                orchestrator.refresh_agy_replies_after_stop(&workspace_id, &node_id);
+            });
         }
         let terminal = self.terminal_of(principal)?;
         let Some(collected) = terminal.and_then(|pty_id| {
@@ -452,18 +483,19 @@ impl Orchestrator {
                 input.continuation_active,
             )
         }) else {
-            return Ok(Vec::new());
+            return Ok(CollectedInbox::empty());
         };
-        let messages = collected.await.unwrap_or_default();
-        let stored: Vec<_> = messages
-            .iter()
-            .filter_map(|message| message.stored)
-            .collect();
-        self.messages_were_read(&stored)?;
-        Ok(messages
-            .into_iter()
-            .map(|message| message.rendered)
-            .collect())
+        let Ok(leased) = collected.await else {
+            return Ok(CollectedInbox::empty());
+        };
+        Ok(CollectedInbox {
+            delivery_id: leased.delivery_id,
+            messages: leased
+                .messages
+                .into_iter()
+                .map(|message| message.rendered)
+                .collect(),
+        })
     }
 
     /// Answers when messages wait for the calling agent, with what to tell it; `None` when a
@@ -482,24 +514,67 @@ impl Orchestrator {
         })
     }
 
-    /// Hands the calling agent the messages that wait for it, as they are to be read.
-    async fn collect_inbox(&self, principal: &AgentPrincipal) -> Result<Vec<String>, ApiError> {
+    /// Leases the messages that wait for the calling agent, as they are to be read, until
+    /// `inbox_ack` confirms receipt.
+    async fn collect_inbox(&self, principal: &AgentPrincipal) -> Result<CollectedInbox, ApiError> {
         let terminal = self.terminal_of(principal)?;
         let Some(collected) = terminal.and_then(|pty_id| self.terminal_mailboxes.collect(&pty_id))
         else {
-            return Ok(Vec::new());
+            return Ok(CollectedInbox::empty());
         };
         // The delivery task ends with its terminal, whose agent is the caller.
-        let messages = collected.await.unwrap_or_default();
-        let stored: Vec<_> = messages
-            .iter()
-            .filter_map(|message| message.stored)
-            .collect();
-        self.messages_were_read(&stored)?;
-        Ok(messages
-            .into_iter()
-            .map(|message| message.rendered)
-            .collect())
+        let Ok(leased) = collected.await else {
+            return Ok(CollectedInbox::empty());
+        };
+        Ok(CollectedInbox {
+            delivery_id: leased.delivery_id,
+            messages: leased
+                .messages
+                .into_iter()
+                .map(|message| message.rendered)
+                .collect(),
+        })
+    }
+
+    /// Confirms that the calling agent received a leased inbox batch, deleting its stored SQLite
+    /// rows and clearing the in-flight lease. Idempotent on unknown/duplicate `delivery_id`s.
+    async fn ack_inbox(
+        &self,
+        principal: &AgentPrincipal,
+        delivery_id: &str,
+    ) -> Result<bool, ApiError> {
+        let delivery_id = delivery_id.trim();
+        if delivery_id.is_empty() {
+            return Ok(false);
+        }
+        let Some(pty_id) = self.terminal_of(principal)? else {
+            return Ok(false);
+        };
+        let Some(peek_rx) = self
+            .terminal_mailboxes
+            .peek_lease(&pty_id, delivery_id.to_owned())
+        else {
+            return Ok(false);
+        };
+        let Ok(Some(stored)) = peek_rx.await else {
+            return Ok(false);
+        };
+        if let Err(err) = self.messages_were_read(&stored) {
+            if let Some(restore_rx) = self
+                .terminal_mailboxes
+                .restore_lease(&pty_id, delivery_id.to_owned())
+            {
+                let _ = restore_rx.await;
+            }
+            return Err(err.into());
+        }
+        let Some(ack_rx) = self
+            .terminal_mailboxes
+            .ack_lease(&pty_id, delivery_id.to_owned())
+        else {
+            return Ok(false);
+        };
+        Ok(ack_rx.await.unwrap_or(false))
     }
 
     fn report_status(
@@ -564,4 +639,270 @@ fn parse_terminal_keys(raw_keys: &[String]) -> Result<Vec<TerminalKey>, ApiError
         .collect::<Result<Vec<_>, _>>()
         .map(|parts| parts.concat())
         .map_err(|err| ApiError::invalid_request(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use mellos_adapters::adapter::{CallPath, InputReadiness, MidTurnDelivery};
+    use mellos_core::data::identity::{Envelope, Sender};
+    use mellos_core::data::runtime::NodeRuntimeState;
+    use mellos_core::data::workspace::WorkspaceId;
+    use mellos_pty::spawn::SpawnSpec;
+
+    use super::*;
+    use crate::server::{DaemonHandle, DaemonOptions, start_daemon};
+    use crate::terminal_delivery::StartedTerminal;
+
+    async fn setup_live_unit(
+        lease_timeout: Duration,
+    ) -> (tempfile::TempDir, DaemonHandle, WorkspaceId, AgentPrincipal) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"LeaseTest\"\n",
+        )
+        .expect("project");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"agy\"\n",
+        )
+        .expect("node");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("charter");
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start");
+        let orch = daemon.orchestrator();
+        let opened = orch
+            .open_workspace(&repo.display().to_string())
+            .expect("open");
+        let ws_id = opened.workspace.id;
+        let root_id = NodeId::parse("root").expect("root");
+
+        let spec = if cfg!(windows) {
+            SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+                "/Q".to_owned(),
+                "/C".to_owned(),
+                "ping -n 30 127.0.0.1 >nul".to_owned(),
+            ])
+        } else {
+            SpawnSpec::new("sleep")
+                .expect("sleep")
+                .with_args(vec!["30".to_owned()])
+        };
+        let pty = orch.pty_registry().spawn_session(&spec).expect("pty");
+        let pty_id = pty.id().clone();
+        orch.terminal_mailboxes.open_with_lease_timeout(
+            StartedTerminal {
+                session: Arc::clone(&pty),
+                call_path: CallPath::Typed {
+                    readiness: InputReadiness::Immediate,
+                    mid_turn: MidTurnDelivery::Hooks,
+                },
+                awaits_boss_key: false,
+                start_turn: None,
+                first: None,
+            },
+            lease_timeout,
+            |_| {},
+        );
+        orch.with_workspace_mut(&ws_id, |ws| {
+            let live = ws.nodes_runtime.get_mut(&root_id).expect("live");
+            live.active_pty_id = Some(pty_id.clone());
+            live.runtime_state = NodeRuntimeState::Working;
+            Ok(())
+        })
+        .expect("attach");
+
+        let principal = AgentPrincipal {
+            workspace_id: ws_id.clone(),
+            node_id: root_id,
+            launch_id: NonEmptyText::parse("launch_test").expect("launch_id"),
+        };
+        (dir, daemon, ws_id, principal)
+    }
+
+    fn boss_envelope(text: &str) -> Envelope {
+        Envelope {
+            sender: Sender::Boss { clicked_path: None },
+            body: NonEmptyText::parse(text).expect("non-empty"),
+            image_attachments: Vec::new(),
+            created_at: now_timestamp_ms(),
+        }
+    }
+
+    #[tokio::test]
+    async fn unacknowledged_agy_hook_leaves_sqlite_rows_and_restores_in_order_on_expiry() {
+        let (_dir, daemon, ws_id, principal) = setup_live_unit(Duration::from_millis(80)).await;
+        let orch = daemon.orchestrator();
+
+        orch.queue_for(&ws_id, &principal.node_id, &boss_envelope("MSG_ONE"), None)
+            .expect("queue 1");
+        orch.queue_for(&ws_id, &principal.node_id, &boss_envelope("MSG_TWO"), None)
+            .expect("queue 2");
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 2);
+
+        // Lease via agy_hook Stop without calling inbox_ack.
+        let hooked = orch
+            .dispatch_agent_tool(
+                &principal,
+                "agy_hook",
+                json!({
+                    "event": "stop",
+                    "termination_reason": "NO_TOOL_CALL",
+                    "continuation_active": false
+                }),
+            )
+            .await
+            .expect("agy_hook");
+        assert!(hooked.result["delivery_id"].as_str().is_some());
+        let hooked_msgs = hooked.result["messages"].as_array().expect("messages");
+        assert_eq!(hooked_msgs.len(), 2);
+        assert!(hooked_msgs[0].as_str().unwrap().contains("MSG_ONE"));
+        assert!(hooked_msgs[1].as_str().unwrap().contains("MSG_TWO"));
+
+        // SQLite rows must remain untouched until explicit inbox_ack.
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 2);
+
+        // Wait for lease expiry; messages must return to WaitingMessages in original order.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 2);
+
+        let collected = orch
+            .dispatch_agent_tool(&principal, "inbox", json!({}))
+            .await
+            .expect("inbox");
+        let delivery_id = collected.result["delivery_id"]
+            .as_str()
+            .expect("delivery_id")
+            .to_owned();
+        let msgs = collected.result["messages"].as_array().expect("messages");
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[0].as_str().unwrap().contains("MSG_ONE"));
+        assert!(msgs[1].as_str().unwrap().contains("MSG_TWO"));
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 2);
+
+        // Explicit inbox_ack deletes SQLite rows and clears the lease.
+        let ack = orch
+            .dispatch_agent_tool(
+                &principal,
+                "inbox_ack",
+                json!({ "delivery_id": delivery_id }),
+            )
+            .await
+            .expect("inbox_ack");
+        assert_eq!(ack.result["acknowledged"], json!(true));
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 0);
+
+        // Duplicate inbox_ack is idempotent and succeeds without error.
+        let dup_ack = orch
+            .dispatch_agent_tool(
+                &principal,
+                "inbox_ack",
+                json!({ "delivery_id": delivery_id }),
+            )
+            .await
+            .expect("duplicate inbox_ack");
+        assert_eq!(dup_ack.result["acknowledged"], json!(false));
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn messages_were_read_failure_during_inbox_ack_restores_stored_and_notice_messages() {
+        let (_dir, daemon, ws_id, principal) = setup_live_unit(Duration::from_secs(5)).await;
+        let orch = daemon.orchestrator();
+
+        orch.queue_for(
+            &ws_id,
+            &principal.node_id,
+            &boss_envelope("STORED_MESSAGE"),
+            None,
+        )
+        .expect("queue stored");
+        orch.tell_running_agent(&ws_id, &principal.node_id, "EPHEMERAL_NOTICE");
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 1);
+
+        let collected = orch
+            .dispatch_agent_tool(&principal, "inbox", json!({}))
+            .await
+            .expect("inbox");
+        let delivery_id = collected.result["delivery_id"]
+            .as_str()
+            .expect("delivery_id")
+            .to_owned();
+        let msgs = collected.result["messages"].as_array().expect("messages");
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[0].as_str().unwrap().contains("STORED_MESSAGE"));
+        assert!(msgs[1].as_str().unwrap().contains("EPHEMERAL_NOTICE"));
+
+        // Force SQLite DELETE on inbox to fail during inbox_ack.
+        orch.lock_store()
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_inbox_delete BEFORE DELETE ON inbox \
+                 BEGIN SELECT RAISE(ABORT, 'simulated sqlite delete error'); END;",
+            )
+            .expect("create trigger");
+
+        let ack_err = orch
+            .dispatch_agent_tool(
+                &principal,
+                "inbox_ack",
+                json!({ "delivery_id": delivery_id }),
+            )
+            .await;
+        assert!(ack_err.is_err(), "expected SQLite delete failure");
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 1);
+
+        // Remove the fault and verify both the stored message and the non-stored notice were
+        // restored to WaitingMessages in original order.
+        orch.lock_store()
+            .conn()
+            .execute_batch("DROP TRIGGER fail_inbox_delete;")
+            .expect("drop trigger");
+
+        let retried = orch
+            .dispatch_agent_tool(&principal, "inbox", json!({}))
+            .await
+            .expect("retry inbox");
+        let retry_delivery_id = retried.result["delivery_id"]
+            .as_str()
+            .expect("retry delivery_id")
+            .to_owned();
+        let retried_msgs = retried.result["messages"].as_array().expect("retried msgs");
+        assert_eq!(retried_msgs.len(), 2);
+        assert!(retried_msgs[0].as_str().unwrap().contains("STORED_MESSAGE"));
+        assert!(
+            retried_msgs[1]
+                .as_str()
+                .unwrap()
+                .contains("EPHEMERAL_NOTICE")
+        );
+
+        let ack_ok = orch
+            .dispatch_agent_tool(
+                &principal,
+                "inbox_ack",
+                json!({ "delivery_id": retry_delivery_id }),
+            )
+            .await
+            .expect("retry ack");
+        assert_eq!(ack_ok.result["acknowledged"], json!(true));
+        assert_eq!(orch.stored_inbox_count(&ws_id, &principal.node_id), 0);
+
+        daemon.shutdown().await;
+    }
 }

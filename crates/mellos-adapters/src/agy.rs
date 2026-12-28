@@ -53,7 +53,7 @@ const LOADING: &str = "Loading conv";
 
 const RULE_FILES: [&str; 2] = ["AGENTS.md", "GEMINI.md"];
 const HOOKS_FILE: &str = ".agents/hooks.json";
-const HOOK_TIMEOUT_SECONDS: u32 = 5;
+pub const HOOK_TIMEOUT_SECONDS: u64 = 5;
 /// `agy` cuts a longer rule file off.
 const RULE_FILE_BYTES: usize = 24_000;
 const CONTINUED: &str = "# Mellos session brief, continued from AGENTS.md\n\n";

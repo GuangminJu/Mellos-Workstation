@@ -1,6 +1,7 @@
 //! The messages that wait for one agent, and whether the agent has to be called to them.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use mellos_store::inbox::InboxSeq;
 use serde::Deserialize;
@@ -21,6 +22,20 @@ pub(crate) struct QueuedMessage {
     pub rendered: String,
 }
 
+/// A non-empty batch of deliverable messages currently leased to a client awaiting `inbox_ack`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeasedBatch {
+    pub delivery_id: String,
+    pub messages: Vec<QueuedMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InFlightLease {
+    delivery_id: String,
+    messages: Vec<QueuedMessage>,
+    leased_at: Instant,
+}
+
 /// What the agent's program says about the turn when it is ready to be called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +52,7 @@ pub(crate) enum TurnNews {
 #[derive(Default)]
 pub(crate) struct WaitingMessages {
     pending: VecDeque<QueuedMessage>,
+    in_flight: Vec<InFlightLease>,
     stop_is_on: bool,
     /// Set from a call until the agent reads its messages or the turn it was called in ends:
     /// one call covers every message that arrives in between.
@@ -106,6 +122,7 @@ impl WaitingMessages {
     }
 
     /// Removes and returns every message that may be given now, oldest first.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn collect(&mut self) -> Vec<QueuedMessage> {
         self.called = false;
         self.calls_unanswered = 0;
@@ -114,6 +131,109 @@ impl WaitingMessages {
             .partition(|message| self.may_be_given(message));
         self.pending = kept.into();
         given
+    }
+
+    /// Leases every deliverable message under `delivery_id` without discarding them until
+    /// `ack_lease` is called. Returns `None` when no deliverable messages are pending.
+    pub(crate) fn lease(&mut self, delivery_id: String, now: Instant) -> Option<LeasedBatch> {
+        self.called = false;
+        self.calls_unanswered = 0;
+        let (given, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|message| self.may_be_given(message));
+        self.pending = kept.into();
+        if given.is_empty() {
+            return None;
+        }
+        self.in_flight.push(InFlightLease {
+            delivery_id: delivery_id.clone(),
+            messages: given.clone(),
+            leased_at: now,
+        });
+        Some(LeasedBatch {
+            delivery_id,
+            messages: given,
+        })
+    }
+
+    /// Returns the stored `InboxSeq` values belonging to an active lease without clearing it.
+    pub(crate) fn peek_lease(&self, delivery_id: &str) -> Option<Vec<InboxSeq>> {
+        self.in_flight
+            .iter()
+            .find(|lease| lease.delivery_id == delivery_id)
+            .map(|lease| {
+                lease
+                    .messages
+                    .iter()
+                    .filter_map(|message| message.stored)
+                    .collect()
+            })
+    }
+
+    /// Clears an active lease once the client has acknowledged delivery and SQLite rows were
+    /// removed. Idempotent: returns `false` when `delivery_id` is unknown or already cleared.
+    pub(crate) fn ack_lease(&mut self, delivery_id: &str) -> bool {
+        let Some(pos) = self
+            .in_flight
+            .iter()
+            .position(|lease| lease.delivery_id == delivery_id)
+        else {
+            return false;
+        };
+        self.in_flight.remove(pos);
+        true
+    }
+
+    /// Restores an active lease's messages to the front of `pending` in their original order.
+    /// Returns `false` when `delivery_id` is unknown or already cleared.
+    pub(crate) fn restore_lease(&mut self, delivery_id: &str) -> bool {
+        let Some(pos) = self
+            .in_flight
+            .iter()
+            .position(|lease| lease.delivery_id == delivery_id)
+        else {
+            return false;
+        };
+        let lease = self.in_flight.remove(pos);
+        self.prepend_restored(lease.messages);
+        true
+    }
+
+    /// Expires any in-flight leases older than `timeout`, restoring their messages to the front
+    /// of `pending` in original order and returning the expired `delivery_id`s.
+    pub(crate) fn expire_leases(&mut self, now: Instant, timeout: Duration) -> Vec<String> {
+        let mut expired = Vec::new();
+        let mut kept = Vec::with_capacity(self.in_flight.len());
+        for lease in std::mem::take(&mut self.in_flight) {
+            if now.saturating_duration_since(lease.leased_at) >= timeout {
+                expired.push(lease);
+            } else {
+                kept.push(lease);
+            }
+        }
+        self.in_flight = kept;
+        if expired.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<String> = expired
+            .iter()
+            .map(|lease| lease.delivery_id.clone())
+            .collect();
+        // Restore newest expired lease first so the oldest lease ends up at the very front.
+        for lease in expired.into_iter().rev() {
+            self.prepend_restored(lease.messages);
+        }
+        ids
+    }
+
+    fn prepend_restored(&mut self, messages: Vec<QueuedMessage>) {
+        if messages.is_empty() {
+            return;
+        }
+        self.calls_unanswered = 0;
+        for message in messages.into_iter().rev() {
+            self.pending.push_front(message);
+        }
     }
 
     /// Removes and returns the oldest message that may be given now, with the place it had.
@@ -240,5 +360,45 @@ mod tests {
         assert!(!queue.call_due());
         queue.observe_turn(TurnNews::Runs);
         assert!(queue.call_due());
+    }
+
+    #[test]
+    fn leases_prevent_double_delivery_and_restore_in_original_order_on_expiry() {
+        let t0 = Instant::now();
+        let mut queue = waiting([from_a_unit("first"), from_a_unit("second")]);
+
+        let batch1 = queue.lease("dlv-1".to_owned(), t0).expect("lease 1");
+        assert_eq!(texts(&batch1.messages), ["first", "second"]);
+        assert_eq!(queue.len(), 0);
+        // A concurrent lease does not double-deliver messages already in flight.
+        assert_eq!(queue.lease("dlv-empty".to_owned(), t0), None);
+
+        // A new message arrives while dlv-1 is active; a second lease gets only the new one.
+        queue.push(from_a_unit("third"));
+        let t1 = t0 + Duration::from_secs(1);
+        let batch2 = queue.lease("dlv-2".to_owned(), t1).expect("lease 2");
+        assert_eq!(texts(&batch2.messages), ["third"]);
+
+        // Pushing a fourth message while both leases are active leaves it pending.
+        queue.push(from_a_unit("fourth"));
+
+        // At t0 + 5s, only dlv-1 has expired (timeout = 5s).
+        let expired = queue.expire_leases(t0 + Duration::from_secs(5), Duration::from_secs(5));
+        assert_eq!(expired, vec!["dlv-1".to_owned()]);
+        // dlv-1 messages are restored to the front ahead of "fourth".
+        let next = queue
+            .lease("dlv-3".to_owned(), t0 + Duration::from_secs(5))
+            .expect("lease 3");
+        assert_eq!(texts(&next.messages), ["first", "second", "fourth"]);
+
+        // Acking dlv-2 is idempotent.
+        assert!(queue.ack_lease("dlv-2"));
+        assert!(!queue.ack_lease("dlv-2"));
+        assert!(!queue.ack_lease("unknown"));
+
+        // Restoring dlv-3 puts its messages back in original order.
+        assert!(queue.restore_lease("dlv-3"));
+        assert!(!queue.restore_lease("dlv-3"));
+        assert_eq!(texts(&queue.collect()), ["first", "second", "fourth"]);
     }
 }

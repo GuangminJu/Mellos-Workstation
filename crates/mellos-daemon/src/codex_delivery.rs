@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::codex_thread::{CodexThread, CodexThreadError};
 use crate::id_gen::now_rfc3339_utc;
 use crate::terminal_delivery::{
-    MailboxCommand, TerminalDeliveryStatus, TerminalMailboxes, sync_mailbox_status,
+    LeasedDelivery, MailboxCommand, TerminalDeliveryStatus, TerminalMailboxes, sync_mailbox_status,
     sync_program_activity,
 };
 use crate::waiting_messages::WaitingMessages;
@@ -162,7 +162,16 @@ async fn deliver(
                     | MailboxCommand::ProgramActivity { .. },
                 ) => {}
                 Some(MailboxCommand::AgyHook { reply, .. } | MailboxCommand::Collect(reply)) => {
-                    let _ = reply.send(Vec::new());
+                    let _ = reply.send(LeasedDelivery::empty());
+                }
+                Some(MailboxCommand::PeekLease { reply, .. }) => {
+                    let _ = reply.send(None);
+                }
+                Some(
+                    MailboxCommand::AckLease { reply, .. }
+                    | MailboxCommand::RestoreLease { reply, .. },
+                ) => {
+                    let _ = reply.send(false);
                 }
                 None => break None,
             },
