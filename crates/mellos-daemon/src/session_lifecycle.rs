@@ -283,7 +283,7 @@ impl Orchestrator {
             .inspect_err(|_| {
                 self.auth.agent_tokens().revoke_node(workspace_id, node_id);
                 self.terminal_mailboxes.close(&pty_id);
-                let _ = session.shutdown();
+                let _ = self.pty_registry.shutdown_session(&pty_id);
             })?;
         if let Some(event) = runtime_event {
             let _ = self.events.publish(workspace_id.clone(), event);
@@ -649,6 +649,7 @@ fn spawn_pty_exit_monitor(
         // Close the mailbox entry only AFTER `live.active_pty_id` has been cleared under the
         // workspace lock, so no reader ever observes `(Working, None)` during process exit.
         orchestrator.terminal_mailboxes.close(&pty_id);
+        let _ = orchestrator.pty_registry.remove(&pty_id);
 
         if let Some(event) = event {
             orchestrator
@@ -659,4 +660,291 @@ fn spawn_pty_exit_monitor(
             orchestrator.tell_senders_agent_ended(&workspace_id, &node_id);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use mellos_adapters::generic::{CustomAgentRegistry, CustomAgentSpec};
+    use mellos_core::data::node::CustomAgentName;
+
+    use super::*;
+    use crate::server::{DaemonHandle, DaemonOptions, start_daemon};
+
+    fn shell_agent_spec(name: &str, unix_cmd: &str, windows_cmd: &str) -> CustomAgentSpec {
+        let (program, start_args) = if cfg!(windows) {
+            (
+                PathBuf::from("cmd.exe"),
+                vec!["/Q".to_owned(), "/C".to_owned(), windows_cmd.to_owned()],
+            )
+        } else {
+            (
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_owned(), unix_cmd.to_owned()],
+            )
+        };
+        CustomAgentSpec {
+            name: CustomAgentName::parse(name).expect("valid custom agent name"),
+            program,
+            start_args,
+            continue_args: None,
+            extra_env: BTreeMap::new(),
+        }
+    }
+
+    async fn setup_daemon_with_agent(
+        agent_spec: CustomAgentSpec,
+    ) -> (tempfile::TempDir, DaemonHandle, WorkspaceId, NodeId) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        let agent_name = agent_spec.name.as_str().to_owned();
+
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos dir");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project.toml");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            format!(
+                "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"{agent_name}\"\n"
+            ),
+        )
+        .expect("node.toml");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("charter");
+
+        let mut custom_agents = CustomAgentRegistry::empty();
+        custom_agents.insert(agent_spec);
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            custom_agents: Some(custom_agents),
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start daemon");
+
+        let opened = daemon
+            .orchestrator()
+            .open_workspace(&repo.display().to_string())
+            .expect("open workspace");
+        let root_id = NodeId::parse("root").expect("root");
+        (dir, daemon, opened.workspace.id, root_id)
+    }
+
+    async fn wait_until<F>(mut predicate: F)
+    where
+        F: FnMut() -> bool,
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if predicate() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(predicate(), "condition was not met before timeout");
+    }
+
+    #[tokio::test]
+    async fn exit_monitor_evicts_pty_from_registry_on_normal_exit() {
+        let (_dir, daemon, ws_id, root_id) =
+            setup_daemon_with_agent(shell_agent_spec("exit-ok", "exit 0", "exit /B 0")).await;
+        let orch = daemon.orchestrator();
+
+        let resp = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake node");
+        let pty_id = resp.pty_id;
+
+        wait_until(|| orch.pty_registry().get(&pty_id).is_none()).await;
+
+        assert!(orch.pty_registry().is_empty());
+        let (active_pty, state) = orch
+            .with_workspace(&ws_id, |ws| {
+                let live = ws.nodes_runtime.get(&root_id).expect("live");
+                Ok((live.active_pty_id.clone(), live.runtime_state))
+            })
+            .expect("workspace");
+        assert!(active_pty.is_none());
+        assert_eq!(state, NodeRuntimeState::Dormant);
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exit_monitor_evicts_pty_from_registry_on_crash_exit() {
+        let (_dir, daemon, ws_id, root_id) = setup_daemon_with_agent(shell_agent_spec(
+            "exit-crash",
+            "echo CRASH_OUTPUT_LINE; exit 7",
+            "echo CRASH_OUTPUT_LINE& exit /B 7",
+        ))
+        .await;
+        let orch = daemon.orchestrator();
+
+        let resp = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake node");
+        let pty_id = resp.pty_id;
+
+        wait_until(|| orch.pty_registry().get(&pty_id).is_none()).await;
+
+        assert!(orch.pty_registry().is_empty());
+        let (active_pty, state) = orch
+            .with_workspace(&ws_id, |ws| {
+                let live = ws.nodes_runtime.get(&root_id).expect("live");
+                Ok((live.active_pty_id.clone(), live.runtime_state))
+            })
+            .expect("workspace");
+        assert!(active_pty.is_none());
+        assert_eq!(state, NodeRuntimeState::Crashed);
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn commit_spawned_session_rollback_evicts_and_shuts_down_pty() {
+        let (_dir, daemon, ws_id, root_id) = setup_daemon_with_agent(shell_agent_spec(
+            "long-lived",
+            "sleep 30",
+            "ping -n 30 127.0.0.1 >nul",
+        ))
+        .await;
+        let orch = daemon.orchestrator();
+
+        // Removing the runtime entry lets `prepare_launch` and `start_prepared_agent` succeed
+        // while forcing `commit_spawned_session` to fail and execute its rollback handler.
+        orch.with_workspace_mut(&ws_id, |ws| {
+            ws.nodes_runtime.remove(&root_id);
+            Ok(())
+        })
+        .expect("remove runtime entry");
+
+        let err = orch
+            .spawn_node_pty(
+                &ws_id,
+                &root_id,
+                &WakeNodeRequest::default(),
+                true,
+                now_timestamp_ms(),
+            )
+            .await
+            .expect_err("commit_spawned_session should fail");
+        assert_eq!(err.code, ApiErrorCode::NodeNotFound);
+        assert!(
+            orch.pty_registry().is_empty(),
+            "failed commit rollback must remove spawned PTY from registry"
+        );
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn connected_ws_receives_exit_frame_while_post_exit_ws_gets_not_found() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::connect_async;
+        use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
+
+        let (_dir, daemon, ws_id, root_id) = setup_daemon_with_agent(shell_agent_spec(
+            "exit-on-input",
+            "read _line; exit 0",
+            "set /p _line=& exit /B 0",
+        ))
+        .await;
+        let orch = daemon.orchestrator();
+
+        let resp = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake node");
+        let pty_id = resp.pty_id;
+
+        let ticket1 = orch
+            .auth()
+            .ws_tickets()
+            .issue(now_timestamp_ms())
+            .expect("ticket1")
+            .expose_for_response()
+            .to_owned();
+        let url1 = format!("{}/ws/pty/{pty_id}?ticket={ticket1}", daemon.ws_base_url());
+        let (mut ws, _) = connect_async(&url1).await.expect("connect ws/pty");
+
+        // Wait for ReplayEnd before triggering process exit.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let msg = tokio::time::timeout_at(deadline, ws.next())
+                .await
+                .expect("replay timeout")
+                .expect("ws open")
+                .expect("ws frame");
+            if let WsMessage::Text(text) = msg
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                && val["type"] == "ReplayEnd"
+            {
+                break;
+            }
+        }
+
+        // Trigger normal exit while the WebSocket is connected.
+        ws.send(WsMessage::Binary(b"done\r\n".to_vec().into()))
+            .await
+            .expect("send newline");
+
+        // Connected socket still receives the exit control frame.
+        let mut saw_exit_frame = false;
+        let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < exit_deadline {
+            let Some(Ok(msg)) = tokio::time::timeout_at(exit_deadline, ws.next())
+                .await
+                .ok()
+                .flatten()
+            else {
+                break;
+            };
+            if let WsMessage::Text(text) = msg
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                && val["type"] == "PtyExited"
+            {
+                saw_exit_frame = true;
+                break;
+            }
+        }
+        assert!(
+            saw_exit_frame,
+            "connected /ws/pty socket must still receive PtyExited frame"
+        );
+
+        wait_until(|| orch.pty_registry().get(&pty_id).is_none()).await;
+
+        // New connections after exit receive 404 PtyNotFound.
+        let ticket2 = orch
+            .auth()
+            .ws_tickets()
+            .issue(now_timestamp_ms())
+            .expect("ticket2")
+            .expose_for_response()
+            .to_owned();
+        let url2 = format!("{}/ws/pty/{pty_id}?ticket={ticket2}", daemon.ws_base_url());
+        let err = connect_async(&url2)
+            .await
+            .expect_err("post-exit /ws/pty connection should be rejected");
+        match err {
+            WsError::Http(response) => assert_eq!(response.status().as_u16(), 404),
+            other => panic!("expected HTTP 404 PtyNotFound, got {other:?}"),
+        }
+
+        let _ = ws.close(None).await;
+        daemon.shutdown().await;
+    }
 }
