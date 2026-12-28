@@ -159,10 +159,12 @@ may be gone. The brief says, in this order:
   again after compaction, and keep design maps with `mellos map` in the unit's `.mellos/pages/`
   for work spanning several modules. Both come with Mellos and are not installed into the
   person's own agents;
-- **Language**: every unit works strictly in English — replies, inter-unit messages, status
-  reports, charters, instructions, and project documents stay in English; Mellos provides
-  bidirectional translation outside the agents for the BOSS, so units do not switch to another
-  language even when encountering historical non-English text;
+- **Language**: every unit keeps its working communication (replies, inter-unit messages, status
+  reports, tickets, charters, instructions) and default internal documents in English; Mellos
+  provides bidirectional translation outside the agents for the BOSS, so units do not drift out
+  of English when encountering non-English text, while explicitly requested non-English
+  deliverables (presentations, UI, localizations, user-facing documents) are written in the
+  requested language;
 - **Emergency stop**: that an emergency stop message means stop at once, change nothing more,
   and wait for the BOSS;
 - **The mellos command**: the path of the `mellos` command, message envelope headers, and
@@ -170,7 +172,10 @@ may be gone. The brief says, in this order:
 
 ## Bidirectional translation
 
-All agents, conversations, charters, instructions, and repository documents remain in English.
+Agent working communication (conversations, inter-unit messages, status reports, tickets,
+charters, instructions) and default internal repository documents remain in English (while
+explicitly requested non-English deliverables such as presentations, localized UI, or
+user-facing guides are written in the requested language).
 `GET` / `PUT /api/v1/settings/language` (`en` | `zh-CN`) is the single switch (no separate
 translation toggle): `en` turns the translation layer off completely; any non-English language
 automatically enables outer bidirectional translation.

@@ -291,12 +291,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
     )
     .unwrap();
     assert!(root_brief.contains("Your superior is the BOSS"));
-    assert!(root_brief.contains("Work strictly in English."));
-    assert!(root_brief.contains(
-        "Mellos automatically translates between English and Simplified Chinese (简体中文)"
-    ));
-    assert!(root_brief.contains("never translate into Simplified Chinese (简体中文)"));
-    assert!(!root_brief.contains("Write everything a person reads in Simplified Chinese"));
+    assert!(root_brief.contains("Keep your working communication in English:"));
     assert!(!root_brief.contains("tell-superior"));
     assert!(!root_brief.contains("Mellos Coding"));
 
@@ -336,6 +331,35 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             node_id: id("missing")
         })
     );
+}
+
+#[test]
+fn the_session_brief_allows_explicitly_requested_non_english_deliverables() {
+    let tree = sample_tree();
+    let zh_brief = compile_session_brief(
+        &tree,
+        &BriefInput {
+            project_name: NonEmptyText::parse("GTA7").unwrap(),
+            node_id: id("root"),
+            node_charter: None,
+            node_instructions: None,
+            superior_charters: Vec::new(),
+            mellos_command: "mellos".to_owned(),
+            boss_language: Some(BossLanguage::SimplifiedChinese),
+            coding_case_files: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(zh_brief.contains("Keep your working communication in English:"));
+    assert!(zh_brief.contains(
+        "Mellos automatically translates these between English and Simplified Chinese (简体中文)"
+    ));
+    assert!(zh_brief.contains(
+        "do not translate your replies or internal communication into Simplified Chinese (简体中文)"
+    ));
+    assert!(zh_brief.contains("write that artifact in the requested language"));
+    assert!(!zh_brief.contains("Work strictly in English."));
+    assert!(!zh_brief.contains("Write everything a person reads in Simplified Chinese"));
 }
 
 #[test]

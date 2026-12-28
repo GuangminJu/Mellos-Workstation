@@ -235,11 +235,16 @@ fn boss_language_and_runtime_states_enforce_invariants() {
         "\"zh-CN\""
     );
     let zh_instruction = BossLanguage::SimplifiedChinese.agent_instruction();
-    assert!(zh_instruction.contains("Work strictly in English."));
+    assert!(zh_instruction.contains("Keep your working communication in English:"));
     assert!(zh_instruction.contains("简体中文"));
-    assert!(zh_instruction.contains("never translate into"));
+    assert!(
+        zh_instruction.contains("do not translate your replies or internal communication into")
+    );
+    assert!(zh_instruction.contains("write that artifact in the requested language"));
+    assert!(!zh_instruction.contains("Work strictly in English."));
     let en_instruction = BossLanguage::English.agent_instruction();
-    assert!(en_instruction.contains("Work in English."));
+    assert!(en_instruction.contains("Keep your working communication in English:"));
+    assert!(en_instruction.contains("write that artifact in the requested language"));
     assert!(!en_instruction.contains("automatically translates"));
     assert_eq!(
         BossLanguage::parse("fr"),
