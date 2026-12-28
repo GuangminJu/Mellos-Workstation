@@ -270,7 +270,7 @@ fn glossary_parser_rejects_invalid_versions_keys_terms_and_conflicts() {
 #[test]
 fn cache_key_is_deterministic_normalizes_line_endings_and_varies_with_every_input() {
     assert_eq!(TRANSLATOR_MODEL_ID, "gemini-helium-low");
-    assert_eq!(TRANSLATION_PROMPT_VERSION, 1);
+    assert_eq!(TRANSLATION_PROMPT_VERSION, 2);
 
     assert_eq!(source_hash("a\r\nb\rc"), source_hash("a\nb\nc"));
     assert_eq!(source_hash("hello").len(), 64);

@@ -15,7 +15,7 @@ pub const TRANSLATOR_MODEL_ID: &str = "gemini-helium-low";
 
 /// Version of the translation prompt & placeholder contract; bump whenever prompt wording or
 /// placeholder framing changes so stale cached translations miss automatically.
-pub const TRANSLATION_PROMPT_VERSION: u32 = 1;
+pub const TRANSLATION_PROMPT_VERSION: u32 = 2;
 
 /// Deterministic SHA-256 hex digest of `text` after normalizing `\r\n` / `\r` line endings to `\n`.
 #[must_use]
