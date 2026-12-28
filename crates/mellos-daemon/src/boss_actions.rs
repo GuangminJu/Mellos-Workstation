@@ -188,7 +188,8 @@ impl Orchestrator {
             .and_then(|reason| NonEmptyText::parse(reason).ok());
         let now = now_timestamp_ms();
 
-        let live_terminals = self.with_workspace_mut(workspace_id, |ws| {
+        let stop_notice = active.then(|| emergency_stop_notice(reason.as_ref()));
+        self.with_workspace_mut(workspace_id, |ws| {
             WorkspaceRepository::new(self.lock_store().conn()).update_emergency_brake(
                 &ws.id,
                 active,
@@ -197,20 +198,18 @@ impl Orchestrator {
             )?;
             ws.emergency_brake_active = active;
             ws.emergency_brake_reason.clone_from(&reason);
-            Ok(ws
+            for pty_id in ws
                 .nodes_runtime
                 .values()
-                .filter_map(|live| live.active_pty_id.clone())
-                .collect::<Vec<PtyId>>())
-        })?;
-
-        let stop_notice = emergency_stop_notice(reason.as_ref());
-        for pty_id in &live_terminals {
-            self.terminal_mailboxes.emergency_stop(pty_id, active);
-            if active {
-                self.terminal_mailboxes.post(pty_id, stop_notice.clone());
+                .filter_map(|live| live.active_pty_id.as_ref())
+            {
+                self.terminal_mailboxes.emergency_stop(pty_id, active);
+                if let Some(stop_notice) = &stop_notice {
+                    self.terminal_mailboxes.post(pty_id, stop_notice.clone());
+                }
             }
-        }
+            Ok(())
+        })?;
         let _ = self.events.publish(
             workspace_id.clone(),
             ServerEvent::EmergencyBrakeChanged {
@@ -382,6 +381,193 @@ mod tests {
             .await
             .expect("boss message 2");
         assert_eq!(resp_working.interrupted_wait, None);
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[allow(clippy::too_many_lines)]
+    async fn rapid_emergency_brake_toggles_keep_every_live_mailbox_matching_workspace_state() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos");
+        fs::create_dir_all(repo.join("sub_a/.mellos")).expect("sub_a");
+        fs::create_dir_all(repo.join("sub_b/.mellos")).expect("sub_b");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"claude\"\n",
+        )
+        .expect("root node");
+        fs::write(
+            repo.join("sub_a/.mellos/node.toml"),
+            "schema_version = 1\nid = \"sub_a\"\ndisplay_name = \"Sub A\"\nagent = \"claude\"\n",
+        )
+        .expect("sub_a node");
+        fs::write(
+            repo.join("sub_b/.mellos/node.toml"),
+            "schema_version = 1\nid = \"sub_b\"\ndisplay_name = \"Sub B\"\nagent = \"claude\"\n",
+        )
+        .expect("sub_b node");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("charter");
+        fs::write(repo.join("sub_a/.mellos/CHARTER.md"), "# Sub A\n").expect("charter a");
+        fs::write(repo.join("sub_b/.mellos/CHARTER.md"), "# Sub B\n").expect("charter b");
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start");
+        let orch = daemon.orchestrator();
+        let opened = orch
+            .open_workspace(&repo.display().to_string())
+            .expect("open");
+        let ws_id = opened.workspace.id;
+
+        let node_ids = [
+            NodeId::parse("root").expect("root"),
+            NodeId::parse("sub_a").expect("sub_a"),
+            NodeId::parse("sub_b").expect("sub_b"),
+        ];
+        let mut pty_ids = Vec::new();
+        for node_id in &node_ids {
+            let spec = if cfg!(windows) {
+                SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+                    "/Q".to_owned(),
+                    "/C".to_owned(),
+                    "ping -n 30 127.0.0.1 >nul".to_owned(),
+                ])
+            } else {
+                SpawnSpec::new("sleep")
+                    .expect("sleep")
+                    .with_args(vec!["30".to_owned()])
+            };
+            let pty = orch.pty_registry().spawn_session(&spec).expect("pty");
+            let pty_id = pty.id().clone();
+            orch.terminal_mailboxes.open(
+                StartedTerminal {
+                    session: Arc::clone(&pty),
+                    call_path: CallPath::Typed {
+                        readiness: InputReadiness::Immediate,
+                        mid_turn: MidTurnDelivery::Hooks,
+                    },
+                    awaits_boss_key: false,
+                    start_turn: None,
+                    first: None,
+                },
+                |_| {},
+            );
+            orch.with_workspace_mut(&ws_id, |ws| {
+                let live = ws.nodes_runtime.get_mut(node_id).expect("live");
+                live.active_pty_id = Some(pty_id.clone());
+                live.runtime_state = NodeRuntimeState::Working;
+                Ok(())
+            })
+            .expect("attach");
+            pty_ids.push(pty_id);
+        }
+
+        // Run multiple concurrent toggle storms across OS threads and verify every mailbox
+        // matches ws.emergency_brake_active after each storm.
+        for round in 0..4 {
+            let workers = 8;
+            let barrier = Arc::new(Barrier::new(workers));
+            let mut handles = Vec::with_capacity(workers);
+            for worker in 0..workers {
+                let orch = Arc::clone(orch);
+                let ws_id = ws_id.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(tokio::task::spawn_blocking(move || {
+                    barrier.wait();
+                    for step in 0..20 {
+                        let active = (worker + step + round) % 2 == 0;
+                        orch.set_emergency_brake(
+                            &ws_id,
+                            &EmergencyBrakeRequest {
+                                active,
+                                reason: active.then(|| format!("round-{round}-step-{step}")),
+                            },
+                        )
+                        .expect("set_emergency_brake");
+                    }
+                }));
+            }
+            for handle in handles {
+                handle.await.expect("toggle worker");
+            }
+
+            let expected_active = orch
+                .with_workspace(&ws_id, |ws| Ok(ws.emergency_brake_active))
+                .expect("read brake state");
+            let probe = format!("PROBE_ROUND_{round}");
+            for pty_id in &pty_ids {
+                assert!(orch.terminal_mailboxes.post(
+                    pty_id,
+                    QueuedMessage {
+                        stored: None,
+                        waits_out_stop: true,
+                        rendered: probe.clone(),
+                    },
+                ));
+                let collected = orch
+                    .terminal_mailboxes
+                    .collect(pty_id)
+                    .expect("mailbox exists")
+                    .await
+                    .expect("collect reply");
+                let saw_probe = collected.iter().any(|msg| msg.rendered == probe);
+                assert_eq!(
+                    saw_probe,
+                    !expected_active,
+                    "mailbox {} stop state diverged from ws.emergency_brake_active={expected_active} in round {round}",
+                    pty_id.as_str()
+                );
+            }
+        }
+
+        // Explicit final release must leave every mailbox unfrozen.
+        orch.set_emergency_brake(
+            &ws_id,
+            &EmergencyBrakeRequest {
+                active: false,
+                reason: None,
+            },
+        )
+        .expect("final release");
+        for pty_id in &pty_ids {
+            assert!(orch.terminal_mailboxes.post(
+                pty_id,
+                QueuedMessage {
+                    stored: None,
+                    waits_out_stop: true,
+                    rendered: "FINAL_RELEASE_PROBE".to_owned(),
+                },
+            ));
+            let collected = orch
+                .terminal_mailboxes
+                .collect(pty_id)
+                .expect("mailbox exists")
+                .await
+                .expect("collect reply");
+            assert!(
+                collected
+                    .iter()
+                    .any(|msg| msg.rendered == "FINAL_RELEASE_PROBE"),
+                "mailbox {} remained frozen after brake release",
+                pty_id.as_str()
+            );
+        }
 
         daemon.shutdown().await;
     }
