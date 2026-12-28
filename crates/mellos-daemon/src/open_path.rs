@@ -124,11 +124,8 @@ impl Orchestrator {
         };
 
         let opened = self.open_workspace(&workspace_dir.display().to_string())?;
-        let (rel_dir, rel_display) = relative_dir_from_abs(
-            &normalize_windows_path(abs_path),
-            &opened.workspace.repo_root,
-            is_file,
-        );
+        let (rel_dir, rel_display) =
+            relative_dir_from_abs(abs_path, &opened.workspace.repo_root, is_file);
         Ok(Some((opened.workspace.id, rel_dir, rel_display)))
     }
 }
@@ -154,37 +151,141 @@ fn build_popup_url(
     }
 }
 
-fn normalize_windows_path(raw: &str) -> String {
-    raw.trim()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_owned()
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PathRoot {
+    Posix,
+    WindowsDrive(char),
+    Unc { server: String, share: String },
+}
+
+impl PathRoot {
+    fn is_case_insensitive(&self) -> bool {
+        matches!(self, Self::WindowsDrive(_) | Self::Unc { .. })
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Posix, Self::Posix) => true,
+            (Self::WindowsDrive(a), Self::WindowsDrive(b)) => a == b,
+            (
+                Self::Unc {
+                    server: s1,
+                    share: sh1,
+                },
+                Self::Unc {
+                    server: s2,
+                    share: sh2,
+                },
+            ) => folded_eq(s1, s2) && folded_eq(sh1, sh2),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParsedAbsPath {
+    root: PathRoot,
+    segments: Vec<String>,
+}
+
+fn is_windows_drive_prefix(normalized: &str) -> bool {
+    let bytes = normalized.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn folded_eq(a: &str, b: &str) -> bool {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
+fn segments_match(a: &str, b: &str, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        folded_eq(a, b)
+    } else {
+        a == b
+    }
+}
+
+fn parse_abs_path(raw: &str) -> Option<ParsedAbsPath> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let replaced = trimmed.replace('\\', "/");
+
+    let (root, rest) = if let Some(after_unc) = replaced.strip_prefix("//") {
+        let mut parts = after_unc.splitn(3, '/');
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        if server.is_empty() || share.is_empty() {
+            return None;
+        }
+        let tail = parts.next().unwrap_or("");
+        (
+            PathRoot::Unc {
+                server: server.to_owned(),
+                share: share.to_owned(),
+            },
+            tail,
+        )
+    } else if is_windows_drive_prefix(&replaced) {
+        let bytes = replaced.as_bytes();
+        if bytes.len() < 3 || bytes[2] != b'/' {
+            return None;
+        }
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        (PathRoot::WindowsDrive(drive), &replaced[3..])
+    } else {
+        let after_slash = replaced.strip_prefix('/')?;
+        (PathRoot::Posix, after_slash)
+    };
+
+    let segments = rest
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    Some(ParsedAbsPath { root, segments })
 }
 
 fn relative_dir_from_abs(
-    abs_norm: &str,
-    root_norm: &str,
+    abs_path: &str,
+    repo_root: &str,
     is_file: bool,
 ) -> (RelDirPath, Option<String>) {
-    let root_clean = root_norm.trim_end_matches('/');
-    if abs_norm.len() <= root_clean.len() {
+    let (Some(abs), Some(root)) = (parse_abs_path(abs_path), parse_abs_path(repo_root)) else {
         return (RelDirPath::root(), None);
-    }
-    let rel_raw = abs_norm[root_clean.len()..].trim_start_matches('/');
-    if rel_raw.is_empty() {
-        return (RelDirPath::root(), None);
-    }
-    let dir_part = if is_file {
-        rel_raw.rsplit_once('/').map_or("", |(parent, _)| parent)
-    } else {
-        rel_raw
     };
-    let rel_dir = if dir_part.is_empty() {
+    if !abs.root.matches(&root.root) || abs.segments.len() <= root.segments.len() {
+        return (RelDirPath::root(), None);
+    }
+
+    let case_insensitive = root.root.is_case_insensitive();
+    if !abs
+        .segments
+        .iter()
+        .zip(&root.segments)
+        .all(|(a, b)| segments_match(a, b, case_insensitive))
+    {
+        return (RelDirPath::root(), None);
+    }
+
+    let remaining = &abs.segments[root.segments.len()..];
+    let rel_display = remaining.join("/");
+    let dir_segments = if is_file {
+        &remaining[..remaining.len() - 1]
+    } else {
+        remaining
+    };
+    let rel_dir = if dir_segments.is_empty() {
         RelDirPath::root()
     } else {
-        RelDirPath::parse(dir_part).unwrap_or_else(|_| RelDirPath::root())
+        RelDirPath::parse(&dir_segments.join("/")).unwrap_or_else(|_| RelDirPath::root())
     };
-    (rel_dir, Some(rel_raw.to_owned()))
+    (rel_dir, Some(rel_display))
 }
 
 #[cfg(test)]
@@ -325,5 +426,96 @@ mod tests {
         );
 
         daemon.shutdown().await;
+    }
+
+    #[test]
+    fn relative_dir_handles_repeated_slashes_with_multibyte_utf8() {
+        let (rel_dir, rel_display) = relative_dir_from_abs("/tmp//中文/sub", "/tmp/中文", false);
+        assert_eq!(rel_dir.as_str(), "sub");
+        assert_eq!(rel_display.as_deref(), Some("sub"));
+
+        let (rel_dir, rel_display) = relative_dir_from_abs(
+            "/tmp//中文工作区///Source//中文模块/文件.rs",
+            "/tmp/中文工作区",
+            true,
+        );
+        assert_eq!(rel_dir.as_str(), "Source/中文模块");
+        assert_eq!(rel_display.as_deref(), Some("Source/中文模块/文件.rs"));
+    }
+
+    #[test]
+    fn relative_dir_handles_repeated_slashes_with_ascii() {
+        let (rel_dir, rel_display) =
+            relative_dir_from_abs("/tmp//repo///Source//GameCore/", "/tmp/repo", false);
+        assert_eq!(rel_dir.as_str(), "Source/GameCore");
+        assert_eq!(rel_display.as_deref(), Some("Source/GameCore"));
+    }
+
+    #[test]
+    fn relative_dir_rejects_partial_name_prefix_mismatch() {
+        let (rel_dir, rel_display) = relative_dir_from_abs("/tmp/repo2/sub", "/tmp/repo", false);
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display, None);
+    }
+
+    #[test]
+    fn relative_dir_enforces_exact_case_on_posix() {
+        let (rel_dir, rel_display) = relative_dir_from_abs("/tmp/Repo/sub", "/tmp/repo", false);
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display, None);
+    }
+
+    #[test]
+    fn relative_dir_handles_windows_drive_casing_and_preserves_rel_case() {
+        let (rel_dir, rel_display) = relative_dir_from_abs(
+            r"c:\Work\\MyRepo\Source\GameCore\Player.rs",
+            "C:/work/myrepo",
+            true,
+        );
+        assert_eq!(rel_dir.as_str(), "Source/GameCore");
+        assert_eq!(rel_display.as_deref(), Some("Source/GameCore/Player.rs"));
+
+        let (rel_dir, rel_display) =
+            relative_dir_from_abs(r"d:\Work\MyRepo\Sub", "C:/work/myrepo", false);
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display, None);
+    }
+
+    #[test]
+    fn relative_dir_handles_unc_roots() {
+        let (rel_dir, rel_display) = relative_dir_from_abs(
+            r"\\Server\Share\\Repo\Src\Main.rs",
+            "//server/share/repo",
+            true,
+        );
+        assert_eq!(rel_dir.as_str(), "Src");
+        assert_eq!(rel_display.as_deref(), Some("Src/Main.rs"));
+
+        let (rel_dir, rel_display) = relative_dir_from_abs(
+            r"\\OtherServer\Share\Repo\Src",
+            "//server/share/repo",
+            false,
+        );
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display, None);
+    }
+
+    #[test]
+    fn relative_dir_handles_root_equal_paths() {
+        let (rel_dir, rel_display) = relative_dir_from_abs("/tmp//repo/", "/tmp/repo", false);
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display, None);
+
+        let (rel_dir, rel_display) = relative_dir_from_abs(r"c:\Repo\", "C:/repo", false);
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display, None);
+    }
+
+    #[test]
+    fn relative_dir_handles_file_directly_in_workspace_root() {
+        let (rel_dir, rel_display) =
+            relative_dir_from_abs("/tmp/repo/README.md", "/tmp/repo", true);
+        assert!(rel_dir.is_root());
+        assert_eq!(rel_display.as_deref(), Some("README.md"));
     }
 }

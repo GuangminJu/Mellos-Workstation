@@ -508,6 +508,53 @@ async fn open_path_walkup_live_pty_reuse_and_direct_ws_pty_streaming() {
     fx.shutdown_daemon().await;
 }
 
+#[tokio::test]
+async fn open_path_handles_utf8_path_with_repeated_slashes() {
+    let root_dir = std::env::temp_dir().join(generate_prefixed_id("mellos_e2e_utf8"));
+    let repo_name = "中文工作区";
+    let repo_dir = root_dir.join(repo_name);
+    let data_dir = root_dir.join("daemon_data");
+    fs::create_dir_all(&repo_dir).expect("repo dir");
+    fs::create_dir_all(&data_dir).expect("data dir");
+
+    init_sample_agame_repo(&repo_dir);
+    let nested_rel = "Source/GameCore/中文子目录";
+    fs::create_dir_all(repo_dir.join(nested_rel)).expect("utf8 nested dir");
+
+    let daemon = start_test_daemon(&data_dir).await;
+    let daemon_key = fs::read_to_string(&daemon.paths().daemon_key_path)
+        .expect("read daemon.key")
+        .trim()
+        .to_owned();
+    let client = Client::new();
+
+    // Insert repeated slashes before the multi-byte UTF-8 workspace directory and inside the
+    // relative path to exercise segment-based prefix stripping over HTTP.
+    let root_slash = root_dir.to_string_lossy().replace('\\', "/");
+    let raw_abs_path = format!(
+        "{}//{}//Source//GameCore//中文子目录",
+        root_slash.trim_end_matches('/'),
+        repo_name
+    );
+
+    let resp = client
+        .post(format!("{}/api/v1/open", daemon.base_url()))
+        .header(HEADER_MELLOS_KEY, &daemon_key)
+        .json(&json!({ "abs_path": raw_abs_path }))
+        .send()
+        .await
+        .expect("open utf8 path");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body: Value = resp.json().await.expect("open utf8 json");
+    assert_eq!(body["outcome"], "started_fresh");
+    assert_eq!(body["node_id"], "source/game-core");
+    assert_eq!(body["clicked_rel_path"], nested_rel);
+
+    daemon.shutdown().await;
+    let _ = fs::remove_dir_all(&root_dir);
+}
+
 async fn connect_pty_ws_after_initial_replay(fx: &TestFixture, pty_id: &str) -> WsStream {
     let ticket = fx.fetch_ws_ticket().await;
     let url = format!("{}/ws/pty/{pty_id}?ticket={ticket}", fx.ws_base_url());
