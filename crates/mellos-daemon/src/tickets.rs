@@ -169,8 +169,7 @@ impl Orchestrator {
         let description = req
             .description
             .as_deref()
-            .map(str::trim)
-            .unwrap_or_default()
+            .map_or_default(str::trim)
             .to_owned();
         let priority = parse_optional_priority(req.priority.as_deref())?.unwrap_or_default();
         let assignee = self.resolve_ticket_assignee(workspace_id, &req.assignee)?;
@@ -581,9 +580,7 @@ fn build_update_notices(
     comment: Option<&str>,
 ) -> Vec<PendingNotice> {
     let mut notices = Vec::new();
-    let comment_suffix = comment
-        .map(|text| format!("\nNote: {text}"))
-        .unwrap_or_default();
+    let comment_suffix = comment.map_or_default(|text| format!("\nNote: {text}"));
 
     if before.assignee != after.assignee && actor.unit_id() != Some(&after.assignee) {
         notices.push(PendingNotice {

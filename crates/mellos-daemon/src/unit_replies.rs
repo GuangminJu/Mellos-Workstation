@@ -558,9 +558,7 @@ fn read_claude_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Ve
     let Some(newest) = newest_jsonl_in_dir(project_dir) else {
         return Vec::new();
     };
-    fs::read_to_string(newest)
-        .map(|raw| extract_claude_replies(&raw))
-        .unwrap_or_default()
+    fs::read_to_string(newest).map_or_default(|raw| extract_claude_replies(&raw))
 }
 
 fn read_codex_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Vec<StructuredReply> {
@@ -573,9 +571,7 @@ fn read_codex_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Vec
     let Some(rollout) = find_codex_rollout_path(home, thread_id.trim()) else {
         return Vec::new();
     };
-    fs::read_to_string(rollout)
-        .map(|raw| extract_codex_replies(&raw))
-        .unwrap_or_default()
+    fs::read_to_string(rollout).map_or_default(|raw| extract_codex_replies(&raw))
 }
 
 fn newest_jsonl_in_dir(dir: &Path) -> Option<PathBuf> {

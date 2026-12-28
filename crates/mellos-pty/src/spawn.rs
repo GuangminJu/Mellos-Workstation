@@ -391,6 +391,7 @@ fn bind_child_to_job(
 }
 
 #[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
 fn bind_child_to_job(
     _job: &JobObject,
     _child: &mut (dyn Child + Send + Sync),
