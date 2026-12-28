@@ -508,6 +508,113 @@ async fn open_path_walkup_live_pty_reuse_and_direct_ws_pty_streaming() {
     fx.shutdown_daemon().await;
 }
 
+async fn connect_pty_ws_after_initial_replay(fx: &TestFixture, pty_id: &str) -> WsStream {
+    let ticket = fx.fetch_ws_ticket().await;
+    let url = format!("{}/ws/pty/{pty_id}?ticket={ticket}", fx.ws_base_url());
+    let (mut ws, _) = connect_async(url).await.expect("connect ws/pty");
+    assert_eq!(read_next_text_json(&mut ws).await["type"], "ReplayBegin");
+    let _ = collect_replay_until_end(&mut ws).await;
+    ws
+}
+
+#[tokio::test]
+async fn request_replay_during_flowing_output_does_not_duplicate_snapshot_bytes() {
+    let mut fx = boot_fixture().await;
+
+    let nested_dir = fx.repo_dir.join("Source/GameCore/Combat/Skills");
+    let open: Value = fx
+        .client
+        .post(format!("{}/api/v1/open", fx.base_url()))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({ "abs_path": nested_dir.to_string_lossy() }))
+        .send()
+        .await
+        .expect("open")
+        .json()
+        .await
+        .expect("open json");
+    let pty_id = open["pty_id"].as_str().expect("pty_id").to_owned();
+
+    // Connect two clients: `ws_replay` will request a replay while output is flowing, and
+    // `ws_driver` feeds input and observes when the pre-replay burst has been echoed.
+    let mut ws_replay = connect_pty_ws_after_initial_replay(&fx, &pty_id).await;
+    let mut ws_driver = connect_pty_ws_after_initial_replay(&fx, &pty_id).await;
+
+    // Emit pre-replay lines via `ws_driver` while `ws_replay` is not draining, ensuring
+    // `ws_replay`'s original live subscription buffers these chunks.
+    for idx in 0..20 {
+        ws_driver
+            .send(WsMessage::Binary(
+                format!("PRE_REPLAY_MARKER_{idx:02}\n").into_bytes().into(),
+            ))
+            .await
+            .expect("send pre-replay line");
+    }
+    ws_driver
+        .send(WsMessage::Binary(
+            b"PRE_REPLAY_FLUSH_DONE\n".to_vec().into(),
+        ))
+        .await
+        .expect("send pre-replay flush marker");
+    let driver_seen = collect_binary_until(&mut ws_driver, "PRE_REPLAY_FLUSH_DONE").await;
+    assert!(driver_seen.contains("PRE_REPLAY_FLUSH_DONE"));
+
+    // Keep output actively flowing while `ws_replay` requests a fresh replay snapshot.
+    let writer_task = tokio::spawn(async move {
+        for idx in 0..20 {
+            ws_driver
+                .send(WsMessage::Binary(
+                    format!("POST_REPLAY_MARKER_{idx:02}\n").into_bytes().into(),
+                ))
+                .await
+                .expect("send post-replay line");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        ws_driver
+            .send(WsMessage::Binary(
+                b"POST_REPLAY_FINAL_DONE\n".to_vec().into(),
+            ))
+            .await
+            .expect("send final marker");
+        let _ = collect_binary_until(&mut ws_driver, "POST_REPLAY_FINAL_DONE").await;
+        let _ = ws_driver.close(None).await;
+    });
+
+    ws_replay
+        .send(WsMessage::Text(r#"{"type":"RequestReplay"}"#.into()))
+        .await
+        .expect("send RequestReplay");
+
+    let begin_frame = wait_for_pty_text_type(&mut ws_replay, "ReplayBegin").await;
+    assert!(begin_frame["bytes"].as_u64().unwrap_or(0) > 0);
+    let replay_text = collect_replay_until_end(&mut ws_replay).await;
+    let post_replay_live = collect_binary_until(&mut ws_replay, "POST_REPLAY_FINAL_DONE").await;
+
+    for idx in 0..20 {
+        let marker = format!("PRE_REPLAY_MARKER_{idx:02}");
+        assert!(
+            replay_text.contains(&marker),
+            "replay snapshot missing {marker}: {replay_text}"
+        );
+        assert!(
+            !post_replay_live.contains(&marker),
+            "post-replay live output duplicated {marker} from snapshot: {post_replay_live}"
+        );
+    }
+    assert!(
+        !post_replay_live.contains("PRE_REPLAY_FLUSH_DONE"),
+        "post-replay live output duplicated PRE_REPLAY_FLUSH_DONE: {post_replay_live}"
+    );
+    assert!(
+        post_replay_live.contains("POST_REPLAY_FINAL_DONE"),
+        "post-replay live output did not resume cleanly: {post_replay_live}"
+    );
+
+    writer_task.await.expect("writer task");
+    let _ = ws_replay.close(None).await;
+    fx.shutdown_daemon().await;
+}
+
 #[tokio::test]
 async fn a_message_reaches_the_live_terminal_of_the_adjacent_unit_only() {
     let mut fx = boot_fixture().await;
