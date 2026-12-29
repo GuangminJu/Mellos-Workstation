@@ -62,6 +62,16 @@ export const zhCN: Readonly<Record<string, string>> = {
   'Open conversation': '打开会话',
   'Open quick popup': '打开快捷小窗',
   'Create subordinate unit…': '新建下级单元…',
+  Auditor: '审查部',
+  'Create auditor unit': '创建审查部门',
+  'Create auditor': '创建审查部',
+  'Independent oversight unit in .mellos/auditor/: inspects all conversations, messages, and screens across the project, can message any terminal, and accepts messages from BOSS only.':
+    '位于 .mellos/auditor/ 的独立审查部门：可无视目录边界查看所有部门的完整对话、消息与终端屏幕，可向任意终端发消息纠偏，且仅接收 BOSS 发起的对话。',
+  'What the auditor checks and corrects. It becomes .mellos/auditor/CHARTER.md.':
+    '审查部门的职责与纠偏准则，将写入 .mellos/auditor/CHARTER.md。',
+  Role: '角色',
+  'Independent auditor (BOSS only)': '独立审查部门（仅 BOSS 对话）',
+  'Auditor correction': '审查部纠偏',
 
   'New unit under {superior}': '在 {superior} 之下新建单元',
   Close: '关闭',

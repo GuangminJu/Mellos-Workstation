@@ -1,4 +1,4 @@
-import type { DaemonClient, NewUnitRequest } from '../api/daemonClient';
+import type { DaemonClient, NewAuditorRequest, NewUnitRequest } from '../api/daemonClient';
 import type { NodeId, TicketId } from '../domain/identifiers';
 import type { Result } from '../domain/result';
 import type {
@@ -52,6 +52,8 @@ export interface WorkstationSession {
   readonly saveScreenshot: (node: UnitNode, image: File) => Promise<string | null>;
   /** Resolves to whether the unit was created. */
   readonly createUnit: (request: NewUnitRequest) => Promise<boolean>;
+  /** Resolves to whether the independent auditor unit was created. */
+  readonly createAuditor: (request: NewAuditorRequest) => Promise<boolean>;
   /** A running unit is restarted with the new agent. */
   readonly setUnitAgent: (node: UnitNode, agent: string) => void;
   /** A running unit is restarted in the same conversation with the new model (`null` = default). */

@@ -22,13 +22,15 @@ impl MessageId {
 }
 
 /// `Up` goes to the sender's superior, `Down` to one of its direct subordinates, `Across` to a
-/// unit under the same superior.
+/// unit under the same superior, and `Audit` is a one-way corrective notice from the auditor unit
+/// to any non-auditor unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageDirection {
     Up,
     Down,
     Across,
+    Audit,
 }
 
 impl MessageDirection {
@@ -38,6 +40,7 @@ impl MessageDirection {
             "up" => Some(Self::Up),
             "down" => Some(Self::Down),
             "across" => Some(Self::Across),
+            "audit" => Some(Self::Audit),
             _ => None,
         }
     }
@@ -48,6 +51,7 @@ impl MessageDirection {
             Self::Up => "up",
             Self::Down => "down",
             Self::Across => "across",
+            Self::Audit => "audit",
         }
     }
 }
@@ -56,6 +60,8 @@ impl MessageDirection {
 pub enum MessageError {
     #[error("unit '{node_id}' is not in the tree")]
     UnknownSender { node_id: NodeId },
+    #[error("recipient unit '{node_id}' is not in the tree")]
+    UnknownRecipient { node_id: NodeId },
     #[error(
         "'{node_id}' is the root unit and has no superior unit; ask the BOSS in your terminal instead"
     )]
@@ -72,6 +78,18 @@ pub enum MessageError {
         to: NodeId,
         peers: Vec<NodeId>,
     },
+    #[error(
+        "only the auditor unit may send unrestricted audit messages; '{node_id}' is not an auditor"
+    )]
+    NotAnAuditor { node_id: NodeId },
+    #[error(
+        "auditor unit '{node_id}' is outside the directory hierarchy; use `tell-unit --to <unit>` to message any unit or answer the BOSS in this terminal"
+    )]
+    AuditorCannotUseHierarchyMessaging { node_id: NodeId },
+    #[error("auditor unit '{to}' does not accept messages from other AI units")]
+    AuditorCannotReceiveUnitMessages { to: NodeId },
+    #[error("unit '{node_id}' cannot send a message to itself")]
+    CannotMessageSelf { node_id: NodeId },
 }
 
 fn list_or_none(ids: &[NodeId]) -> String {
@@ -115,11 +133,21 @@ impl Message {
                 node_id: from.clone(),
             });
         }
+        if tree.is_auditor(from) {
+            return Err(MessageError::AuditorCannotUseHierarchyMessaging {
+                node_id: from.clone(),
+            });
+        }
         let superior = tree
             .parent_of(from)
             .ok_or_else(|| MessageError::RootHasNoSuperior {
                 node_id: from.clone(),
             })?;
+        if tree.is_auditor(superior) {
+            return Err(MessageError::AuditorCannotReceiveUnitMessages {
+                to: superior.clone(),
+            });
+        }
         Ok(Self::assemble(
             from.clone(),
             superior.clone(),
@@ -138,6 +166,14 @@ impl Message {
             return Err(MessageError::UnknownSender {
                 node_id: from.clone(),
             });
+        }
+        if tree.is_auditor(from) {
+            return Err(MessageError::AuditorCannotUseHierarchyMessaging {
+                node_id: from.clone(),
+            });
+        }
+        if tree.is_auditor(to) {
+            return Err(MessageError::AuditorCannotReceiveUnitMessages { to: to.clone() });
         }
         let subordinates = tree.children_of(from);
         if !subordinates.contains(to) {
@@ -166,6 +202,14 @@ impl Message {
                 node_id: from.clone(),
             });
         }
+        if tree.is_auditor(from) {
+            return Err(MessageError::AuditorCannotUseHierarchyMessaging {
+                node_id: from.clone(),
+            });
+        }
+        if tree.is_auditor(to) {
+            return Err(MessageError::AuditorCannotReceiveUnitMessages { to: to.clone() });
+        }
         let peers = tree.peers_of(from);
         if !peers.contains(to) {
             return Err(MessageError::NotAPeer {
@@ -178,6 +222,44 @@ impl Message {
             from.clone(),
             to.clone(),
             MessageDirection::Across,
+            content,
+        ))
+    }
+
+    /// One-way corrective message from the auditor unit to any non-auditor unit in the workspace.
+    pub fn from_auditor(
+        tree: &TreeTopology,
+        from: &NodeId,
+        to: &NodeId,
+        content: MessageContent,
+    ) -> Result<Self, MessageError> {
+        if tree.get(from).is_none() {
+            return Err(MessageError::UnknownSender {
+                node_id: from.clone(),
+            });
+        }
+        if !tree.is_auditor(from) {
+            return Err(MessageError::NotAnAuditor {
+                node_id: from.clone(),
+            });
+        }
+        if from == to {
+            return Err(MessageError::CannotMessageSelf {
+                node_id: from.clone(),
+            });
+        }
+        if tree.get(to).is_none() {
+            return Err(MessageError::UnknownRecipient {
+                node_id: to.clone(),
+            });
+        }
+        if tree.is_auditor(to) {
+            return Err(MessageError::AuditorCannotReceiveUnitMessages { to: to.clone() });
+        }
+        Ok(Self::assemble(
+            from.clone(),
+            to.clone(),
+            MessageDirection::Audit,
             content,
         ))
     }

@@ -23,6 +23,7 @@ const ROOT_NODE = {
   children: ['simulation'],
   rel_dir: '',
   display_name: 'GTA7',
+  role: 'standard',
   listed_in_codex_app: true,
   agent: 'claude',
   model: null,
@@ -90,8 +91,30 @@ describe('tree snapshot', () => {
     if (!tree.ok) return;
     expect(tree.value.nodes.map((node) => node.runtime_state)).toEqual(['Working', 'Dormant']);
     expect(tree.value.nodes[0]?.status_summary).toBe('Planning the traffic rewrite');
+    expect(tree.value.nodes[0]?.role).toBe('standard');
     expect(tree.value.nodes[1]?.agent).toBeNull();
     expect(tree.value.unmanaged_dirs).toEqual([{ rel_dir: 'Tools', owner_node_id: '.' }]);
+
+    const auditorTree = decodeTreeSnapshot(
+      {
+        ...TREE,
+        nodes: [
+          ...TREE.nodes,
+          {
+            ...SIMULATION_NODE,
+            id: 'auditor',
+            parent_id: null,
+            rel_dir: '.mellos/auditor',
+            display_name: 'Auditor',
+            role: 'auditor',
+          },
+        ],
+      },
+      'tree',
+    );
+    expect(auditorTree.ok).toBe(true);
+    if (!auditorTree.ok) return;
+    expect(auditorTree.value.nodes[2]?.role).toBe('auditor');
   });
 
   it('names what is wrong with a unit it cannot accept', () => {
@@ -230,6 +253,19 @@ describe('daemon client', () => {
       url: 'http://daemon/api/v1/workspaces/ws_1/nodes/source%2Fgame-core/model',
       method: 'PUT',
       body: { model: 'gemini-4-carbon-medium' },
+    });
+
+    const auditorCreated = clientRecording({ node_id: 'auditor' });
+    expect(
+      await auditorCreated.client.createAuditor(workspaceId.value, {
+        display_name: 'Auditor',
+        agent: 'agy',
+      }),
+    ).toEqual({ ok: true, value: 'auditor' });
+    expect(auditorCreated.calls[0]).toEqual({
+      url: 'http://daemon/api/v1/workspaces/ws_1/auditor',
+      method: 'POST',
+      body: { display_name: 'Auditor', agent: 'agy' },
     });
   });
 });

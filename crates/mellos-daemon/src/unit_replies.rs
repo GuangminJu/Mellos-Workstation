@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use mellos_adapters::transcripts::{
-    StructuredReply, agy_transcript_full_path, claude_transcript_path, extract_agy_replies,
-    extract_claude_replies, extract_codex_replies, find_codex_rollout_path,
-    upgrade_agy_transcript_path,
+    ConversationEntry, ConversationRole, StructuredReply, agy_transcript_full_path,
+    claude_transcript_path, extract_agy_conversation, extract_agy_replies,
+    extract_claude_conversation, extract_claude_replies, extract_codex_conversation,
+    extract_codex_replies, find_codex_rollout_path, upgrade_agy_transcript_path,
 };
 use mellos_core::data::language::TranslationDirection;
 use mellos_core::data::node::{AgentKind, NodeId};
@@ -80,13 +81,13 @@ pub struct TranslateTextsResponse {
     pub items: Vec<TranslatedItem>,
 }
 
-struct NodeReplySource {
-    agent: AgentKind,
-    working_dir: PathBuf,
-    mellos_dir: PathBuf,
-    transcript_path: Option<PathBuf>,
-    claude_session_id: Option<String>,
-    live_replies: Vec<StructuredReply>,
+pub(crate) struct NodeReplySource {
+    pub(crate) agent: AgentKind,
+    pub(crate) working_dir: PathBuf,
+    pub(crate) mellos_dir: PathBuf,
+    pub(crate) transcript_path: Option<PathBuf>,
+    pub(crate) claude_session_id: Option<String>,
+    pub(crate) live_replies: Vec<StructuredReply>,
 }
 
 impl Orchestrator {
@@ -138,7 +139,8 @@ impl Orchestrator {
         }
 
         let recorded = self.with_workspace_mut(workspace_id, |ws| {
-            let is_root = ws.config.topology.parent_of(node_id).is_none();
+            let boss_facing =
+                ws.config.topology.root_id() == node_id || ws.config.topology.is_auditor(node_id);
             let Some(live) = ws.nodes_runtime.get_mut(node_id) else {
                 return Ok(None);
             };
@@ -157,7 +159,7 @@ impl Orchestrator {
                     live.replies.drain(..excess);
                 }
             }
-            Ok(Some(live.replies_observed || is_root))
+            Ok(Some(live.replies_observed || boss_facing))
         });
 
         let Ok(Some(should_observe)) = recorded else {
@@ -368,7 +370,7 @@ impl Orchestrator {
         Ok(TranslateTextsResponse { items })
     }
 
-    fn snapshot_reply_source(
+    pub(crate) fn snapshot_reply_source(
         &self,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
@@ -490,15 +492,40 @@ impl Orchestrator {
     fn load_disk_replies(&self, source: &NodeReplySource) -> Vec<StructuredReply> {
         let home = self.user_home_dir();
         match source.agent {
-            AgentKind::Agy => read_agy_disk_replies(source, home.as_deref()),
-            AgentKind::Claude => read_claude_disk_replies(source, home.as_deref()),
-            AgentKind::Codex => read_codex_disk_replies(source, home.as_deref()),
+            AgentKind::Agy => read_agy_raw_transcript(source, home.as_deref())
+                .map(|raw| extract_agy_replies(&raw))
+                .unwrap_or_default(),
+            AgentKind::Claude => read_claude_raw_transcript(source, home.as_deref())
+                .map(|raw| extract_claude_replies(&raw))
+                .unwrap_or_default(),
+            AgentKind::Codex => read_codex_raw_transcript(source, home.as_deref())
+                .map(|raw| extract_codex_replies(&raw))
+                .unwrap_or_default(),
+            AgentKind::Custom(_) => Vec::new(),
+        }
+    }
+
+    pub(crate) fn load_disk_conversation(
+        &self,
+        source: &NodeReplySource,
+    ) -> Vec<ConversationEntry> {
+        let home = self.user_home_dir();
+        match source.agent {
+            AgentKind::Agy => read_agy_raw_transcript(source, home.as_deref())
+                .map(|raw| extract_agy_conversation(&raw))
+                .unwrap_or_default(),
+            AgentKind::Claude => read_claude_raw_transcript(source, home.as_deref())
+                .map(|raw| extract_claude_conversation(&raw))
+                .unwrap_or_default(),
+            AgentKind::Codex => read_codex_raw_transcript(source, home.as_deref())
+                .map(|raw| extract_codex_conversation(&raw))
+                .unwrap_or_default(),
             AgentKind::Custom(_) => Vec::new(),
         }
     }
 }
 
-fn read_agy_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Vec<StructuredReply> {
+fn read_agy_raw_transcript(source: &NodeReplySource, home: Option<&Path>) -> Option<String> {
     let mut candidates = Vec::new();
     if let Some(hint) = &source.transcript_path {
         let upgraded = upgrade_agy_transcript_path(hint);
@@ -521,12 +548,9 @@ fn read_agy_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Vec<S
             }
         }
     }
-    for path in candidates {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            return extract_agy_replies(&raw);
-        }
-    }
-    Vec::new()
+    candidates
+        .into_iter()
+        .find_map(|path| fs::read_to_string(path).ok())
 }
 
 fn sibling_if_full(path: &Path) -> Option<PathBuf> {
@@ -536,46 +560,30 @@ fn sibling_if_full(path: &Path) -> Option<PathBuf> {
         .map(|_| path.with_file_name("transcript.jsonl"))
 }
 
-fn read_claude_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Vec<StructuredReply> {
+fn read_claude_raw_transcript(source: &NodeReplySource, home: Option<&Path>) -> Option<String> {
     if let Some(path) = &source.transcript_path
         && let Ok(raw) = fs::read_to_string(path)
     {
-        return extract_claude_replies(&raw);
+        return Some(raw);
     }
-    let Some(home) = home else {
-        return Vec::new();
-    };
+    let home = home?;
     if let Some(sid) = &source.claude_session_id {
         let path = claude_transcript_path(home, &source.working_dir, sid);
         if let Ok(raw) = fs::read_to_string(&path) {
-            return extract_claude_replies(&raw);
+            return Some(raw);
         }
     }
     let probe = claude_transcript_path(home, &source.working_dir, "probe");
-    let Some(project_dir) = probe.parent() else {
-        return Vec::new();
-    };
-    let Some(newest) = newest_jsonl_in_dir(project_dir) else {
-        return Vec::new();
-    };
-    fs::read_to_string(newest)
-        .map(|raw| extract_claude_replies(&raw))
-        .unwrap_or_default()
+    let project_dir = probe.parent()?;
+    let newest = newest_jsonl_in_dir(project_dir)?;
+    fs::read_to_string(newest).ok()
 }
 
-fn read_codex_disk_replies(source: &NodeReplySource, home: Option<&Path>) -> Vec<StructuredReply> {
-    let Some(home) = home else {
-        return Vec::new();
-    };
-    let Ok(thread_id) = fs::read_to_string(source.mellos_dir.join(CODEX_THREAD_FILE_NAME)) else {
-        return Vec::new();
-    };
-    let Some(rollout) = find_codex_rollout_path(home, thread_id.trim()) else {
-        return Vec::new();
-    };
-    fs::read_to_string(rollout)
-        .map(|raw| extract_codex_replies(&raw))
-        .unwrap_or_default()
+fn read_codex_raw_transcript(source: &NodeReplySource, home: Option<&Path>) -> Option<String> {
+    let home = home?;
+    let thread_id = fs::read_to_string(source.mellos_dir.join(CODEX_THREAD_FILE_NAME)).ok()?;
+    let rollout = find_codex_rollout_path(home, thread_id.trim())?;
+    fs::read_to_string(rollout).ok()
 }
 
 fn newest_jsonl_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -601,6 +609,43 @@ fn newest_jsonl_in_dir(dir: &Path) -> Option<PathBuf> {
         }
     }
     best.map(|(_, path)| path)
+}
+
+/// Merges disk conversation entries with in-memory live assistant replies not yet flushed to disk.
+pub(crate) fn merge_conversation(
+    mut disk: Vec<ConversationEntry>,
+    live: Vec<StructuredReply>,
+) -> Vec<ConversationEntry> {
+    for item in live {
+        let already_present = disk
+            .iter()
+            .any(|existing| existing.role == ConversationRole::Assistant && existing.id == item.id);
+        if already_present {
+            continue;
+        }
+        if item.id.starts_with("claude-msg-")
+            && disk.iter().any(|existing| {
+                existing.role == ConversationRole::Assistant && existing.text == item.text
+            })
+        {
+            continue;
+        }
+        if disk
+            .iter()
+            .rev()
+            .find(|entry| entry.role == ConversationRole::Assistant)
+            .is_some_and(|last| last.text == item.text)
+        {
+            continue;
+        }
+        disk.push(ConversationEntry {
+            id: item.id,
+            role: ConversationRole::Assistant,
+            created_at: item.created_at,
+            text: item.text,
+        });
+    }
+    disk
 }
 
 /// Merges disk-extracted history with in-memory live replies, deduplicating by `id` and

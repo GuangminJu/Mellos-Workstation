@@ -18,6 +18,11 @@ the two disagree, one of them is changed in the same piece of work.
    (`urgent` / `high` / `normal` / `low`), parent/child breakdown with rolled-up child
    progress, and a comment timeline. Stored in local SQLite (`mellos.db`), never in project
    Git.
+6. An optional independent **auditor unit** at `<repo>/.mellos/auditor/`: outside the reporting
+   hierarchy, owns no project directory, accepts no messages or ticket notices from other AI
+   units (only the BOSS can talk to it), has directory-independent oversight across the whole
+   project (`read-conversation`, `read-messages`, `read-screen`), and can send one-way
+   corrective messages to any unit (`tell-unit [--wake]`).
 
 Kept because the BOSS asked for them separately: interface language (with automatic outer
 bidirectional translation when non-English), the background daemon with tray icon, and
@@ -79,6 +84,13 @@ Three subsystem entries also live under `<unit dir>/.mellos/`:
   across directory moves or renames (falling back to `agy`'s own
   `~/.gemini/antigravity-cli/cache/last_conversations.json` when absent).
 - `pages/`: design map pages maintained by `mellos map` (Mellos Mapping).
+
+An optional independent auditor unit lives directly at `<repo>/.mellos/auditor/` (holding its
+own `node.toml`, `CHARTER.md`, `INSTRUCTIONS.md`, `agy-conversation`, `codex-thread` directly
+inside `.mellos/auditor/`, with no extra `node.toml` key — its directory defines its `auditor`
+role). Its agent working directory is `<repo>/.mellos/auditor/` so per-directory conversation
+records never collide with the root unit, while its brief grants directory-independent read
+oversight over the entire repository.
 
 A change to the configuration files on disk takes effect by itself. If the changed files do
 not load, the running configuration stays and the error is shown in the tree snapshot
@@ -213,6 +225,7 @@ automatically enables outer bidirectional translation.
 | `GET /api/v1/workspaces` | | `{ "workspaces": [WorkspaceSummary] }` |
 | `POST /api/v1/workspaces/open` | `{ "repo_root" }` | `{ "workspace" }`; refused when the directory has no `.mellos/project.toml` (only `mellos init --agent` makes one) |
 | `GET /api/v1/workspaces/{id}/tree` | | `TreeSnapshot` |
+| `POST /api/v1/workspaces/{id}/auditor` | `{ "display_name"?, "agent", "model"?, "mission"? }` | `{ "node_id" }`; creates `.mellos/auditor/` (`node.toml` + `CHARTER.md`) as the independent auditor unit |
 | `PUT /api/v1/workspaces/{id}/emergency-brake` | unchanged | unchanged |
 | `POST /api/v1/workspaces/{id}/nodes/create` | `{ "parent_node_id", "rel_dir", "display_name", "agent", "model"?, "mission" }` | `{ "node_id" }` |
 | `POST /api/v1/workspaces/{id}/nodes/{node}/wake` | unchanged | unchanged |
@@ -251,6 +264,7 @@ Every other path that existed before is gone.
 
 // Node
 { "id", "parent_id": string | null, "children": [string], "rel_dir", "display_name",
+  "role": "standard" | "auditor",
   "agent": string, "model": string | null, "listed_in_codex_app": bool,
   // Of a running unit: what its program says it is doing, never what the agent says.
   // Claude Code runs a Mellos command at the start and at each kind of end of a turn; the
@@ -268,7 +282,7 @@ Every other path that existed before is gone.
   "queued_terminal_messages": number, "session_id": string | null }
 
 // Message
-{ "id", "from_node", "to_node", "direction": "up" | "down" | "across", "body", "created_at" }
+{ "id", "from_node", "to_node", "direction": "up" | "down" | "across" | "audit", "body", "created_at" }
 
 // Ticket
 { "id", "workspace_id", "number": number, "parent_id": string | null,
@@ -300,7 +314,10 @@ Every other path that existed before is gone.
 | `tell_superior` | `{ "body" }` | Sends to the caller's direct superior. Refused for the root with a message saying to ask the BOSS in the terminal. |
 | `tell_subordinate` | `{ "to", "body" }` | Sends to a direct subordinate of the caller. Refused for any other unit, naming the caller's subordinates. |
 | `tell_peer` | `{ "to", "body" }` | Sends to another unit under the caller's superior. Refused for any other unit, naming the caller's peers. |
-| `read_screen` | `{ "to" }` | The text on the terminal screen of a direct subordinate, and whether it still waits to be started. |
+| `tell_unit` | `{ "to", "body", "wake"?: bool }` | Auditor only: sends a direct one-way corrective message (`direction: "audit"`) to any other unit. Running units receive it immediately; dormant units queue it without waking unless `wake: true`. Recipients cannot reply to the auditor. |
+| `read_conversation` | `{ "to", "limit"?: number }` | Auditor only: reads the structured conversation history (user inputs and final assistant replies), charter, instructions, and live status of any unit in the workspace. |
+| `read_messages` | `{ "unit"?: string, "limit"?: number }` | Auditor only: reads recent inter-unit messages across the workspace (optionally filtered to one unit). |
+| `read_screen` | `{ "to" }` | The text on the terminal screen of a direct subordinate (or any running unit when called by the auditor), and whether it still waits to be started. |
 | `press_keys` | `{ "to", "keys": [..] }` | Presses keys in a direct subordinate's terminal: each is `enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, or text to type (letters, digits, punctuation marks and spaces). It answers a screen that waits for a choice, and gives the unit's program one of its own commands when the program has stopped on something its agent cannot get past. They do not count as the BOSS typing. |
 | `confirm_started` | `{ "to" }` | Says a direct subordinate is past its start-up screens; it is then told to collect what waits for it. |
 | `report_status` | `{ "summary" }` | Records, in a line, what the caller is doing. `summary` is at most 200 characters. |

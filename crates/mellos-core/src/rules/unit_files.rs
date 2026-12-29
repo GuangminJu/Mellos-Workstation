@@ -6,6 +6,9 @@ use crate::parse::node_parser::render_node_toml;
 use crate::parse::project_parser::render_project_toml;
 
 pub const MELLOS_DIR_NAME: &str = ".mellos";
+pub const AUDITOR_DIR_NAME: &str = "auditor";
+pub const AUDITOR_DEFAULT_ID: &str = "auditor";
+pub const AUDITOR_DEFAULT_DISPLAY_NAME: &str = "Auditor";
 pub const PROJECT_TOML_FILE_NAME: &str = "project.toml";
 pub const NODE_TOML_FILE_NAME: &str = "node.toml";
 pub const CHARTER_FILE_NAME: &str = "CHARTER.md";
@@ -14,6 +17,7 @@ pub const CODEX_THREAD_FILE_NAME: &str = "codex-thread";
 pub const AGY_CONVERSATION_FILE_NAME: &str = "agy-conversation";
 
 const ROOT_UNIT_MISSION: &str = "Own the whole project: split it into units, give each unit its mission, and answer to the BOSS.";
+pub const AUDITOR_UNIT_MISSION: &str = "Maintain the operating quality of this organization and correct every unit's behavior: inspect conversations, messages, tickets, charters, and screens across all units regardless of directory boundaries, spot faults, shortcuts, misunderstandings, or rule violations, and send direct corrective messages to the responsible units. Answer only to the BOSS in this terminal.";
 
 /// The free texts a unit keeps in its `.mellos` directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

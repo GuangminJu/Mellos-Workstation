@@ -13,6 +13,7 @@ pub enum Sender {
     Superior(NodeId),
     Subordinate(NodeId),
     Peer(NodeId),
+    Auditor(NodeId),
     Mellos,
 }
 
@@ -21,7 +22,10 @@ impl Sender {
     #[must_use]
     pub const fn unit(&self) -> Option<&NodeId> {
         match self {
-            Self::Superior(unit) | Self::Subordinate(unit) | Self::Peer(unit) => Some(unit),
+            Self::Superior(unit)
+            | Self::Subordinate(unit)
+            | Self::Peer(unit)
+            | Self::Auditor(unit) => Some(unit),
             Self::Boss { .. } | Self::Mellos => None,
         }
     }
@@ -35,6 +39,7 @@ impl Sender {
             Self::Superior(node_id) => format!("SUPERIOR:{node_id}"),
             Self::Subordinate(node_id) => format!("SUBORDINATE:{node_id}"),
             Self::Peer(node_id) => format!("PEER:{node_id}"),
+            Self::Auditor(node_id) => format!("AUDITOR:{node_id}"),
             Self::Mellos => "MELLOS".to_owned(),
         }
     }
@@ -54,6 +59,11 @@ impl Sender {
                 "with tell_peer to {node_id}, only when you have something it needs; \
                  no acknowledgement"
             ),
+            Self::Auditor(_) => {
+                "none — the auditor does not accept replies from units; fix the issue directly \
+                 or raise it with your superior/BOSS"
+                    .to_owned()
+            }
             Self::Mellos => "none needed".to_owned(),
         }
     }
@@ -75,6 +85,7 @@ impl Envelope {
             MessageDirection::Down => Sender::Superior(message.from_node().clone()),
             MessageDirection::Up => Sender::Subordinate(message.from_node().clone()),
             MessageDirection::Across => Sender::Peer(message.from_node().clone()),
+            MessageDirection::Audit => Sender::Auditor(message.from_node().clone()),
         };
         Self {
             sender,

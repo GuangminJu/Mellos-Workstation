@@ -97,6 +97,7 @@ impl Orchestrator {
             &BriefInput {
                 project_name: ws.config.project.name.clone(),
                 node_id: node_id.clone(),
+                repo_root: Some(ws.repo_root.as_str().to_owned()),
                 node_charter: ws.config.charters.get(node_id).cloned(),
                 node_instructions: ws.config.instructions.get(node_id).cloned(),
                 superior_charters,

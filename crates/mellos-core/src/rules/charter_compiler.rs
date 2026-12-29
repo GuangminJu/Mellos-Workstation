@@ -17,6 +17,9 @@ pub enum BriefError {
 pub struct BriefInput {
     pub project_name: NonEmptyText,
     pub node_id: NodeId,
+    /// Absolute repository root path, shown to the auditor so it can inspect files across the
+    /// whole project regardless of its own working directory (`.mellos/auditor`).
+    pub repo_root: Option<String>,
     pub node_charter: Option<String>,
     /// What was written for this unit alone; no other unit is shown it.
     pub node_instructions: Option<String>,
@@ -33,18 +36,77 @@ pub struct BriefInput {
 
 /// Where the unit stands in the tree, which decides the parts of the brief it gets.
 #[derive(Clone, Copy)]
-struct Place {
-    is_root: bool,
-    has_subordinates: bool,
-    has_peers: bool,
+enum Place {
+    Auditor,
+    Root {
+        has_subordinates: bool,
+    },
+    Managed {
+        has_subordinates: bool,
+        has_peers: bool,
+    },
+}
+
+impl Place {
+    const fn has_subordinates(self) -> bool {
+        match self {
+            Self::Auditor => false,
+            Self::Root { has_subordinates }
+            | Self::Managed {
+                has_subordinates, ..
+            } => has_subordinates,
+        }
+    }
 }
 
 fn describe_unit(node: &ManagedNode) -> String {
     format!("`{}` ({})", node.id(), node.display_name())
 }
 
-fn write_identity(out: &mut String, tree: &TreeTopology, node: &ManagedNode, project: &str) {
+fn write_identity(
+    out: &mut String,
+    tree: &TreeTopology,
+    node: &ManagedNode,
+    project: &str,
+    repo_root: Option<&str>,
+) {
     let _ = writeln!(out, "## Who you are\n");
+    if node.is_auditor() {
+        let _ = writeln!(
+            out,
+            "You are the independent auditor unit {} in project {project}.",
+            describe_unit(node)
+        );
+        let _ = writeln!(
+            out,
+            "Your own unit directory is `{}`{}. You have directory-independent oversight across \
+             the entire project: you can inspect any file, any unit's conversation, any running \
+             terminal screen, all inter-unit messages, charters, instructions, and tickets.",
+            node.dir(),
+            repo_root
+                .map(|root| format!(" (project root: `{root}`)"))
+                .unwrap_or_default()
+        );
+        let _ = writeln!(
+            out,
+            "You are outside the reporting hierarchy: you have no superior unit and no \
+             subordinate units. Only the BOSS can talk to you in this terminal; no other AI unit \
+             can send messages or replies to you."
+        );
+        let units: Vec<String> = tree
+            .nodes()
+            .filter(|candidate| !candidate.is_auditor())
+            .map(|unit| format!("{} in `{}`", describe_unit(unit), unit.dir()))
+            .collect();
+        if !units.is_empty() {
+            let _ = writeln!(
+                out,
+                "Units currently in this organization: {}.",
+                units.join("; ")
+            );
+        }
+        return;
+    }
     let _ = writeln!(
         out,
         "You are the agent of unit {} in project {project}.",
@@ -143,7 +205,18 @@ fn write_principles(out: &mut String, place: Place) {
          outside the code, pins none in a test, does not tune it, and keeps what was set from \
          above unless it breaks the code."
     );
-    if place.has_subordinates {
+    if matches!(place, Place::Auditor) {
+        let _ = writeln!(
+            out,
+            "\nAs the independent auditor, you ignore directory boundaries when inspecting work \
+             and correcting behavior across the organization. Your job is to maintain company \
+             operating quality and correct every unit's behavior — spot shortcuts, false claims, \
+             drift from charters/instructions, rule violations, or coordination breakdowns, and \
+             send direct, concrete corrective messages to the responsible unit(s). Correct units \
+             through direct feedback rather than taking over their implementation work, unless \
+             the BOSS explicitly asks otherwise."
+        );
+    } else if place.has_subordinates() {
         let _ = writeln!(
             out,
             "\nYou decide direction and values and check what comes back; your subordinates write \
@@ -216,7 +289,41 @@ fn write_building(out: &mut String, case_files: &[String], mellos: &str) {
 
 fn write_talking(out: &mut String, place: Place, mellos: &str) {
     let _ = writeln!(out, "\n## Commands\n");
-    if place.is_root {
+    let (is_root, has_subordinates, has_peers) = match place {
+        Place::Auditor => {
+            let _ = writeln!(
+                out,
+                "- Only the BOSS can talk to you in this terminal; no other AI unit can message or \
+                 reply to you.\n\
+                 - `{mellos} get-tree`: inspect every unit, its directory, agent, state, and status \
+                 summary.\n\
+                 - `{mellos} read-conversation --to <unit> [--limit <n>]`: read the structured \
+                 conversation history (inputs and assistant replies), charter, and instructions of \
+                 any unit in the workspace.\n\
+                 - `{mellos} read-messages [--unit <unit>] [--limit <n>]`: read recent inter-unit \
+                 messages across the whole workspace (or filtered to one unit).\n\
+                 - `{mellos} read-screen --to <unit>`: read the live terminal screen of any running \
+                 unit in the workspace.\n\
+                 - `{mellos} tell-unit --to <unit> --body \"...\" [--wake]`: send a direct one-way \
+                 corrective message to any unit's terminal/inbox. Running units receive it \
+                 immediately; dormant units keep it in their inbox without waking unless you pass \
+                 `--wake`. Recipients cannot reply to you.\n\
+                 - `{mellos} report-status --summary \"...\"`: one line, whenever what you are doing \
+                 changes.\n\
+                 - `{mellos} ticket list`, `{mellos} ticket show --id <n>`, \
+                 `{mellos} ticket create`, `{mellos} ticket update`, `{mellos} ticket comment`: \
+                 inspect or flag work orders across the workspace.\n\
+                 - `{mellos} tools` lists every command with its arguments."
+            );
+            return;
+        }
+        Place::Root { has_subordinates } => (true, has_subordinates, false),
+        Place::Managed {
+            has_subordinates,
+            has_peers,
+        } => (false, has_subordinates, has_peers),
+    };
+    if is_root {
         let _ = writeln!(
             out,
             "- You have no superior unit: ask the BOSS and report to the BOSS in this terminal."
@@ -227,14 +334,14 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
             "- `{mellos} tell-superior --body \"...\"`: a question, an objection or a result."
         );
     }
-    if place.has_peers {
+    if has_peers {
         let _ = writeln!(
             out,
             "- `{mellos} tell-peer --to <unit> --body \"...\"`: something a peer should know now. \
              Work for its directory is asked for through your superior."
         );
     }
-    if place.has_subordinates {
+    if has_subordinates {
         let _ = writeln!(
             out,
             "- `{mellos} tell-subordinate --to <unit> --body \"...\"`: what you need from a direct \
@@ -258,7 +365,7 @@ fn write_talking(out: &mut String, place: Place, mellos: &str) {
          anything else you found, in a few sentences. Answer yourself what you can answer; pass \
          up the rest with your own view."
     );
-    if place.has_subordinates {
+    if has_subordinates {
         let _ = writeln!(
             out,
             "\nWork you handed down is still yours: when the last report is in, give the result.\n\n\
@@ -289,14 +396,27 @@ pub fn compile_session_brief(
         .ok_or_else(|| BriefError::NodeNotFound {
             node_id: input.node_id.clone(),
         })?;
-    let place = Place {
-        is_root: tree.parent_of(node.id()).is_none(),
-        has_subordinates: !tree.children_of(node.id()).is_empty(),
-        has_peers: !tree.peers_of(node.id()).is_empty(),
+    let place = if node.is_auditor() {
+        Place::Auditor
+    } else if tree.parent_of(node.id()).is_none() {
+        Place::Root {
+            has_subordinates: !tree.children_of(node.id()).is_empty(),
+        }
+    } else {
+        Place::Managed {
+            has_subordinates: !tree.children_of(node.id()).is_empty(),
+            has_peers: !tree.peers_of(node.id()).is_empty(),
+        }
     };
 
     let mut out = String::from("# Mellos session brief\n\n");
-    write_identity(&mut out, tree, node, input.project_name.as_str());
+    write_identity(
+        &mut out,
+        tree,
+        node,
+        input.project_name.as_str(),
+        input.repo_root.as_deref(),
+    );
     write_principles(&mut out, place);
     write_charters(&mut out, input);
     write_talking(&mut out, place, &input.mellos_command);

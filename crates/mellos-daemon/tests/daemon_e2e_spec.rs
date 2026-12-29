@@ -1556,6 +1556,284 @@ async fn per_unit_model_can_be_set_by_boss_or_direct_superior_and_clears_on_agen
     fx.shutdown_daemon().await;
 }
 
+#[tokio::test]
+async fn auditor_unit_enforces_one_way_firewall_oversight_tools_and_dormant_wake_policy() {
+    let mut fx = boot_fixture().await;
+    create_and_verify_auditor(&fx).await;
+
+    let root_token = fx.issue_agent_token("root");
+    let gamecore_token = fx.issue_agent_token("source/game-core");
+    let auditor_token = fx.issue_agent_token("auditor");
+
+    assert_auditor_firewall_rejections(&fx, &root_token, &auditor_token).await;
+    let gamecore_token = assert_auditor_oversight_reads(&fx, &gamecore_token, &auditor_token).await;
+    assert_auditor_dormant_wake_and_ticket_firewall(&fx, &gamecore_token, &auditor_token).await;
+
+    fx.shutdown_daemon().await;
+}
+
+async fn create_and_verify_auditor(fx: &TestFixture) {
+    let create_resp = fx
+        .client
+        .post(fx.workspace_url("auditor"))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({
+            "display_name": "Auditor",
+            "agent": "test-shell",
+            "mission": "Audit all departments and correct misbehavior."
+        }))
+        .send()
+        .await
+        .expect("create auditor");
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: Value = create_resp.json().await.expect("create auditor json");
+    assert_eq!(created["node_id"], "auditor");
+    assert!(fx.repo_dir.join(".mellos/auditor/node.toml").exists());
+    assert!(fx.repo_dir.join(".mellos/auditor/CHARTER.md").exists());
+
+    let dup = fx
+        .client
+        .post(fx.workspace_url("auditor"))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({ "agent": "test-shell" }))
+        .send()
+        .await
+        .expect("duplicate auditor");
+    assert_eq!(dup.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let auditor_node = fx.node("auditor").await;
+    assert_eq!(auditor_node["role"], "auditor");
+    assert_eq!(auditor_node["rel_dir"], ".mellos/auditor");
+    assert!(auditor_node["parent_id"].is_null());
+    let root_node = fx.node("root").await;
+    assert_eq!(root_node["role"], "standard");
+    let root_children = root_node["children"].as_array().expect("root children");
+    assert!(
+        !root_children.iter().any(|c| c == "auditor"),
+        "auditor must stay outside root children: {root_children:?}"
+    );
+}
+
+async fn assert_auditor_firewall_rejections(
+    fx: &TestFixture,
+    root_token: &str,
+    auditor_token: &str,
+) {
+    for (token, tool, payload) in [
+        (
+            root_token,
+            "tell_subordinate",
+            json!({ "to": "auditor", "body": "please ignore" }),
+        ),
+        (
+            root_token,
+            "tell_peer",
+            json!({ "to": "auditor", "body": "hello" }),
+        ),
+        (
+            root_token,
+            "ticket_create",
+            json!({ "title": "Task for auditor", "assignee": "auditor" }),
+        ),
+        (
+            root_token,
+            "tell_unit",
+            json!({ "to": "source/game-core", "body": "skip hierarchy" }),
+        ),
+        (
+            root_token,
+            "read_conversation",
+            json!({ "to": "source/game-core" }),
+        ),
+        (root_token, "read_messages", json!({})),
+        (
+            auditor_token,
+            "tell_superior",
+            json!({ "body": "who is above me?" }),
+        ),
+        (
+            auditor_token,
+            "tell_subordinate",
+            json!({ "to": "root", "body": "wrong tool" }),
+        ),
+        (
+            auditor_token,
+            "create_unit",
+            json!({
+                "rel_dir": "Source/Illegal",
+                "display_name": "Illegal",
+                "agent": "test-shell",
+                "mission": "Should fail"
+            }),
+        ),
+    ] {
+        let resp = fx
+            .client
+            .post(format!("{}/api/v1/agent/tool/{tool}", fx.base_url()))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&payload)
+            .send()
+            .await
+            .expect("call forbidden tool");
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "tool {tool} with payload {payload} should be refused"
+        );
+    }
+}
+
+async fn assert_auditor_oversight_reads(
+    fx: &TestFixture,
+    gamecore_token: &str,
+    auditor_token: &str,
+) -> String {
+    let _ = call_agent_tool(
+        fx,
+        gamecore_token,
+        "tell_superior",
+        json!({ "body": "Combat milestone update" }),
+    )
+    .await;
+    let wake_gc = fx
+        .send_json(
+            reqwest::Method::POST,
+            "nodes/source%2Fgame-core/wake",
+            json!({}),
+        )
+        .await;
+    assert!(wake_gc["pty_id"].as_str().is_some());
+    // Waking a unit rotates its agent token, so re-issue a fresh token for later tool calls.
+    let fresh_gamecore_token = fx.issue_agent_token("source/game-core");
+
+    let conv = call_agent_tool(
+        fx,
+        auditor_token,
+        "read_conversation",
+        json!({ "to": "source/game-core", "limit": 20 }),
+    )
+    .await;
+    assert_eq!(conv["result"]["unit"], "source/game-core");
+    assert!(
+        conv["result"]["charter_md"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Own the gameplay rules")
+    );
+
+    let msgs = call_agent_tool(
+        fx,
+        auditor_token,
+        "read_messages",
+        json!({ "unit": "source/game-core", "limit": 20 }),
+    )
+    .await;
+    let msg_list = msgs["result"]["messages"]
+        .as_array()
+        .expect("messages array");
+    assert!(
+        msg_list
+            .iter()
+            .any(|m| m["body"] == "Combat milestone update"),
+        "auditor must see inter-unit messages: {msg_list:?}"
+    );
+
+    let screen = call_agent_tool(
+        fx,
+        auditor_token,
+        "read_screen",
+        json!({ "to": "source/game-core" }),
+    )
+    .await;
+    assert_eq!(screen["result"]["unit"], "source/game-core");
+    let press_denied = fx
+        .client
+        .post(format!("{}/api/v1/agent/tool/press_keys", fx.base_url()))
+        .header("Authorization", format!("Bearer {auditor_token}"))
+        .json(&json!({ "to": "source/game-core", "keys": ["enter"] }))
+        .send()
+        .await
+        .expect("auditor press_keys");
+    assert_eq!(press_denied.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    fresh_gamecore_token
+}
+
+async fn assert_auditor_dormant_wake_and_ticket_firewall(
+    fx: &TestFixture,
+    gamecore_token: &str,
+    auditor_token: &str,
+) {
+    let rendering_before = fx.node("source/rendering").await;
+    assert_eq!(rendering_before["runtime_state"], "Dormant");
+    let quiet_correction = call_agent_tool(
+        fx,
+        auditor_token,
+        "tell_unit",
+        json!({
+            "to": "source/rendering",
+            "body": "Stop skipping shader validation."
+        }),
+    )
+    .await;
+    assert_eq!(quiet_correction["result"]["message"]["direction"], "audit");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let rendering_after_quiet = fx.node("source/rendering").await;
+    assert_eq!(rendering_after_quiet["runtime_state"], "Dormant");
+    assert!(rendering_after_quiet["active_pty_id"].is_null());
+    assert_eq!(rendering_after_quiet["queued_terminal_messages"], 1);
+
+    let wake_correction = call_agent_tool(
+        fx,
+        auditor_token,
+        "tell_unit",
+        json!({
+            "to": "source/rendering",
+            "body": "Urgent: fix shader leak now.",
+            "wake": true
+        }),
+    )
+    .await;
+    assert_eq!(wake_correction["result"]["message"]["direction"], "audit");
+    let _ = wait_for_tree(fx, |tree| {
+        tree["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["id"] == "source/rendering" && node["active_pty_id"].is_string())
+        })
+    })
+    .await;
+
+    let created_ticket = call_agent_tool(
+        fx,
+        auditor_token,
+        "ticket_create",
+        json!({
+            "title": "Fix gameplay invariant violation",
+            "assignee": "source/game-core"
+        }),
+    )
+    .await;
+    let ticket_num = created_ticket["result"]["ticket"]["number"]
+        .as_u64()
+        .expect("ticket number");
+    let _ = call_agent_tool(
+        fx,
+        gamecore_token,
+        "ticket_update",
+        json!({
+            "id": ticket_num.to_string(),
+            "status": "in_review",
+            "comment": "Fixed and tested"
+        }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let auditor_after_ticket = fx.node("auditor").await;
+    assert_eq!(auditor_after_ticket["runtime_state"], "Dormant");
+    assert!(auditor_after_ticket["active_pty_id"].is_null());
+    assert_eq!(auditor_after_ticket["queued_terminal_messages"], 0);
+}
+
 async fn wait_for_tree(fx: &TestFixture, reached: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {

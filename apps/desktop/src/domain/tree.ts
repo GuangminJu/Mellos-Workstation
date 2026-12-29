@@ -11,13 +11,18 @@ export type TreeUnitDisplayState = RuntimeState | 'SubordinatesWorking';
 /** The agent kinds the daemon has adapters for. */
 export const AGENT_KINDS = ['claude', 'codex', 'agy', 'generic'] as const;
 
+export const UNIT_ROLES = ['standard', 'auditor'] as const;
+
+export type UnitRole = (typeof UNIT_ROLES)[number];
+
 export interface UnitNode {
   readonly id: NodeId;
   readonly parent_id: NodeId | null;
   readonly children: readonly NodeId[];
-  /** Relative to the repository root; empty for the root unit. */
+  /** Relative to the repository root; empty for the root unit, `.mellos/auditor` for the auditor. */
   readonly rel_dir: string;
   readonly display_name: string;
+  readonly role: UnitRole;
   /** Whether a Codex conversation of this unit shows in the user's own Codex app. */
   readonly listed_in_codex_app: boolean;
   readonly agent: string | null;
@@ -69,7 +74,15 @@ export function findUnit(tree: UnitTree, nodeId: NodeId | null): UnitNode | null
 }
 
 export function rootUnit(tree: UnitTree): UnitNode | null {
-  return tree.nodes.find((node) => node.parent_id === null) ?? null;
+  return tree.nodes.find((node) => node.role !== 'auditor' && node.parent_id === null) ?? null;
+}
+
+export function auditorUnit(tree: UnitTree): UnitNode | null {
+  return tree.nodes.find((node) => node.role === 'auditor') ?? null;
+}
+
+export function isAuditorUnit(node: UnitNode): boolean {
+  return node.role === 'auditor';
 }
 
 /** Whether the unit currently has a live agent process or active turn that switching would cut off. */

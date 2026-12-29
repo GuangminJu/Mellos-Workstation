@@ -22,9 +22,10 @@ impl Orchestrator {
     ) -> Result<Message, ApiError> {
         let content = new_message_content(body);
         let message = self.with_workspace(workspace_id, |ws| {
-            Message::to_superior(&ws.config.topology, from, content).map_err(|err| refused(&err))
+            Message::to_superior(&ws.config.topology, from, content)
+                .map_err(|err| refused_message_error(&err))
         })?;
-        self.send_message(workspace_id, message)
+        self.send_message_with_wake(workspace_id, message, true)
     }
 
     pub fn tell_subordinate(
@@ -37,9 +38,9 @@ impl Orchestrator {
         let content = new_message_content(body);
         let message = self.with_workspace(workspace_id, |ws| {
             Message::to_subordinate(&ws.config.topology, from, to, content)
-                .map_err(|err| refused(&err))
+                .map_err(|err| refused_message_error(&err))
         })?;
-        self.send_message(workspace_id, message)
+        self.send_message_with_wake(workspace_id, message, true)
     }
 
     pub fn tell_peer(
@@ -51,18 +52,19 @@ impl Orchestrator {
     ) -> Result<Message, ApiError> {
         let content = new_message_content(body);
         let message = self.with_workspace(workspace_id, |ws| {
-            Message::to_peer(&ws.config.topology, from, to, content).map_err(|err| refused(&err))
+            Message::to_peer(&ws.config.topology, from, to, content)
+                .map_err(|err| refused_message_error(&err))
         })?;
-        self.send_message(workspace_id, message)
+        self.send_message_with_wake(workspace_id, message, true)
     }
 
-    /// Puts the message into the recipient's inbox and starts the recipient's agent, in the
-    /// background, when it does not run. While the emergency stop is on nothing is started, and
-    /// a running agent gets the message when the stop is released.
-    fn send_message(
+    /// Puts the message into the recipient's inbox and, when `wake_if_dormant` is true and the
+    /// emergency stop is off, starts a dormant recipient's agent in the background.
+    pub(crate) fn send_message_with_wake(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         message: Message,
+        wake_if_dormant: bool,
     ) -> Result<Message, ApiError> {
         let terminal = self.queue_for(
             workspace_id,
@@ -80,7 +82,7 @@ impl Orchestrator {
         if terminal.is_none() {
             self.publish_node_runtime_changed(workspace_id, message.to_node());
         }
-        if terminal.is_none() && !stopped {
+        if terminal.is_none() && wake_if_dormant && !stopped {
             let orchestrator = Arc::clone(self);
             let workspace_id = workspace_id.clone();
             let (sender, recipient) = (message.from_node().clone(), message.to_node().clone());
@@ -123,7 +125,7 @@ impl Orchestrator {
     }
 }
 
-fn new_message_content(body: NonEmptyText) -> MessageContent {
+pub(crate) fn new_message_content(body: NonEmptyText) -> MessageContent {
     MessageContent {
         id: MessageId::parse(&generate_prefixed_id("msg")).expect("generated id is not empty"),
         body,
@@ -131,6 +133,6 @@ fn new_message_content(body: NonEmptyText) -> MessageContent {
     }
 }
 
-fn refused(err: &MessageError) -> ApiError {
+pub(crate) fn refused_message_error(err: &MessageError) -> ApiError {
     ApiError::unprocessable(ApiErrorCode::InvalidRequest, err.to_string(), json!({}))
 }

@@ -28,7 +28,7 @@ use crate::tickets::{
     AddTicketCommentRequest, CreateTicketRequest, ListTicketsOptions, UpdateTicketRequest,
     parse_optional_status,
 };
-use crate::unit_creation::NewUnitRequest;
+use crate::unit_creation::{CreateAuditorRequest, NewUnitRequest};
 use crate::unit_replies::{DEFAULT_REPLIES_LIMIT, TranslateTextsRequest};
 use crate::workspace_docs::TranslateDocumentRequest;
 use crate::ws_handlers::{ws_events_handler, ws_pty_handler};
@@ -68,6 +68,10 @@ fn workspace_routes() -> Router<Arc<Orchestrator>> {
         .route("/api/v1/workspaces", get(list_workspaces_handler))
         .route("/api/v1/workspaces/open", post(open_workspace_handler))
         .route("/api/v1/workspaces/{id}/tree", get(get_tree_handler))
+        .route(
+            "/api/v1/workspaces/{id}/auditor",
+            post(create_auditor_handler),
+        )
         .route(
             "/api/v1/workspaces/{id}/emergency-brake",
             put(emergency_brake_handler),
@@ -291,6 +295,18 @@ async fn create_node_handler(
     let ws_id = parse_ws_id(&id)?;
     let superior = resolve_node_in_ws(&orch, &ws_id, &body.parent_node_id)?;
     let node_id = orch.create_unit(&ws_id, &superior, &body.unit)?;
+    Ok((StatusCode::CREATED, Json(json!({ "node_id": node_id }))))
+}
+
+async fn create_auditor_handler(
+    State(orch): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CreateAuditorRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    orch.auth().authenticate_boss(&headers)?;
+    let ws_id = parse_ws_id(&id)?;
+    let node_id = orch.create_auditor(&ws_id, &body)?;
     Ok((StatusCode::CREATED, Json(json!({ "node_id": node_id }))))
 }
 

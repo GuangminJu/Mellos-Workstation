@@ -19,6 +19,7 @@ pub enum TreeError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TreeTopology {
     root_id: NodeId,
+    auditor_id: Option<NodeId>,
     nodes_by_id: BTreeMap<NodeId, ManagedNode>,
     id_by_dir: BTreeMap<RelDirPath, NodeId>,
     parent_by_id: BTreeMap<NodeId, NodeId>,
@@ -32,11 +33,16 @@ impl TreeTopology {
             .get(&RelDirPath::root())
             .cloned()
             .ok_or(TreeError::MissingRoot)?;
+        let auditor_id = nodes_by_id
+            .values()
+            .find(|node| node.is_auditor())
+            .map(|node| node.id().clone());
 
         let (parent_by_id, children_by_id) = build_hierarchy(&root_id, &nodes_by_id, &id_by_dir);
 
         Ok(Self {
             root_id,
+            auditor_id,
             nodes_by_id,
             id_by_dir,
             parent_by_id,
@@ -52,6 +58,25 @@ impl TreeTopology {
     #[must_use]
     pub fn root(&self) -> &ManagedNode {
         &self.nodes_by_id[&self.root_id]
+    }
+
+    #[must_use]
+    pub fn auditor_id(&self) -> Option<&NodeId> {
+        self.auditor_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn auditor(&self) -> Option<&ManagedNode> {
+        self.auditor_id
+            .as_ref()
+            .and_then(|id| self.nodes_by_id.get(id))
+    }
+
+    #[must_use]
+    pub fn is_auditor(&self, id: &NodeId) -> bool {
+        self.nodes_by_id
+            .get(id)
+            .is_some_and(ManagedNode::is_auditor)
     }
 
     #[must_use]
@@ -140,7 +165,7 @@ fn build_hierarchy(
         .collect();
 
     for node in nodes_by_id.values() {
-        if node.id() == root_id {
+        if node.id() == root_id || node.is_auditor() {
             continue;
         }
         let parent_id = find_nearest_managed_ancestor(id_by_dir, node.dir())

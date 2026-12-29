@@ -11,12 +11,13 @@ pub struct DirOwnerResolution {
     pub clicked_dir: RelDirPath,
 }
 
-/// A directory belongs to the nearest unit at or above it.
+/// A directory belongs to the nearest standard unit at or above it (auditors own no project
+/// directories).
 #[must_use]
 pub fn resolve_dir_owner(tree: &TreeTopology, rel_dir: &RelDirPath) -> DirOwnerResolution {
     let owner = std::iter::once(rel_dir.clone())
         .chain(rel_dir.ancestors_to_root())
-        .find_map(|dir| tree.get_by_dir(&dir))
+        .find_map(|dir| tree.get_by_dir(&dir).filter(|node| !node.is_auditor()))
         .unwrap_or_else(|| tree.root());
     DirOwnerResolution {
         owner_id: owner.id().clone(),

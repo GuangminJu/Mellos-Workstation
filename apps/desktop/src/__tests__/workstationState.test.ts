@@ -3,9 +3,11 @@ import type { ServerEvent } from '../domain/events';
 import type { IsoTimestamp, MessageId, NodeId, WorkspaceId } from '../domain/identifiers';
 import type { UnitMessage } from '../domain/message';
 import {
+  auditorUnit,
   countWorkingDescendantsByUnit,
   isUnitRunning,
   resolveTreeUnitDisplayState,
+  rootUnit,
   type TreeSnapshot,
   type UnitNode,
 } from '../domain/tree';
@@ -24,13 +26,19 @@ const ROOT = '.' as NodeId;
 const SOURCE = 'source' as NodeId;
 const CORE = 'source/core' as NodeId;
 
-function unit(id: NodeId, parent: NodeId | null, children: readonly NodeId[]): UnitNode {
+function unit(
+  id: NodeId,
+  parent: NodeId | null,
+  children: readonly NodeId[],
+  role: UnitNode['role'] = 'standard',
+): UnitNode {
   return {
     id,
     parent_id: parent,
     children,
-    rel_dir: id === ROOT ? '' : id,
+    rel_dir: role === 'auditor' ? '.mellos/auditor' : id === ROOT ? '' : id,
     display_name: id,
+    role,
     listed_in_codex_app: false,
     agent: 'claude',
     model: null,
@@ -236,5 +244,27 @@ describe('unit tree rows', () => {
     const multiCounts = countWorkingDescendantsByUnit(multiWorkingTree);
     expect(multiCounts.get(ROOT)).toBe(2);
     expect(multiCounts.get(SOURCE)).toBe(1);
+  });
+
+  it('keeps the auditor outside rootUnit and renders it as a top-level standalone row', () => {
+    const AUDITOR = 'auditor' as NodeId;
+    const withAuditor: TreeSnapshot = {
+      ...TREE,
+      nodes: [unit(AUDITOR, null, [], 'auditor'), ...TREE.nodes],
+    };
+    expect(rootUnit(withAuditor)?.id).toBe(ROOT);
+    expect(auditorUnit(withAuditor)?.id).toBe(AUDITOR);
+
+    const describeRow = (row: ReturnType<typeof flattenUnitTree>[number]) =>
+      row.kind === 'unit' ? `${row.depth}:${row.node.id}` : `${row.depth}:[${row.name}]`;
+    expect(flattenUnitTree(withAuditor, foldedBy('units-open'), 'units').map(describeRow)).toEqual([
+      '0:.',
+      '1:source',
+      '2:source/core',
+      '0:auditor',
+    ]);
+    expect(
+      flattenUnitTree(withAuditor, foldedBy('all-closed'), 'directories').map(describeRow),
+    ).toEqual(['0:.', '1:source', '0:auditor']);
   });
 });

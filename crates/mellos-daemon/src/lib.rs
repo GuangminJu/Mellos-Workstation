@@ -3,6 +3,7 @@
 mod agent_start;
 pub mod agent_tools;
 pub mod api_error;
+pub mod auditor;
 pub mod boss_actions;
 mod codex_delivery;
 mod codex_private_index;

@@ -208,6 +208,7 @@ describe('directory tree with project docs', () => {
     children: [],
     rel_dir: relDir,
     display_name: id,
+    role: 'standard',
     listed_in_codex_app: false,
     agent: 'agy',
     model: null,

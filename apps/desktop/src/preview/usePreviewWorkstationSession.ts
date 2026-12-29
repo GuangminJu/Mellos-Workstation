@@ -197,6 +197,11 @@ export function usePreviewWorkstationSession(route: AppLaunchRoute): Workstation
       return true;
     },
 
+    async createAuditor() {
+      setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
+      return true;
+    },
+
     setUnitAgent() {
       setState((prev) => withNotice(prev, 'info', t('This is the preview: nothing is sent to a daemon.')));
     },

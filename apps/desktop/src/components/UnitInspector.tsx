@@ -9,6 +9,7 @@ import {
   Languages,
   MessagesSquare,
   ScrollText,
+  ShieldAlert,
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ const DIRECTION_ICON: Record<MessageDirection, LucideIcon> = {
   up: ArrowUp,
   down: ArrowDown,
   across: ArrowLeftRight,
+  audit: ShieldAlert,
 };
 
 function directionTitle(direction: MessageDirection): string {
@@ -50,6 +52,8 @@ function directionTitle(direction: MessageDirection): string {
       return t('To a subordinate');
     case 'across':
       return t('To a peer');
+    case 'audit':
+      return t('Auditor correction');
   }
 }
 
@@ -498,14 +502,23 @@ export function UnitInspector({
               </dd>
             </>
           )}
-          <dt>{t('Superior')}</dt>
-          <dd>{superior ? unitLink(superior.id) : t('BOSS')}</dd>
-          <dt>{t('Subordinates')}</dt>
-          <dd>
-            {node.children.length === 0
-              ? t('none')
-              : node.children.map((childId) => <span key={childId}>{unitLink(childId)}</span>)}
-          </dd>
+          {node.role === 'auditor' ? (
+            <>
+              <dt>{t('Role')}</dt>
+              <dd>{t('Independent auditor (BOSS only)')}</dd>
+            </>
+          ) : (
+            <>
+              <dt>{t('Superior')}</dt>
+              <dd>{superior ? unitLink(superior.id) : t('BOSS')}</dd>
+              <dt>{t('Subordinates')}</dt>
+              <dd>
+                {node.children.length === 0
+                  ? t('none')
+                  : node.children.map((childId) => <span key={childId}>{unitLink(childId)}</span>)}
+              </dd>
+            </>
+          )}
         </dl>
       </div>
     </section>
