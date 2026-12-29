@@ -910,8 +910,8 @@ fn translator_worker_and_cleanup_specs_isolate_agy_without_mellos_credentials() 
         vec![
             "conversations",
             "clean",
+            "--yes",
             "9ca32c2c-54e1-4c6a-99e0-6bf5d207c880",
-            "--yes"
         ]
     );
     assert!(cleanup.env.keys().all(|key| !key.starts_with("MELLOS_")));

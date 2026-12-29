@@ -429,7 +429,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         } else {
             fs::write(
                 &script,
-                "#!/bin/sh\necho '{\"event\":\"init\",\"conversation_id\":\"conv-retry-1\"}'\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *ALWAYS_CORRUPT*) resp='broken' ;;\n    *IMPORTANT:*) resp='已翻译: ⟦M0⟧' ;;\n    *CORRUPT_ONCE*) resp='missing' ;;\n    *) resp='已翻译: ⟦M0⟧' ;;\n  esac\n  echo \"{\\\"event\\\":\\\"result\\\",\\\"result\\\":{\\\"status\\\":\\\"SUCCESS\\\",\\\"conversation_id\\\":\\\"conv-retry-1\\\",\\\"response\\\":\\\"$resp\\\",\\\"usage\\\":{\\\"input_tokens\\\":100},\\\"num_turns\\\":1}}\"\ndone\n",
+                "#!/bin/sh\necho '{\"event\":\"init\",\"conversation_id\":\"conv-retry-1\"}'\nturn=0\nwhile IFS= read -r line; do\n  turn=$((turn+1))\n  case \"$line\" in\n    *ALWAYS_CORRUPT*) resp='broken' ;;\n    *IMPORTANT:*) resp='已翻译: ⟦M0⟧' ;;\n    *CORRUPT_ONCE*) resp='missing' ;;\n    *) resp='已翻译: ⟦M0⟧' ;;\n  esac\n  echo \"{\\\"event\\\":\\\"result\\\",\\\"result\\\":{\\\"status\\\":\\\"SUCCESS\\\",\\\"conversation_id\\\":\\\"conv-retry-1\\\",\\\"response\\\":\\\"$resp\\\",\\\"usage\\\":{\\\"input_tokens\\\":100},\\\"num_turns\\\":$turn}}\"\ndone\n",
             )
             .expect("write sh stub");
         }

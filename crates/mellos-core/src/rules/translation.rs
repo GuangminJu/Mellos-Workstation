@@ -13,9 +13,11 @@ use crate::data::sha256::{Sha256Hasher, sha256_hex};
 /// Default lightweight local translation model run via `agy`.
 pub const TRANSLATOR_MODEL_ID: &str = "gemini-helium-low";
 
-/// Version of the translation prompt & placeholder contract; bump whenever prompt wording or
-/// placeholder framing changes so stale cached translations miss automatically.
-pub const TRANSLATION_PROMPT_VERSION: u32 = 1;
+/// Version of the translation prompt & placeholder contract; bump whenever prompt wording,
+/// placeholder framing, or cache safety guarantees change so stale cached translations miss
+/// automatically.
+/// - v2: invalidate v1 entries that may have been poisoned before cancellation-safe worker checkout.
+pub const TRANSLATION_PROMPT_VERSION: u32 = 2;
 
 /// Deterministic SHA-256 hex digest of `text` after normalizing `\r\n` / `\r` line endings to `\n`.
 #[must_use]
