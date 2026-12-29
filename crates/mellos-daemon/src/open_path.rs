@@ -62,7 +62,11 @@ impl Orchestrator {
             let live = ws.nodes_runtime.get(&owner_id);
             let was_live = live
                 .and_then(|live| live.active_pty_id.as_ref())
-                .is_some_and(|pty_id| self.pty_registry.get(pty_id).is_some());
+                .is_some_and(|pty_id| {
+                    self.pty_registry
+                        .get(pty_id)
+                        .is_some_and(|session| session.is_alive())
+                });
             let had_session = live.is_some_and(|live| live.session_id.is_some());
             Ok((owner_id, was_live, had_session))
         })?;
@@ -181,4 +185,145 @@ fn relative_dir_from_abs(
         RelDirPath::parse(dir_part).unwrap_or_else(|_| RelDirPath::root())
     };
     (rel_dir, Some(rel_raw.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use mellos_adapters::generic::{CustomAgentRegistry, CustomAgentSpec};
+    use mellos_core::data::node::CustomAgentName;
+    use mellos_pty::spawn::SpawnSpec;
+
+    use super::*;
+    use crate::server::{DaemonOptions, start_daemon};
+
+    fn long_lived_agent() -> CustomAgentSpec {
+        let (program, start_args) = if cfg!(windows) {
+            (
+                PathBuf::from("cmd.exe"),
+                vec![
+                    "/Q".to_owned(),
+                    "/C".to_owned(),
+                    "ping -n 30 127.0.0.1 >nul".to_owned(),
+                ],
+            )
+        } else {
+            (
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_owned(), "sleep 30".to_owned()],
+            )
+        };
+        CustomAgentSpec {
+            name: CustomAgentName::parse("open-path-shell").expect("valid custom agent"),
+            program,
+            start_args,
+            continue_args: None,
+            extra_env: BTreeMap::new(),
+        }
+    }
+
+    fn short_exit_spec() -> SpawnSpec {
+        if cfg!(windows) {
+            SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+                "/Q".to_owned(),
+                "/C".to_owned(),
+                "exit 0".to_owned(),
+            ])
+        } else {
+            SpawnSpec::new("/bin/sh")
+                .expect("sh")
+                .with_args(vec!["-c".to_owned(), "exit 0".to_owned()])
+        }
+    }
+
+    #[tokio::test]
+    async fn open_path_treats_exited_active_pty_as_not_live_and_wakes_new_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos dir");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project.toml");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"open-path-shell\"\n",
+        )
+        .expect("node.toml");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("charter");
+
+        let mut custom_agents = CustomAgentRegistry::empty();
+        custom_agents.insert(long_lived_agent());
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            custom_agents: Some(custom_agents),
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start daemon");
+
+        let orch = daemon.orchestrator();
+        let opened_ws = orch
+            .open_workspace(&repo.display().to_string())
+            .expect("open workspace");
+        let ws_id = opened_ws.workspace.id;
+        let root_id = NodeId::parse("root").expect("root");
+
+        // Spawn a short-lived PTY directly without the exit monitor so the dead session
+        // remains registered in `pty_registry` while `active_pty_id` still points to it.
+        let dead_session = orch
+            .pty_registry()
+            .spawn_session(&short_exit_spec())
+            .expect("spawn dead session");
+        let mut exit_rx = dead_session.watch_exit();
+        while exit_rx.borrow().is_none() {
+            tokio::time::timeout(Duration::from_secs(5), exit_rx.changed())
+                .await
+                .expect("dead session should exit")
+                .expect("exit watch open");
+        }
+        assert!(!dead_session.is_alive());
+        let dead_pty_id = dead_session.id().clone();
+
+        // Case 1: previous session_id exists -> ResumedDormant (not AttachedLive).
+        orch.with_workspace_mut(&ws_id, |ws| {
+            let live = ws.nodes_runtime.get_mut(&root_id).expect("live");
+            live.active_pty_id = Some(dead_pty_id.clone());
+            live.session_id = Some(NonEmptyText::parse("prior-session").expect("session id"));
+            Ok(())
+        })
+        .expect("seed dead session");
+
+        let resp = orch
+            .open_path(&OpenPathRequest {
+                abs_path: repo.display().to_string(),
+            })
+            .await
+            .expect("open_path");
+        let new_pty_id = match resp {
+            OpenPathResponse::ResumedDormant(unit) => {
+                assert_ne!(unit.pty_id, dead_pty_id);
+                unit.pty_id
+            }
+            other => panic!("expected ResumedDormant for exited session, got {other:?}"),
+        };
+        assert!(orch.pty_registry().get(&dead_pty_id).is_none());
+        assert!(
+            orch.pty_registry()
+                .get(&new_pty_id)
+                .is_some_and(|session| session.is_alive())
+        );
+
+        daemon.shutdown().await;
+    }
 }

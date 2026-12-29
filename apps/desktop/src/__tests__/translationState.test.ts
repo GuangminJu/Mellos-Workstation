@@ -7,6 +7,8 @@ import {
   applyTranslatedTexts,
   applyTranslationUpdated,
   documentRequestKey,
+  markDocumentFailed,
+  markDocumentLoading,
   markTextsFailed,
   markTextsPending,
   recordBossExchange,
@@ -150,6 +152,52 @@ describe('document translation progress and large-doc refetch', () => {
     });
     expect(done.state.documentsByKey.get(key)?.status).toBe('ready');
     expect(done.refetchDocuments).toEqual([{ kind: 'file', rel_path: 'docs/plans/minimal-shape.md', refresh: false }]);
+  });
+
+  it('tracks document request failures and clears them on retry loading or success', () => {
+    const fileReq = { kind: 'file' as const, rel_path: 'docs/huge.md' };
+    const charterReq = { kind: 'charter' as const, node_id: DESKTOP };
+    const fileKey = documentRequestKey(fileReq);
+    const charterKey = documentRequestKey(charterReq);
+
+    let state = markDocumentLoading(INITIAL_TRANSLATION_STATE, fileReq, true);
+    state = markDocumentLoading(state, charterReq, true);
+    expect(state.loadingDocumentKeys.has(fileKey)).toBe(true);
+    expect(state.loadingDocumentKeys.has(charterKey)).toBe(true);
+
+    // Failing one document clears its loading flag and records its error without touching other keys.
+    state = markDocumentFailed(state, fileReq, 'Document exceeds 512 KB limit');
+    expect(state.loadingDocumentKeys.has(fileKey)).toBe(false);
+    expect(state.documentErrorsByKey.get(fileKey)).toBe('Document exceeds 512 KB limit');
+    expect(state.documentRequestsByKey.get(fileKey)).toEqual(fileReq);
+    expect(state.loadingDocumentKeys.has(charterKey)).toBe(true);
+    expect(state.documentErrorsByKey.has(charterKey)).toBe(false);
+
+    // Clearing loading with loading=false does not erase an existing error.
+    state = markDocumentLoading(state, fileReq, false);
+    expect(state.documentErrorsByKey.get(fileKey)).toBe('Document exceeds 512 KB limit');
+
+    // Starting a retry with loading=true clears the prior error for that key.
+    state = markDocumentLoading(state, fileReq, true);
+    expect(state.loadingDocumentKeys.has(fileKey)).toBe(true);
+    expect(state.documentErrorsByKey.has(fileKey)).toBe(false);
+
+    // Receiving a translated document clears both loading and any recorded error.
+    state = markDocumentFailed(state, charterReq, 'Temporary daemon error');
+    expect(state.documentErrorsByKey.get(charterKey)).toBe('Temporary daemon error');
+    state = showTranslatedDocument(state, charterReq, {
+      target_key: charterKey,
+      source_hash: 'hash_charter',
+      original_md: '# Charter',
+      translated_md: '# 章程',
+      status: 'ready',
+      blocks_total: 1,
+      blocks_ready: 1,
+      error: null,
+    });
+    expect(state.loadingDocumentKeys.has(charterKey)).toBe(false);
+    expect(state.documentErrorsByKey.has(charterKey)).toBe(false);
+    expect(state.documentsByKey.get(charterKey)?.translated_md).toBe('# 章程');
   });
 });
 

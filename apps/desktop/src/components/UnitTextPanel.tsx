@@ -19,6 +19,7 @@ export interface UnitTextPanelProps {
   readonly translationEnabled?: boolean;
   readonly translatedDoc?: TranslatedDocument | null;
   readonly translationLoading?: boolean;
+  readonly translationError?: string | null;
   readonly onRefreshTranslation?: () => void;
   readonly onTranslateToEnglish?: (nativeText: string) => Promise<Result<string, string>>;
   readonly onError?: (text: string) => void;
@@ -37,6 +38,7 @@ export function UnitTextPanel({
   translationEnabled = false,
   translatedDoc = null,
   translationLoading = false,
+  translationError = null,
   onRefreshTranslation,
   onTranslateToEnglish,
   onError,
@@ -294,11 +296,22 @@ export function UnitTextPanel({
               </div>
             ) : (
               <>
-                {translationEnabled && translatedDoc?.status === 'failed' && (
-                  <div className="translation-inline-banner warning">
-                    <span>{t('Translation failed, showing English original.')}</span>
-                  </div>
-                )}
+                {translationEnabled &&
+                  (translatedDoc?.status === 'failed' || (!translatedDoc && translationError)) && (
+                    <div className="translation-inline-banner warning">
+                      <span>
+                        {translatedDoc?.status === 'failed'
+                          ? translatedDoc.error
+                            ? t('Translation failed, showing English original: {error}', {
+                                error: translatedDoc.error,
+                              })
+                            : t('Translation failed, showing English original.')
+                          : t('Translation failed, showing English original: {error}', {
+                              error: translationError!,
+                            })}
+                      </span>
+                    </div>
+                  )}
                 <pre className="charter-text">{text}</pre>
               </>
             )

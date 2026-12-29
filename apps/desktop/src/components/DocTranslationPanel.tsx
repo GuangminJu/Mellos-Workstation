@@ -18,6 +18,7 @@ export interface DocTranslationPanelProps {
   readonly onSelectPath: (relPath: string) => void;
   readonly document: TranslatedDocument | null;
   readonly loading: boolean;
+  readonly error?: string | null;
   readonly onRefreshDoc: (relPath: string) => void;
   readonly onRefreshList: () => void;
   readonly onError: (text: string) => void;
@@ -35,6 +36,7 @@ export function DocTranslationPanel({
   onSelectPath,
   document,
   loading,
+  error = null,
   onRefreshDoc,
   onRefreshList,
   onError,
@@ -84,6 +86,25 @@ export function DocTranslationPanel({
       );
     }
     if (!document) {
+      if (error) {
+        return (
+          <div className="doc-reader-content">
+            <div className="translation-inline-banner warning">
+              <AlertTriangle size={13} />
+              <span style={{ flex: 1 }}>{t('Translation failed: {error}', { error })}</span>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={loading}
+                onClick={() => onRefreshDoc(selectedPath)}
+              >
+                <RefreshCw size={11} />
+                {t('Retry')}
+              </button>
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="empty-state">
           <span>{t('Loading…')}</span>

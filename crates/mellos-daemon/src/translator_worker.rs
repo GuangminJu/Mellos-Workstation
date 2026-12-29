@@ -606,105 +606,101 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     }
 
     #[tokio::test]
-    async fn cancelling_a_turn_mid_flight_retires_worker_so_next_turn_never_reads_stale_response() {
+    async fn cancelled_turn_retires_worker_and_next_turn_uses_fresh_worker() {
         let dir = tempfile::tempdir().expect("tempdir");
         let translator_dir = dir.path().join("translator");
         let cleanup_log = dir.path().join("cleaned.txt");
-        let started_marker = dir.path().join("slow_started.txt");
+        let stdin_seen = dir.path().join("stdin_seen.txt");
         let script = dir.path().join(if cfg!(windows) {
             "cancel_stub.ps1"
         } else {
             "cancel_stub.sh"
         });
         if cfg!(windows) {
-            let body = format!(
-                r#"
-[Console]::Out.WriteLine('{{"event":"init","conversation_id":"conv-cancel-1"}}')
-[Console]::Out.Flush()
+            fs::write(
+                &script,
+                format!(
+                    r#"
+Write-Output '{{"event":"init","conversation_id":"conv-cancel-1"}}'
 $turn = 0
 while ($null -ne ($line = [Console]::In.ReadLine())) {{
     $turn++
-    $obj = $line | ConvertFrom-Json
-    $content = [string]$obj.message.content
-    if ($content -match "SLOW_CANCEL") {{
-        Set-Content -LiteralPath '{}' -Value 'started'
-        Start-Sleep -Milliseconds 1200
-        $resp = 'STALE-CANCELLED-RESPONSE'
+    if ($line -match 'SLOW_CANCEL') {{
+        Set-Content -LiteralPath '{}' -Value 'seen'
+        Start-Sleep -Seconds 5
+        Write-Output ('{{"event":"result","result":{{"status":"SUCCESS","conversation_id":"conv-cancel-1","response":"STALE-CANCELLED-RESPONSE","usage":{{"input_tokens":100}},"num_turns":' + $turn + '}}}}')
     }} else {{
-        $resp = 'FRESH-' + $content
+        Write-Output ('{{"event":"result","result":{{"status":"SUCCESS","conversation_id":"conv-cancel-1","response":"FRESH-RESPONSE-' + $turn + '","usage":{{"input_tokens":100}},"num_turns":' + $turn + '}}}}')
     }}
-    $out = @{{
-        event = 'result'
-        result = @{{
-            status = 'SUCCESS'
-            conversation_id = 'conv-cancel-1'
-            response = $resp
-            usage = @{{ input_tokens = 100 }}
-            num_turns = $turn
-        }}
-    }} | ConvertTo-Json -Compress
-    [Console]::Out.WriteLine($out)
-    [Console]::Out.Flush()
 }}
 "#,
-                started_marker.display()
-            );
-            fs::write(&script, body).expect("write cancel stub");
+                    stdin_seen.display()
+                ),
+            )
+            .expect("write cancel stub");
         } else {
-            let body = format!(
-                "#!/bin/sh\necho '{{\"event\":\"init\",\"conversation_id\":\"conv-cancel-1\"}}'\nturn=0\nwhile IFS= read -r line; do\n  turn=$((turn+1))\n  case \"$line\" in\n    *SLOW_CANCEL*) echo started > \"{}\"; sleep 1.2; resp='STALE-CANCELLED-RESPONSE' ;;\n    *) resp='FRESH-NEXT' ;;\n  esac\n  echo \"{{\\\"event\\\":\\\"result\\\",\\\"result\\\":{{\\\"status\\\":\\\"SUCCESS\\\",\\\"conversation_id\\\":\\\"conv-cancel-1\\\",\\\"response\\\":\\\"$resp\\\",\\\"usage\\\":{{\\\"input_tokens\\\":100}},\\\"num_turns\\\":$turn}}}}\"\ndone\n",
-                started_marker.display()
-            );
-            fs::write(&script, body).expect("write sh cancel stub");
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho '{{\"event\":\"init\",\"conversation_id\":\"conv-cancel-1\"}}'\nturn=0\nwhile IFS= read -r line; do\n  turn=$((turn+1))\n  case \"$line\" in\n    *SLOW_CANCEL*)\n      echo seen > \"{}\"\n      exec sleep 5\n      ;;\n    *)\n      echo \"{{\\\"event\\\":\\\"result\\\",\\\"result\\\":{{\\\"status\\\":\\\"SUCCESS\\\",\\\"conversation_id\\\":\\\"conv-cancel-1\\\",\\\"response\\\":\\\"FRESH-RESPONSE-$turn\\\",\\\"usage\\\":{{\\\"input_tokens\\\":100}},\\\"num_turns\\\":$turn}}}}\"\n      ;;\n  esac\ndone\n",
+                    stdin_seen.display()
+                ),
+            )
+            .expect("write cancel stub");
         }
 
         let jobs = Arc::new(ActiveTranslatorJobs::default());
-        let lane = TranslatorLane::new(
-            translator_dir,
-            Arc::new(StubLauncher {
-                script,
-                cleanup_log: cleanup_log.clone(),
-            }),
-            Arc::clone(&jobs),
-        )
-        .with_limits(Duration::from_secs(10), 10, 10_000);
+        let lane = Arc::new(
+            TranslatorLane::new(
+                translator_dir,
+                Arc::new(StubLauncher {
+                    script,
+                    cleanup_log: cleanup_log.clone(),
+                }),
+                Arc::clone(&jobs),
+            )
+            .with_limits(Duration::from_secs(10), 5, 10_000),
+        );
         let (_tx, rx) = watch::channel(false);
 
-        // Start a turn, wait until the worker has definitely read it from stdin and emitted init,
-        // then drop the future (simulating an aborted HTTP translation request).
-        {
-            let fut = lane.translate("SLOW_CANCEL", rx.clone());
-            tokio::pin!(fut);
-            tokio::select! {
-                res = &mut fut => panic!("slow turn should not finish before cancel: {res:?}"),
-                () = async {
-                    while !started_marker.exists() {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                    // Give `init` a moment to be processed by `run_turn` before cancelling.
-                    tokio::time::sleep(Duration::from_millis(40)).await;
-                } => {}
+        // Start a translation turn and abort it after stdin is written & read by the worker,
+        // before stdout yields a result.
+        let cancelled_handle = tokio::spawn({
+            let lane = Arc::clone(&lane);
+            let rx = rx.clone();
+            async move { lane.translate("SLOW_CANCEL", rx).await }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !stdin_seen.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }
+        })
+        .await
+        .expect("worker received first prompt on stdin");
 
-        // The next turn MUST spawn a clean worker and return its own translation, never the
-        // stale response from the cancelled turn.
-        let next = lane
-            .translate("NEXT", rx)
+        // Give run_turn a brief moment to read the init frame so conversation_id is populated.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        cancelled_handle.abort();
+        let join_err = cancelled_handle
             .await
-            .expect("follow-up turn succeeds on a clean worker");
-        assert!(
-            next.starts_with("FRESH-"),
-            "expected fresh response after cancel, got: {next}"
-        );
+            .expect_err("cancelled turn should be aborted");
+        assert!(join_err.is_cancelled());
 
+        // Subsequent turn must spawn a fresh worker (turn=1) and get its own response,
+        // never a stale response from the cancelled turn.
+        let next_res = lane.translate("FRESH_TURN", rx).await;
+        assert_eq!(next_res, Ok("FRESH-RESPONSE-1".to_owned()));
+
+        // Dropping the cancelled turn must also trigger best-effort async conversation cleanup.
         tokio::time::timeout(Duration::from_secs(5), async {
             while !cleanup_log.exists() {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         })
         .await
-        .expect("cancelled worker conversation cleaned up");
+        .expect("cleanup command executed for cancelled worker");
         let cleaned = fs::read_to_string(&cleanup_log).expect("read cleanup log");
         assert!(cleaned.contains("conv-cancel-1"), "{cleaned}");
 

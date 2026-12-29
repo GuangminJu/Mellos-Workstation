@@ -16,6 +16,7 @@ import {
   applyTranslatedTexts,
   applyTranslationUpdated,
   documentRequestKey,
+  markDocumentFailed,
   markDocumentLoading,
   markTextsFailed,
   markTextsPending,
@@ -87,7 +88,11 @@ export function useLiveTranslationSession(options: {
       if (!activeClient || !activeWorkspaceId) return;
 
       const key = documentRequestKey(request);
-      if (!request.refresh && stateRef.current.loadingDocumentKeys.has(key)) {
+      if (
+        !request.refresh &&
+        (stateRef.current.loadingDocumentKeys.has(key) ||
+          stateRef.current.documentErrorsByKey.has(key))
+      ) {
         return;
       }
 
@@ -97,7 +102,8 @@ export function useLiveTranslationSession(options: {
         if (result.ok) {
           commitState((prev) => showTranslatedDocument(prev, request, result.value));
         } else {
-          commitState((prev) => markDocumentLoading(prev, request, false));
+          const message = formatApiError(result.error);
+          commitState((prev) => markDocumentFailed(prev, request, message));
         }
       });
     },

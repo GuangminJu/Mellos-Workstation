@@ -21,6 +21,7 @@ export interface TranslationState {
   readonly documentsByKey: ReadonlyMap<string, TranslatedDocument>;
   readonly documentRequestsByKey: ReadonlyMap<string, DocumentRequest>;
   readonly loadingDocumentKeys: ReadonlySet<string>;
+  readonly documentErrorsByKey: ReadonlyMap<string, string>;
 }
 
 export const INITIAL_TRANSLATION_STATE: TranslationState = {
@@ -34,6 +35,7 @@ export const INITIAL_TRANSLATION_STATE: TranslationState = {
   documentsByKey: new Map(),
   documentRequestsByKey: new Map(),
   loadingDocumentKeys: new Set(),
+  documentErrorsByKey: new Map(),
 };
 
 export function documentRequestKey(request: DocumentRequest): string {
@@ -191,10 +193,30 @@ export function markDocumentLoading(
   const key = documentRequestKey(request);
   const loadingDocumentKeys = new Set(state.loadingDocumentKeys);
   const documentRequestsByKey = new Map(state.documentRequestsByKey);
+  const documentErrorsByKey = new Map(state.documentErrorsByKey);
   documentRequestsByKey.set(key, request);
-  if (loading) loadingDocumentKeys.add(key);
-  else loadingDocumentKeys.delete(key);
-  return { ...state, loadingDocumentKeys, documentRequestsByKey };
+  if (loading) {
+    loadingDocumentKeys.add(key);
+    documentErrorsByKey.delete(key);
+  } else {
+    loadingDocumentKeys.delete(key);
+  }
+  return { ...state, loadingDocumentKeys, documentRequestsByKey, documentErrorsByKey };
+}
+
+export function markDocumentFailed(
+  state: TranslationState,
+  request: DocumentRequest,
+  error: string,
+): TranslationState {
+  const key = documentRequestKey(request);
+  const loadingDocumentKeys = new Set(state.loadingDocumentKeys);
+  const documentRequestsByKey = new Map(state.documentRequestsByKey);
+  const documentErrorsByKey = new Map(state.documentErrorsByKey);
+  loadingDocumentKeys.delete(key);
+  documentRequestsByKey.set(key, request);
+  documentErrorsByKey.set(key, error);
+  return { ...state, loadingDocumentKeys, documentRequestsByKey, documentErrorsByKey };
 }
 
 export function showTranslatedDocument(
@@ -206,10 +228,18 @@ export function showTranslatedDocument(
   const documentsByKey = new Map(state.documentsByKey);
   const documentRequestsByKey = new Map(state.documentRequestsByKey);
   const loadingDocumentKeys = new Set(state.loadingDocumentKeys);
+  const documentErrorsByKey = new Map(state.documentErrorsByKey);
   documentsByKey.set(key, document);
   documentRequestsByKey.set(key, request);
   loadingDocumentKeys.delete(key);
-  return { ...state, documentsByKey, documentRequestsByKey, loadingDocumentKeys };
+  documentErrorsByKey.delete(key);
+  return {
+    ...state,
+    documentsByKey,
+    documentRequestsByKey,
+    loadingDocumentKeys,
+    documentErrorsByKey,
+  };
 }
 
 export interface TranslationUpdateEffect {
