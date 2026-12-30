@@ -1,9 +1,11 @@
 //! The language the BOSS reads and writes. One person runs every workspace on this machine, so
 //! it belongs to that person, not to a project.
 //!
-//! Agents always work in English. When `BossLanguage` is not English (`is_translation_active`),
-//! Mellos Workstation translates bidirectionally between English and the BOSS's language at the
-//! interface boundary.
+//! Agents keep working communication and default internal documents in English. When
+//! `BossLanguage` is not English (`is_translation_active`), Mellos Workstation translates
+//! bidirectionally between English and the BOSS's language at the interface boundary, while
+//! explicitly requested non-English deliverables (presentations, UI, localization, user-facing
+//! documents) are written in the language requested.
 
 use serde::Serialize;
 use thiserror::Error;
@@ -58,27 +60,37 @@ impl BossLanguage {
 
     /// What every agent is told about working language in its session brief.
     ///
-    /// Agents always write in English so conversations, messages, charters, instructions and
-    /// project documents stay English-first; when `is_translation_active` is true, agents are
-    /// explicitly told not to translate or switch away from English themselves.
+    /// Agents keep their working communication and default internal documents in English; when
+    /// `is_translation_active` is true, they are told not to translate replies or internal
+    /// communication themselves because Mellos translates at the UI boundary. Both modes explicitly
+    /// allow deliverables, documents, presentations, UI, or localizations requested in another
+    /// language to be produced in the requested language.
     #[must_use]
     pub fn agent_instruction(self) -> String {
         if self.is_translation_active() {
             format!(
-                "Work strictly in English. Write everything in English: your replies in this \
-                 terminal, messages to other units, status reports, charters, instructions and \
-                 project documents. Mellos automatically translates between English and {name} for \
-                 the BOSS at the interface boundary — never translate into {name} or switch away \
-                 from English yourself, even if an incoming message, pasted snippet or existing \
-                 document contains {name}. Code, identifiers, file names and commit messages stay \
-                 as the project already writes them.",
+                "Keep your working communication in English: your replies in this terminal, \
+                 messages to other units, status reports, tickets, charters, instructions, and \
+                 internal project documents by default. Mellos automatically translates these \
+                 between English and {name} for the BOSS at the interface boundary, so do not \
+                 translate your replies or internal communication into {name} or drift out of \
+                 English merely because an incoming message, pasted snippet, or existing file \
+                 contains {name}. However, whenever the BOSS or a task explicitly asks for a \
+                 deliverable, document, presentation, UI, or localization in {name} or another \
+                 language (such as a PPT, localized UI, or user-facing guide in {name}), write \
+                 that artifact in the requested language while keeping your terminal replies and \
+                 inter-unit communication in English. Code, identifiers, file names and commit \
+                 messages stay as the project already writes them.",
                 name = self.name()
             )
         } else {
-            "Work in English. Write everything a person reads in English: your replies in this \
-             terminal, messages to other units, status reports, charters, instructions and \
-             project documents. Code, identifiers, file names and commit messages stay as the \
-             project already writes them."
+            "Keep your working communication in English: your replies in this terminal, messages \
+             to other units, status reports, tickets, charters, instructions, and internal \
+             project documents by default. Whenever the BOSS or a task explicitly asks for a \
+             deliverable, document, presentation, UI, or localization in another language, write \
+             that artifact in the requested language while keeping your terminal replies and \
+             inter-unit communication in English. Code, identifiers, file names and commit \
+             messages stay as the project already writes them."
                 .to_owned()
         }
     }

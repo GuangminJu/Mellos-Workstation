@@ -45,7 +45,33 @@ pub enum ToolCommand {
         #[arg(long)]
         body: String,
     },
-    /// Show the terminal screen of one of your direct subordinates.
+    /// Auditor only: send a one-way corrective message to any unit in the workspace.
+    TellUnit {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        body: String,
+        /// Wake the target unit if it is currently dormant (by default dormant units queue the message without waking).
+        #[arg(long)]
+        wake: bool,
+    },
+    /// Auditor only: read the structured conversation history, charter, and instructions of any unit.
+    ReadConversation {
+        #[arg(long)]
+        to: String,
+        /// Maximum number of recent entries to return (default: 40, max: 200).
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Auditor only: read recent inter-unit messages across the workspace (optionally filtered to one unit).
+    ReadMessages {
+        #[arg(long)]
+        unit: Option<String>,
+        /// Maximum number of recent messages to return (default: 50, max: 200).
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Show the terminal screen of one of your direct subordinates (or any running unit, for the auditor).
     ReadScreen {
         #[arg(long)]
         to: String,
@@ -325,6 +351,12 @@ impl From<ToolCommand> for ToolInvocation {
                 tool_name: "tell_peer",
                 payload: json!({ "to": to, "body": body }),
             },
+            ToolCommand::TellUnit { to, body, wake } => Self {
+                tool_name: "tell_unit",
+                payload: json!({ "to": to, "body": body, "wake": wake }),
+            },
+            ToolCommand::ReadConversation { to, limit } => read_conversation_invocation(&to, limit),
+            ToolCommand::ReadMessages { unit, limit } => read_messages_invocation(unit, limit),
             ToolCommand::ReadScreen { to } => Self {
                 tool_name: "read_screen",
                 payload: json!({ "to": to }),
@@ -350,21 +382,7 @@ impl From<ToolCommand> for ToolInvocation {
                 agent,
                 model,
                 mission,
-            } => {
-                let mut payload = json!({
-                    "rel_dir": rel_dir,
-                    "display_name": display_name,
-                    "agent": agent,
-                    "mission": mission,
-                });
-                if let Some(model) = model {
-                    payload["model"] = Value::String(model);
-                }
-                Self {
-                    tool_name: "create_unit",
-                    payload,
-                }
-            }
+            } => create_unit_invocation(&rel_dir, &display_name, &agent, model, &mission),
             ToolCommand::SetAgent { to, agent } => Self {
                 tool_name: "set_agent",
                 payload: json!({ "to": to, "agent": agent }),
@@ -393,6 +411,53 @@ impl From<ToolCommand> for ToolInvocation {
             },
             ToolCommand::Ticket { action } => Self::from(action),
         }
+    }
+}
+
+fn read_conversation_invocation(to: &str, limit: Option<usize>) -> ToolInvocation {
+    let mut payload = json!({ "to": to });
+    if let Some(limit) = limit {
+        payload["limit"] = json!(limit);
+    }
+    ToolInvocation {
+        tool_name: "read_conversation",
+        payload,
+    }
+}
+
+fn read_messages_invocation(unit: Option<String>, limit: Option<u32>) -> ToolInvocation {
+    let mut payload = json!({});
+    if let Some(unit) = unit {
+        payload["unit"] = Value::String(unit);
+    }
+    if let Some(limit) = limit {
+        payload["limit"] = json!(limit);
+    }
+    ToolInvocation {
+        tool_name: "read_messages",
+        payload,
+    }
+}
+
+fn create_unit_invocation(
+    rel_dir: &str,
+    display_name: &str,
+    agent: &str,
+    model: Option<String>,
+    mission: &str,
+) -> ToolInvocation {
+    let mut payload = json!({
+        "rel_dir": rel_dir,
+        "display_name": display_name,
+        "agent": agent,
+        "mission": mission,
+    });
+    if let Some(model) = model {
+        payload["model"] = Value::String(model);
+    }
+    ToolInvocation {
+        tool_name: "create_unit",
+        payload,
     }
 }
 

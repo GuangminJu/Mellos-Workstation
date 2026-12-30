@@ -300,6 +300,28 @@
   box-shadow: inset 2px 0 0 var(--accent-cyan);
 }
 
+.tree-row.unit.auditor {
+  margin-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.auditor-icon {
+  color: #fbbf24;
+  flex-shrink: 0;
+}
+
+.auditor-chip {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  color: #fcd34d;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
 .tree-row.folder {
   height: 22px;
   color: var(--text-muted);
@@ -655,6 +677,11 @@
   color: #fbbf24;
 }
 
+.message-item.audit .message-direction {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+}
+
 .message-arrow {
   color: var(--text-muted);
 }
@@ -772,6 +799,19 @@
   padding: 13px 16px;
   border-bottom: 1px solid var(--border-subtle);
   font-weight: 600;
+}
+
+.modal-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .modal-body {

@@ -88,11 +88,14 @@ impl ConfigError {
 struct RawDaemonDiscovery {
     host: String,
     port: u16,
+    #[serde(default)]
+    pid: Option<u32>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct DaemonEndpoint {
     port: DaemonPort,
+    pid: Option<u32>,
 }
 
 impl DaemonEndpoint {
@@ -103,11 +106,16 @@ impl DaemonEndpoint {
             return Err(ConfigError::InvalidHost);
         }
         let port = DaemonPort::from_u16(parsed.port)?;
-        Ok(Self { port })
+        let pid = parsed.pid.filter(|&id| id > 0);
+        Ok(Self { port, pid })
     }
 
     pub fn port(&self) -> DaemonPort {
         self.port
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 }
 
@@ -161,6 +169,18 @@ pub(crate) fn resolve_port(mellos_dir: Option<&Path>) -> DaemonPort {
         }
     }
     DaemonPort(DEFAULT_DAEMON_PORT)
+}
+
+pub(crate) fn resolve_daemon_pid(
+    mellos_dir: Option<&Path>,
+    expected_port: DaemonPort,
+) -> Option<u32> {
+    let dir = mellos_dir?;
+    let raw = fs::read_to_string(dir.join("daemon.json")).ok()?;
+    let endpoint = DaemonEndpoint::parse_discovery_json(&raw).ok()?;
+    (endpoint.port() == expected_port)
+        .then(|| endpoint.pid())
+        .flatten()
 }
 
 pub(crate) fn resolve_key(mellos_dir: Option<&Path>) -> Result<DaemonKey, ConfigError> {

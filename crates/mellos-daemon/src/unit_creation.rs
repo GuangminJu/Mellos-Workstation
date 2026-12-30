@@ -5,7 +5,9 @@ use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::workspace::WorkspaceId;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
-use mellos_core::rules::unit_files::derive_node_id_from_dir;
+use mellos_core::rules::unit_files::{
+    AUDITOR_DEFAULT_DISPLAY_NAME, AUDITOR_DEFAULT_ID, AUDITOR_UNIT_MISSION, derive_node_id_from_dir,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -23,6 +25,18 @@ pub struct NewUnitRequest {
     #[serde(default)]
     pub model: Option<String>,
     pub mission: String,
+}
+
+/// Request body for creating the workspace's independent auditor unit in `.mellos/auditor/`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateAuditorRequest {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub agent: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub mission: Option<String>,
 }
 
 impl Orchestrator {
@@ -55,6 +69,11 @@ impl Orchestrator {
 
         let (repo_root, node) = self.with_workspace(workspace_id, |ws| {
             let tree = &ws.config.topology;
+            if tree.is_auditor(superior) {
+                return Err(refused(
+                    "the auditor unit cannot have subordinate units".to_owned(),
+                ));
+            }
             let owner = resolve_dir_owner(tree, &dir);
             if owner.owner_dir == dir {
                 return Err(refused(format!(
@@ -98,6 +117,72 @@ impl Orchestrator {
             None => Ok(node.id().clone()),
             Some(error) => Err(refused(format!(
                 "the unit's files are written, but the tree does not load: {error}"
+            ))),
+        })
+    }
+
+    /// Creates the workspace's independent auditor unit at `.mellos/auditor/`.
+    pub fn create_auditor(
+        &self,
+        workspace_id: &WorkspaceId,
+        req: &CreateAuditorRequest,
+    ) -> Result<NodeId, ApiError> {
+        let raw_name = req
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(AUDITOR_DEFAULT_DISPLAY_NAME);
+        let display_name = NonEmptyText::parse(raw_name)
+            .map_err(|_| ApiError::invalid_request("display_name cannot be empty"))?;
+        let agent = AgentKind::parse(&req.agent).map_err(|err| {
+            ApiError::invalid_request(format!("invalid agent '{}': {err}", req.agent))
+        })?;
+        let model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                ModelName::parse(raw).map_err(|err| {
+                    ApiError::invalid_request(format!("invalid model '{raw}': {err}"))
+                })
+            })
+            .transpose()?;
+        let mission = req
+            .mission
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(AUDITOR_UNIT_MISSION);
+
+        let (repo_root, node) = self.with_workspace(workspace_id, |ws| {
+            let tree = &ws.config.topology;
+            if let Some(existing) = tree.auditor_id() {
+                return Err(refused(format!(
+                    "this workspace already has an auditor unit ('{existing}')"
+                )));
+            }
+            let preferred_id = NodeId::parse(AUDITOR_DEFAULT_ID).expect("default auditor id");
+            let id = if tree.get(&preferred_id).is_none() {
+                preferred_id
+            } else {
+                generated_node_id()
+            };
+            Ok((
+                ws.repo_root.clone(),
+                ManagedNode::new(id, display_name, RelDirPath::auditor(), agent).with_model(model),
+            ))
+        })?;
+
+        write_unit_files(&repo_root, &node, mission).map_err(|err| {
+            ApiError::internal(format!("cannot write the auditor's files: {err}"))
+        })?;
+        self.reload_workspace(workspace_id)?;
+        self.with_workspace(workspace_id, |ws| match &ws.topology_error {
+            None => Ok(node.id().clone()),
+            Some(error) => Err(refused(format!(
+                "the auditor's files are written, but the tree does not load: {error}"
             ))),
         })
     }

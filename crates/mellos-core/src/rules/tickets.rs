@@ -42,7 +42,14 @@ pub fn validate_ticket_assignment(
     let Some(caller) = actor.unit_id() else {
         return Ok(());
     };
+    if topology.is_auditor(assignee) && caller != assignee {
+        return Err(TicketRuleError::CannotAssign {
+            caller: caller.clone(),
+            assignee: assignee.clone(),
+        });
+    }
     let allowed = caller == assignee
+        || topology.is_auditor(caller)
         || topology.parent_of(assignee) == Some(caller)
         || topology.parent_of(caller) == Some(assignee)
         || topology.peers_of(caller).contains(assignee);
@@ -67,7 +74,8 @@ pub fn validate_ticket_update(
         let is_assignee = &ticket.assignee == caller;
         let is_creator = ticket.created_by.unit_id() == Some(caller);
         let is_superior_of_assignee = topology.ancestors_of(&ticket.assignee).contains(caller);
-        if !is_assignee && !is_creator && !is_superior_of_assignee {
+        let is_auditor = topology.is_auditor(caller);
+        if !is_assignee && !is_creator && !is_superior_of_assignee && !is_auditor {
             return Err(TicketRuleError::CannotModify {
                 caller: caller.clone(),
                 number: ticket.number,
@@ -241,5 +249,52 @@ mod tests {
             validate_parent_link(Some(&t1.id), &t2, &all),
             Err(TicketRuleError::CircularParent { .. })
         ));
+    }
+
+    #[test]
+    fn blocks_units_from_assigning_tickets_to_auditor_and_allows_auditor_oversight() {
+        let mk = |dir: RelDirPath, id: &str| {
+            ManagedNode::new(
+                NodeId::parse(id).unwrap(),
+                NonEmptyText::parse(id).unwrap(),
+                dir,
+                AgentKind::Claude,
+            )
+        };
+        let tree = TreeTopology::build(vec![
+            mk(RelDirPath::root(), "root"),
+            mk(RelDirPath::parse("source").unwrap(), "source"),
+            mk(RelDirPath::auditor(), "auditor"),
+        ])
+        .unwrap();
+
+        let root_actor = TicketActor::Unit {
+            node_id: NodeId::parse("root").unwrap(),
+        };
+        let source_actor = TicketActor::Unit {
+            node_id: NodeId::parse("source").unwrap(),
+        };
+        let auditor_actor = TicketActor::Unit {
+            node_id: NodeId::parse("auditor").unwrap(),
+        };
+        let auditor_id = NodeId::parse("auditor").unwrap();
+        let source_id = NodeId::parse("source").unwrap();
+
+        // BOSS can still assign to auditor; units cannot.
+        assert!(validate_ticket_assignment(&tree, &TicketActor::Boss, &auditor_id).is_ok());
+        assert!(matches!(
+            validate_ticket_assignment(&tree, &root_actor, &auditor_id),
+            Err(TicketRuleError::CannotAssign { .. })
+        ));
+        assert!(matches!(
+            validate_ticket_assignment(&tree, &source_actor, &auditor_id),
+            Err(TicketRuleError::CannotAssign { .. })
+        ));
+
+        // Auditor can assign to itself or any unit and update any unit's ticket.
+        assert!(validate_ticket_assignment(&tree, &auditor_actor, &auditor_id).is_ok());
+        assert!(validate_ticket_assignment(&tree, &auditor_actor, &source_id).is_ok());
+        let ticket = make_ticket("tkt_1", 1, None, "source", root_actor);
+        assert!(validate_ticket_update(&tree, &auditor_actor, &ticket, None).is_ok());
     }
 }

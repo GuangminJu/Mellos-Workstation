@@ -512,6 +512,15 @@ impl Orchestrator {
         actor: &TicketActor,
         notice: PendingNotice,
     ) {
+        if matches!(actor, TicketActor::Unit { .. })
+            && self
+                .with_workspace(workspace_id, |ws| {
+                    Ok(ws.config.topology.is_auditor(&notice.recipient))
+                })
+                .unwrap_or(false)
+        {
+            return;
+        }
         let Ok(body) = NonEmptyText::parse(&notice.body) else {
             return;
         };

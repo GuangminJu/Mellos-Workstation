@@ -10,9 +10,11 @@ import { MESSAGE_DIRECTIONS, type UnitMessage } from '../domain/message';
 import { err, ok, type Result } from '../domain/result';
 import {
   RUNTIME_STATES,
+  UNIT_ROLES,
   type TreeSnapshot,
   type UnitCharter,
   type UnitNode,
+  type UnitRole,
   type UnitRuntimePatch,
   type UnitTree,
   type UnmanagedDir,
@@ -146,6 +148,12 @@ export function decodeUnitNode(raw: unknown, path: string): Result<UnitNode, Dec
   if (!relDir.ok) return relDir;
   const displayName = readString(rec.value, 'display_name', path);
   if (!displayName.ok) return displayName;
+  let role: UnitRole = 'standard';
+  if ('role' in rec.value && rec.value['role'] !== undefined) {
+    const decodedRole = readEnum(rec.value, 'role', UNIT_ROLES, path);
+    if (!decodedRole.ok) return decodedRole;
+    role = decodedRole.value;
+  }
   const listedInCodexApp = readBoolean(rec.value, 'listed_in_codex_app', path);
   if (!listedInCodexApp.ok) return listedInCodexApp;
   const runtime = decodeUnitRuntimePatch(rec.value, path);
@@ -160,6 +168,7 @@ export function decodeUnitNode(raw: unknown, path: string): Result<UnitNode, Dec
     children: children.value,
     rel_dir: relDir.value,
     display_name: displayName.value,
+    role,
     listed_in_codex_app: listedInCodexApp.value,
     ...runtime.value,
   });

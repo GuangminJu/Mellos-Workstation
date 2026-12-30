@@ -11,9 +11,10 @@ use mellos_adapters::codex::{CodexAdapter, PrivateCodexIndex, resolve_windows_co
 use mellos_adapters::codex_app_server::{ServerAddress, ThreadId};
 use mellos_adapters::generic::{AgentsConfigError, CustomAgentRegistry};
 use mellos_adapters::transcripts::{
-    StructuredReply, agy_transcript_full_path, claude_transcript_path, extract_agy_replies,
-    extract_claude_replies, extract_codex_replies, find_codex_rollout_path,
-    upgrade_agy_transcript_path,
+    ConversationEntry, ConversationRole, StructuredReply, agy_transcript_full_path,
+    claude_transcript_path, extract_agy_conversation, extract_agy_replies,
+    extract_claude_conversation, extract_claude_replies, extract_codex_conversation,
+    extract_codex_replies, find_codex_rollout_path, upgrade_agy_transcript_path,
 };
 use mellos_adapters::translator::{
     StreamJsonError, StreamJsonEvent, StreamJsonUsage, TRANSLATOR_AGENT_MARKDOWN,
@@ -910,8 +911,8 @@ fn translator_worker_and_cleanup_specs_isolate_agy_without_mellos_credentials() 
         vec![
             "conversations",
             "clean",
+            "--yes",
             "9ca32c2c-54e1-4c6a-99e0-6bf5d207c880",
-            "--yes"
         ]
     );
     assert!(cleanup.env.keys().all(|key| !key.starts_with("MELLOS_")));
@@ -1003,4 +1004,103 @@ fn translator_stream_json_codec_encodes_prompts_and_parses_events() {
             field: "conversation_id"
         })
     ));
+}
+
+#[test]
+fn agy_reads_recorded_conversation_directly_from_auditor_working_dir() {
+    let tmp = TempDir::new().unwrap();
+    let auditor_dir = tmp.path().join(".mellos").join("auditor");
+    fs::create_dir_all(&auditor_dir).unwrap();
+    fs::write(
+        auditor_dir.join(AGY_CONVERSATION_FILE_NAME),
+        "auditor-conv-77\n",
+    )
+    .unwrap();
+
+    let adapter = AgyAdapter::new(PathBuf::from("agy"), None);
+    let mut req = request(SessionStartMode::ContinueLastInDir);
+    req.working_dir = auditor_dir.clone();
+
+    assert!(adapter.has_conversation_to_continue(&auditor_dir, false));
+    assert_eq!(
+        flag_value(&launch_args(&adapter, &req).unwrap(), "--conversation"),
+        "auditor-conv-77"
+    );
+}
+
+#[test]
+fn conversation_extractors_preserve_user_prompts_and_final_replies_for_all_builtin_agents() {
+    let agy_jsonl = [
+        r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-25T01:00:00Z","content":"<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>\n<USER_REQUEST>\nAudit the resumes unit.\n</USER_REQUEST>"}"#,
+        r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T01:00:02Z","tool_calls":[{"name":"run_command"}],"content":"Checking"}"#,
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T01:00:05Z","content":"Done checking."}"#,
+    ]
+    .join("\n");
+    assert_eq!(
+        extract_agy_conversation(&agy_jsonl),
+        vec![
+            ConversationEntry {
+                id: "agy-step-0".to_owned(),
+                role: ConversationRole::User,
+                created_at: "2026-12-25T01:00:00Z".to_owned(),
+                text: "Audit the resumes unit.".to_owned(),
+            },
+            ConversationEntry {
+                id: "agy-step-2".to_owned(),
+                role: ConversationRole::Assistant,
+                created_at: "2026-12-25T01:00:05Z".to_owned(),
+                text: "Done checking.".to_owned(),
+            },
+        ]
+    );
+
+    let claude_jsonl = [
+        r#"{"type":"user","uuid":"u1","isSidechain":false,"timestamp":"2026-12-25T01:01:00Z","message":{"role":"user","content":"Check tests"}}"#,
+        r#"{"type":"user","uuid":"u_tool","isSidechain":false,"timestamp":"2026-12-25T01:01:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+        r#"{"type":"assistant","isSidechain":false,"timestamp":"2026-12-25T01:01:02Z","message":{"id":"m1","stop_reason":"end_turn","content":[{"type":"text","text":"Tests pass."}]}}"#,
+    ]
+    .join("\n");
+    assert_eq!(
+        extract_claude_conversation(&claude_jsonl),
+        vec![
+            ConversationEntry {
+                id: "u1".to_owned(),
+                role: ConversationRole::User,
+                created_at: "2026-12-25T01:01:00Z".to_owned(),
+                text: "Check tests".to_owned(),
+            },
+            ConversationEntry {
+                id: "m1".to_owned(),
+                role: ConversationRole::Assistant,
+                created_at: "2026-12-25T01:01:02Z".to_owned(),
+                text: "Tests pass.".to_owned(),
+            },
+        ]
+    );
+
+    let codex_jsonl = [
+        r#"{"timestamp":"2026-12-25T02:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:01Z","type":"response_item","payload":{"id":"u-1","type":"message","role":"user","content":[{"type":"input_text","text":"Fix bug"}]}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Fix bug"}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:02Z","type":"response_item","payload":{"id":"a-1","type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Bug fixed."}]}}"#,
+        r#"{"timestamp":"2026-12-25T02:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"Bug fixed."}}"#,
+    ]
+    .join("\n");
+    assert_eq!(
+        extract_codex_conversation(&codex_jsonl),
+        vec![
+            ConversationEntry {
+                id: "u-1".to_owned(),
+                role: ConversationRole::User,
+                created_at: "2026-12-25T02:00:01Z".to_owned(),
+                text: "Fix bug".to_owned(),
+            },
+            ConversationEntry {
+                id: "a-1".to_owned(),
+                role: ConversationRole::Assistant,
+                created_at: "2026-12-25T02:00:02Z".to_owned(),
+                text: "Bug fixed.".to_owned(),
+            },
+        ]
+    );
 }

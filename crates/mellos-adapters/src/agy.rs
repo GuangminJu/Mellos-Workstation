@@ -86,12 +86,20 @@ fn agy_hooks_json(mellos_program: &Path) -> String {
 }
 
 fn recorded_conversation(working_dir: &Path) -> Option<String> {
-    let path = working_dir
-        .join(MELLOS_DIR_NAME)
-        .join(AGY_CONVERSATION_FILE_NAME);
-    let raw = fs::read_to_string(path).ok()?;
-    let id = raw.trim();
-    (!id.is_empty()).then(|| id.to_owned())
+    for path in [
+        working_dir
+            .join(MELLOS_DIR_NAME)
+            .join(AGY_CONVERSATION_FILE_NAME),
+        working_dir.join(AGY_CONVERSATION_FILE_NAME),
+    ] {
+        if let Ok(raw) = fs::read_to_string(path) {
+            let id = raw.trim();
+            if !id.is_empty() {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// `brief` in two parts that each fit a rule file, parted at the end of a line.

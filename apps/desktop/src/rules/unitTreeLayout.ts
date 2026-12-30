@@ -81,7 +81,9 @@ export function flattenUnitTree(
   mode: UnitTreeMode,
   docs: readonly WorkspaceDocFile[] = [],
 ): readonly UnitTreeRow[] {
-  const units: Directory[] = tree.nodes.map((node) => ({
+  const standardNodes = tree.nodes.filter((node) => node.role !== 'auditor');
+  const auditorNodes = tree.nodes.filter((node) => node.role === 'auditor');
+  const units: Directory[] = standardNodes.map((node) => ({
     kind: 'unit' as const,
     relDir: node.rel_dir,
     node,
@@ -166,5 +168,16 @@ export function flattenUnitTree(
 
   const root = directories.find((directory) => directory.relDir === '');
   if (root) walk(root, 0);
+  for (const auditor of auditorNodes) {
+    rows.push({
+      kind: 'unit',
+      relDir: auditor.rel_dir,
+      node: auditor,
+      name: auditor.display_name,
+      depth: 0,
+      hasChildren: false,
+      isOpen: false,
+    });
+  }
   return rows;
 }

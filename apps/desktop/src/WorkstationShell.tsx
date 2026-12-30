@@ -7,6 +7,7 @@ import {
   Network,
   OctagonAlert,
   RefreshCw,
+  Shield,
   WifiOff,
   X,
   type LucideIcon,
@@ -18,6 +19,7 @@ import {
   openQuickPopupWindow,
 } from './api/tauriBridge';
 import type { WorkstationSession } from './app/workstationSessionTypes';
+import { CreateAuditorModal } from './components/CreateAuditorModal';
 import { CreateUnitModal } from './components/CreateUnitModal';
 import { PaneResizeHandle } from './components/PaneResizeHandle';
 import { StatusBar } from './components/StatusBar';
@@ -48,7 +50,7 @@ import {
   type TreeFolding,
   type UnitTreeMode,
 } from './rules/unitTreeLayout';
-import { findUnit, type UnitNode } from './domain/tree';
+import { auditorUnit, findUnit, rootUnit, type UnitNode } from './domain/tree';
 import { saveLanguage } from './i18n/languageSetting';
 import { t } from './i18n/translate';
 import type { AppLaunchRoute } from './rules/launchMode';
@@ -105,6 +107,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
     readonly node: UnitNode;
   } | null>(null);
   const [newUnit, setNewUnit] = useState<NewUnitDraft | null>(null);
+  const [creatingAuditor, setCreatingAuditor] = useState(false);
   const [ticketBoardLaunch, setTicketBoardLaunch] = useState<TicketBoardLaunchState | null>(null);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(() => loadPaneWidths());
   const [bodyWidth, setBodyWidth] = useState<number>(0);
@@ -160,6 +163,8 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
 
   const workspace = tree?.workspace ?? null;
   const selectedNode = tree ? findUnit(tree, state.selectedNodeId) : null;
+  const hasAuditor = tree ? auditorUnit(tree) !== null : false;
+  const defaultAuditorAgent = tree ? (rootUnit(tree)?.agent ?? null) : null;
   const showLeftPane = tree !== null || state.workspaces.length === 0;
   const showRightPane = Boolean(tree && selectedNode);
   const effectivePaneWidths = clampPaneWidths(paneWidths, bodyWidth, {
@@ -256,6 +261,17 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
               })}
             </div>
             <span className="pane-actions">
+              {tree && !hasAuditor && (
+                <button
+                  type="button"
+                  className="btn sm icon-only"
+                  title={t('Create auditor unit')}
+                  aria-label={t('Create auditor unit')}
+                  onClick={() => setCreatingAuditor(true)}
+                >
+                  <Shield size={13} />
+                </button>
+              )}
               <button
                 type="button"
                 className="btn sm icon-only"
@@ -387,6 +403,7 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
         <TreeContextMenu
           x={unitMenu.x}
           y={unitMenu.y}
+          canCreateSubordinate={unitMenu.node.role !== 'auditor'}
           onSelectCommand={(command) => runUnitMenuCommand(command, unitMenu.node)}
           onClose={() => setUnitMenu(null)}
         />
@@ -398,6 +415,14 @@ export function WorkstationShell({ route, session }: WorkstationShellProps) {
           existingRelDir={newUnit.existingRelDir}
           onCreate={session.createUnit}
           onClose={() => setNewUnit(null)}
+        />
+      )}
+
+      {creatingAuditor && (
+        <CreateAuditorModal
+          defaultAgent={defaultAuditorAgent}
+          onCreate={session.createAuditor}
+          onClose={() => setCreatingAuditor(false)}
         />
       )}
 

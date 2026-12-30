@@ -5,13 +5,21 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::daemon_config::{
-    resolve_key, resolve_mellos_dir, resolve_port, ConfigError, DaemonKey, DaemonPort,
+    resolve_daemon_pid, resolve_key, resolve_mellos_dir, resolve_port, ConfigError, DaemonKey,
+    DaemonPort,
 };
 use crate::daemon_launcher::probe_loopback_health;
+use crate::process_wait::wait_for_pid_exit;
 
 pub const DEFAULT_DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_IO_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopMode {
+    StopAll,
+    PreserveSessions,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
@@ -28,17 +36,31 @@ pub enum StopError {
 }
 
 /// Stops the running `mellosd` over its loopback HTTP endpoint and waits until it stops
-/// answering. Returns `AlreadyStopped` when no daemon answers on the configured port.
+/// answering (and exits, when its PID is known). Returns `AlreadyStopped` when no daemon answers
+/// on the configured port.
 pub fn stop_daemon(timeout: Duration) -> Result<StopOutcome, StopError> {
+    stop_daemon_with_mode(StopMode::StopAll, timeout)
+}
+
+/// Stops the running `mellosd` for a restart, preserving currently running units in SQLite so the
+/// restarted daemon automatically resumes their sessions, and waits until the old daemon exits.
+pub fn stop_daemon_preserving_sessions(timeout: Duration) -> Result<StopOutcome, StopError> {
+    stop_daemon_with_mode(StopMode::PreserveSessions, timeout)
+}
+
+fn stop_daemon_with_mode(mode: StopMode, timeout: Duration) -> Result<StopOutcome, StopError> {
     let mellos_dir = resolve_mellos_dir().ok();
     let port = resolve_port(mellos_dir.as_deref());
     let key = resolve_key(mellos_dir.as_deref());
-    stop_daemon_on(port, key, timeout)
+    let daemon_pid = resolve_daemon_pid(mellos_dir.as_deref(), port);
+    stop_daemon_on_with_mode(port, key, mode, daemon_pid, timeout)
 }
 
-pub fn stop_daemon_on(
+pub fn stop_daemon_on_with_mode(
     port: DaemonPort,
     key: Result<DaemonKey, ConfigError>,
+    mode: StopMode,
+    daemon_pid: Option<u32>,
     timeout: Duration,
 ) -> Result<StopOutcome, StopError> {
     if !probe_loopback_health(port.value()) {
@@ -46,15 +68,21 @@ pub fn stop_daemon_on(
     }
 
     let key = key.map_err(StopError::MissingKey)?;
+    let body = match mode {
+        StopMode::StopAll => "{}",
+        StopMode::PreserveSessions => "{\"preserve_sessions\":true}",
+    };
     let request = format!(
         "POST /api/v1/daemon/stop HTTP/1.1\r\n\
          Host: 127.0.0.1:{}\r\n\
          X-Mellos-Key: {}\r\n\
          Content-Type: application/json\r\n\
-         Content-Length: 2\r\n\
-         Connection: close\r\n\r\n{{}}",
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
         port.value(),
         key.as_header_value(),
+        body.len(),
+        body,
     );
     let response = send_loopback_http(port, &request).map_err(StopError::RequestFailed)?;
     let status = parse_http_status(&response)
@@ -66,6 +94,14 @@ pub fn stop_daemon_on(
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if !probe_loopback_health(port.value()) {
+            if let Some(pid) = daemon_pid {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !wait_for_pid_exit(pid, remaining) {
+                    return Err(StopError::TimedOut {
+                        timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                    });
+                }
+            }
             return Ok(StopOutcome::Stopped);
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -143,6 +179,14 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    fn stop_daemon_on(
+        port: DaemonPort,
+        key: Result<DaemonKey, ConfigError>,
+        timeout: Duration,
+    ) -> Result<StopOutcome, StopError> {
+        stop_daemon_on_with_mode(port, key, StopMode::StopAll, None, timeout)
+    }
 
     fn ephemeral_port() -> (TcpListener, DaemonPort) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
@@ -315,5 +359,45 @@ mod tests {
         let lang = read_daemon_language_on(port, &key);
         let _ = server.join();
         assert_eq!(lang.as_deref(), Some("zh-CN"));
+    }
+
+    #[test]
+    fn preserve_sessions_stop_sends_preserve_flag_in_json_body() {
+        let (listener, port) = ephemeral_port();
+        let saw_preserve = Arc::new(AtomicBool::new(false));
+        let saw_preserve_thread = Arc::clone(&saw_preserve);
+
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let req = read_http_request(&mut stream);
+                if req.starts_with("GET /api/v1/health ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
+                    );
+                } else if req.starts_with("POST /api/v1/daemon/stop ") {
+                    if req.contains("{\"preserve_sessions\":true}") {
+                        saw_preserve_thread.store(true, Ordering::SeqCst);
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n{\"stopping\":true,\"preserve_sessions\":true}",
+                    );
+                    break;
+                }
+            }
+        });
+
+        let outcome = stop_daemon_on_with_mode(
+            port,
+            DaemonKey::parse("test-boss-key"),
+            StopMode::PreserveSessions,
+            None,
+            Duration::from_secs(2),
+        );
+        let _ = server.join();
+        assert_eq!(outcome, Ok(StopOutcome::Stopped));
+        assert!(saw_preserve.load(Ordering::SeqCst));
     }
 }

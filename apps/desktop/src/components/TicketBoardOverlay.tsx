@@ -28,7 +28,7 @@ import {
   type TicketStatus,
   type UpdateTicketInput,
 } from '../domain/ticket';
-import { findUnit, type UnitTree } from '../domain/tree';
+import { findUnit, rootUnit, type UnitTree } from '../domain/tree';
 import { t, uiLanguage } from '../i18n/translate';
 import { formatMoment } from '../rules/timeDisplay';
 import { formatTicketActor, ticketPriorityLabel, ticketStatusLabel } from './ticketDisplay';
@@ -85,7 +85,7 @@ export function TicketBoardOverlay({
   const [draftTitle, setDraftTitle] = useState('');
   const [draftDescription, setDraftDescription] = useState('');
   const [draftAssignee, setDraftAssignee] = useState<NodeId>(
-    initialLaunch.createForAssignee ?? tree.nodes[0]?.id ?? ('.' as NodeId),
+    initialLaunch.createForAssignee ?? (rootUnit(tree) ?? tree.nodes[0])?.id ?? ('.' as NodeId),
   );
   const [draftPriority, setDraftPriority] = useState<TicketPriority>('normal');
   const [sendRaw, setSendRaw] = useState(false);
@@ -211,7 +211,9 @@ export function TicketBoardOverlay({
     setDraftDescription('');
     setDraftPriority('normal');
     setDraftParentId(options?.parentId ?? null);
-    setDraftAssignee(options?.assignee ?? selectedTicket?.assignee ?? tree.nodes[0]?.id ?? ('.' as NodeId));
+    setDraftAssignee(
+      options?.assignee ?? selectedTicket?.assignee ?? (rootUnit(tree) ?? tree.nodes[0])?.id ?? ('.' as NodeId),
+    );
   }
 
   async function translateFieldIfNeeded(text: string): Promise<string | null> {

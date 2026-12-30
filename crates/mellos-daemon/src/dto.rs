@@ -1,4 +1,6 @@
-use mellos_core::data::node::{AgentKind, CodexAppListing, ManagedNode, ModelName, NodeId};
+use mellos_core::data::node::{
+    AgentKind, CodexAppListing, ManagedNode, ModelName, NodeId, UnitRole,
+};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::runtime::NodeRuntimeState;
 use mellos_core::data::text::NonEmptyText;
@@ -54,6 +56,7 @@ pub struct NodeDto {
     pub children: Vec<NodeId>,
     pub rel_dir: RelDirPath,
     pub display_name: NonEmptyText,
+    pub role: UnitRole,
     pub listed_in_codex_app: bool,
     #[serde(flatten)]
     pub runtime: NodeRuntimeDto,
@@ -68,6 +71,7 @@ impl NodeDto {
             children: tree.children_of(node.id()).to_vec(),
             rel_dir: node.dir().clone(),
             display_name: node.display_name().clone(),
+            role: node.role(),
             listed_in_codex_app: node.codex_app_listing() == CodexAppListing::Listed,
             runtime,
         }

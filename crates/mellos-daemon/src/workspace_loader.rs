@@ -11,7 +11,8 @@ use mellos_core::parse::project_parser::parse_project_toml;
 use mellos_core::rules::path_ownership::resolve_dir_owner;
 pub use mellos_core::rules::unit_files::UnitText;
 use mellos_core::rules::unit_files::{
-    MELLOS_DIR_NAME, NODE_TOML_FILE_NAME, PROJECT_TOML_FILE_NAME, UnitFiles, unit_files,
+    AUDITOR_DIR_NAME, MELLOS_DIR_NAME, NODE_TOML_FILE_NAME, PROJECT_TOML_FILE_NAME, UnitFiles,
+    unit_files,
 };
 use thiserror::Error;
 
@@ -89,6 +90,7 @@ pub fn load_workspace_from_disk(
 
     let mut found = ScannedUnits::default();
     scan_directory_recursive(&root_path, &RelDirPath::root(), &mut found)?;
+    scan_auditor_unit(&root_path, &mut found)?;
 
     let topology =
         TreeTopology::build(found.nodes).map_err(|err| WorkspaceLoadError::InvalidTopology {
@@ -190,6 +192,31 @@ fn scan_directory_recursive(
     Ok(())
 }
 
+fn scan_auditor_unit(root_path: &Path, found: &mut ScannedUnits) -> Result<(), WorkspaceLoadError> {
+    let auditor_dir = root_path.join(MELLOS_DIR_NAME).join(AUDITOR_DIR_NAME);
+    let node_toml_path = auditor_dir.join(NODE_TOML_FILE_NAME);
+    if !node_toml_path.exists() {
+        return Ok(());
+    }
+    let node =
+        parse_node_toml(RelDirPath::auditor(), &read_text(&node_toml_path)?).map_err(|err| {
+            WorkspaceLoadError::InvalidFile {
+                path: node_toml_path.display().to_string(),
+                message: err.to_string(),
+            }
+        })?;
+    if let Some(charter) = read_unit_text(&auditor_dir.join(UnitText::Charter.file_name()))? {
+        found.charters.insert(node.id().clone(), charter);
+    }
+    if let Some(instructions) =
+        read_unit_text(&auditor_dir.join(UnitText::Instructions.file_name()))?
+    {
+        found.instructions.insert(node.id().clone(), instructions);
+    }
+    found.nodes.push(node);
+    Ok(())
+}
+
 fn read_text(path: &Path) -> Result<String, WorkspaceLoadError> {
     fs::read_to_string(path).map_err(|source| WorkspaceLoadError::ReadFailed {
         path: path.display().to_string(),
@@ -243,6 +270,8 @@ pub fn node_mellos_dir(repo_root: &RepoRoot, dir: &RelDirPath) -> PathBuf {
     let base = PathBuf::from(repo_root.as_str());
     if dir.is_root() {
         base.join(MELLOS_DIR_NAME)
+    } else if dir.is_auditor() {
+        base.join(MELLOS_DIR_NAME).join(AUDITOR_DIR_NAME)
     } else {
         base.join(dir.as_str()).join(MELLOS_DIR_NAME)
     }
@@ -253,6 +282,8 @@ pub fn node_abs_dir(repo_root: &RepoRoot, dir: &RelDirPath) -> PathBuf {
     let base = PathBuf::from(repo_root.as_str());
     if dir.is_root() {
         base
+    } else if dir.is_auditor() {
+        base.join(MELLOS_DIR_NAME).join(AUDITOR_DIR_NAME)
     } else {
         base.join(dir.as_str())
     }
@@ -291,6 +322,33 @@ mod tests {
                 .iter()
                 .any(|u| u.rel_dir.as_str() == "Source/GameCore")
         );
+
+        let auditor = ManagedNode::new(
+            NodeId::parse("auditor").expect("auditor id"),
+            NonEmptyText::parse("Auditor").expect("auditor name"),
+            RelDirPath::auditor(),
+            AgentKind::Agy,
+        );
+        write_unit_files(&root, &auditor, "Keep every unit honest.").expect("auditor files");
+        assert_eq!(
+            node_mellos_dir(&root, auditor.dir()),
+            node_abs_dir(&root, auditor.dir())
+        );
+        assert!(dir.join(".mellos/auditor/node.toml").exists());
+        assert!(dir.join(".mellos/auditor/CHARTER.md").exists());
+
+        let reloaded = load_workspace_from_disk(&root).expect("reload with auditor");
+        assert_eq!(
+            reloaded.topology.auditor_id().map(NodeId::as_str),
+            Some("auditor")
+        );
+        assert!(reloaded.topology.is_auditor(auditor.id()));
+        assert_eq!(reloaded.topology.parent_of(auditor.id()), None);
+        assert_eq!(
+            reloaded.topology.children_of(reloaded.topology.root_id()),
+            &[]
+        );
+        assert!(reloaded.charters.contains_key(auditor.id()));
 
         let _ = fs::remove_dir_all(&dir);
     }

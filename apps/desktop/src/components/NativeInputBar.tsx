@@ -24,6 +24,11 @@ export interface NativeInputBarProps {
   readonly onReturnFocusToTerminal: () => void;
 }
 
+interface TranslationPreview {
+  readonly nativeText: string;
+  readonly englishText: string;
+}
+
 export function NativeInputBar({
   node,
   translation,
@@ -34,13 +39,14 @@ export function NativeInputBar({
   const [draft, setDraft] = useState('');
   const [translating, setTranslating] = useState(false);
   const [sending, setSending] = useState(false);
-  const [previewEnglish, setPreviewEnglish] = useState<string | null>(null);
+  const [preview, setPreview] = useState<TranslationPreview | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [interruptedNotice, setInterruptedNotice] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const hasPreview = preview !== null;
 
   useEffect(() => {
     return () => {
@@ -56,7 +62,7 @@ export function NativeInputBar({
   }, [draft, collapsed]);
 
   useEffect(() => {
-    if (previewEnglish !== null) {
+    if (hasPreview) {
       const previewEl = previewTextareaRef.current;
       if (previewEl) {
         previewEl.focus();
@@ -64,7 +70,7 @@ export function NativeInputBar({
         previewEl.setSelectionRange(end, end);
       }
     }
-  }, [previewEnglish !== null]);
+  }, [hasPreview]);
 
   function focusComposer() {
     window.requestAnimationFrame(() => {
@@ -72,17 +78,26 @@ export function NativeInputBar({
     });
   }
 
-  function cancelTranslation() {
-    abortRef.current?.abort();
-    abortRef.current = null;
+  function abortInFlightTranslation() {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
     setTranslating(false);
+  }
+
+  function cancelTranslation() {
+    abortInFlightTranslation();
     focusComposer();
   }
 
   function updateDraft(next: string) {
+    if (abortRef.current) {
+      abortInFlightTranslation();
+    }
     setDraft(next);
-    if (previewEnglish !== null) {
-      setPreviewEnglish(null);
+    if (preview !== null) {
+      setPreview(null);
     }
     if (inlineError !== null) {
       setInlineError(null);
@@ -101,7 +116,7 @@ export function NativeInputBar({
         return;
       }
       setDraft('');
-      setPreviewEnglish(null);
+      setPreview(null);
       if (sent.value.interrupted_wait) {
         setInterruptedNotice(true);
       }
@@ -121,21 +136,21 @@ export function NativeInputBar({
     setTranslating(true);
     try {
       const translated = await translation.translateToEnglish(trimmed, controller.signal);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       if (!translated.ok) {
         setInlineError(translated.error);
         return;
       }
       if (mode === 'preview') {
-        setPreviewEnglish(translated.value);
+        setPreview({ nativeText: trimmed, englishText: translated.value });
       } else {
         await deliverEnglish(trimmed, translated.value);
       }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setTranslating(false);
       }
-      setTranslating(false);
     }
   }
 
@@ -147,8 +162,8 @@ export function NativeInputBar({
       event.preventDefault();
       if (translating) {
         cancelTranslation();
-      } else if (previewEnglish !== null) {
-        setPreviewEnglish(null);
+      } else if (preview !== null) {
+        setPreview(null);
         focusComposer();
       } else if (draft.trim().length === 0) {
         onReturnFocusToTerminal();
@@ -176,8 +191,8 @@ export function NativeInputBar({
       !event.metaKey
     ) {
       event.preventDefault();
-      if (previewEnglish !== null) {
-        void deliverEnglish(draft.trim(), previewEnglish.trim());
+      if (preview !== null) {
+        void deliverEnglish(preview.nativeText, preview.englishText.trim());
       } else {
         void runTranslate('send');
       }
@@ -190,7 +205,7 @@ export function NativeInputBar({
     }
     if (event.key === 'Escape') {
       event.preventDefault();
-      setPreviewEnglish(null);
+      setPreview(null);
       focusComposer();
       return;
     }
@@ -198,12 +213,12 @@ export function NativeInputBar({
       event.key === 'Enter' &&
       !event.shiftKey &&
       !event.altKey &&
-      previewEnglish !== null &&
-      previewEnglish.trim().length > 0 &&
+      preview !== null &&
+      preview.englishText.trim().length > 0 &&
       !busy
     ) {
       event.preventDefault();
-      void deliverEnglish(draft.trim(), previewEnglish.trim());
+      void deliverEnglish(preview.nativeText, preview.englishText.trim());
     }
   }
 
@@ -220,6 +235,9 @@ export function NativeInputBar({
         const end = el?.selectionEnd ?? draft.length;
         void onSaveScreenshot(node, file).then((savedPath) => {
           if (!savedPath) return;
+          if (abortRef.current) {
+            abortInFlightTranslation();
+          }
           setDraft((prev) => {
             const before = prev.slice(0, start);
             const after = prev.slice(end);
@@ -227,8 +245,8 @@ export function NativeInputBar({
             const trailingBreak = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
             return `${before}${leadingBreak}${savedPath}${trailingBreak}${after}`;
           });
-          if (previewEnglish !== null) {
-            setPreviewEnglish(null);
+          if (preview !== null) {
+            setPreview(null);
           }
           focusComposer();
         });
@@ -313,7 +331,7 @@ export function NativeInputBar({
         </div>
       )}
 
-      {previewEnglish !== null && (
+      {preview !== null && (
         <div className="native-input-preview">
           <div className="native-input-preview-header">
             <span className="native-input-preview-title">
@@ -325,8 +343,8 @@ export function NativeInputBar({
               <button
                 type="button"
                 className="native-input-btn primary"
-                disabled={busy || previewEnglish.trim().length === 0}
-                onClick={() => void deliverEnglish(draft.trim(), previewEnglish.trim())}
+                disabled={busy || preview.englishText.trim().length === 0}
+                onClick={() => void deliverEnglish(preview.nativeText, preview.englishText.trim())}
               >
                 <SendHorizontal size={12} />
                 <span>{t('Send English')}</span>
@@ -337,7 +355,7 @@ export function NativeInputBar({
                 title={t('Cancel')}
                 aria-label={t('Cancel')}
                 onClick={() => {
-                  setPreviewEnglish(null);
+                  setPreview(null);
                   focusComposer();
                 }}
               >
@@ -348,9 +366,13 @@ export function NativeInputBar({
           <textarea
             ref={previewTextareaRef}
             className="native-input-preview-text"
-            value={previewEnglish}
+            value={preview.englishText}
             rows={2}
-            onChange={(event) => setPreviewEnglish(event.target.value)}
+            onChange={(event) =>
+              setPreview((prev) =>
+                prev ? { ...prev, englishText: event.target.value } : prev,
+              )
+            }
             onKeyDown={handlePreviewKeyDown}
           />
         </div>

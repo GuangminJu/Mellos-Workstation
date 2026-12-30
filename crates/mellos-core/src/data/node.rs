@@ -235,12 +235,35 @@ impl CodexAppListing {
     }
 }
 
+/// Whether a unit participates in normal directory hierarchy or is the independent auditor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitRole {
+    #[default]
+    Standard,
+    /// Lives at `.mellos/auditor`: independent of directory hierarchy, receives messages only
+    /// from the BOSS, reads all unit conversations/screens/messages, and can message any unit.
+    Auditor,
+}
+
+impl UnitRole {
+    #[must_use]
+    pub fn from_dir(dir: &RelDirPath) -> Self {
+        if dir.is_auditor() {
+            Self::Auditor
+        } else {
+            Self::Standard
+        }
+    }
+}
+
 /// One unit of the organisation: a directory with one agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ManagedNode {
     id: NodeId,
     display_name: NonEmptyText,
     dir: RelDirPath,
+    role: UnitRole,
     agent: AgentKind,
     model: Option<ModelName>,
     codex_app_listing: CodexAppListing,
@@ -250,10 +273,12 @@ impl ManagedNode {
     #[must_use]
     pub fn new(id: NodeId, display_name: NonEmptyText, dir: RelDirPath, agent: AgentKind) -> Self {
         let codex_app_listing = CodexAppListing::default_in(&dir);
+        let role = UnitRole::from_dir(&dir);
         Self {
             id,
             display_name,
             dir,
+            role,
             agent,
             model: None,
             codex_app_listing,
@@ -291,6 +316,16 @@ impl ManagedNode {
     #[must_use]
     pub const fn dir(&self) -> &RelDirPath {
         &self.dir
+    }
+
+    #[must_use]
+    pub const fn role(&self) -> UnitRole {
+        self.role
+    }
+
+    #[must_use]
+    pub const fn is_auditor(&self) -> bool {
+        matches!(self.role, UnitRole::Auditor)
     }
 
     #[must_use]

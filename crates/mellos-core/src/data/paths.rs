@@ -269,6 +269,9 @@ fn parse_dir_segments(raw: &str) -> Result<Vec<String>, PathError> {
     Ok(segments)
 }
 
+/// Reserved repository-relative directory for the workspace's independent auditor unit.
+pub const AUDITOR_REL_DIR: &str = ".mellos/auditor";
+
 /// Normalized repository-relative directory path (`""` represents the repository root).
 ///
 /// Preserves original casing in `as_str()` for display and disk access, while equality, ordering,
@@ -283,6 +286,13 @@ impl RelDirPath {
         Self(String::new())
     }
 
+    /// The reserved path (`.mellos/auditor`) for a workspace's independent auditor unit.
+    /// Regular `parse` rejects `.mellos` so standard units can never be placed here.
+    #[must_use]
+    pub fn auditor() -> Self {
+        Self(AUDITOR_REL_DIR.to_owned())
+    }
+
     pub fn parse(raw: &str) -> Result<Self, PathError> {
         let segments = parse_dir_segments(raw)?;
         Ok(Self(segments.join("/")))
@@ -291,6 +301,11 @@ impl RelDirPath {
     #[must_use]
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
+    }
+
+    #[must_use]
+    pub fn is_auditor(&self) -> bool {
+        self.0.eq_ignore_ascii_case(AUDITOR_REL_DIR)
     }
 
     #[must_use]

@@ -45,6 +45,7 @@ function unit(id: NodeId, parent: NodeId | null, children: readonly NodeId[]): U
     children,
     rel_dir: id === ROOT ? '' : id,
     display_name: id,
+    role: 'standard',
     listed_in_codex_app: false,
     agent: 'claude',
     model: null,

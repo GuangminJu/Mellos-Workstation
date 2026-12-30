@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileText, Folder, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText, Folder, Plus, Shield } from 'lucide-react';
 import { useMemo, type MouseEvent } from 'react';
 import type { NodeId } from '../domain/identifiers';
 import {
@@ -146,6 +146,7 @@ export function UnitTree(props: UnitTreeProps) {
         }
 
         const { node } = row;
+        const isAuditor = node.role === 'auditor';
         const workingSubordinates = workingDescendants.get(node.id) ?? 0;
         const displayState = resolveTreeUnitDisplayState(node.runtime_state, workingSubordinates);
         const ownStateLabel = runtimeLabel(node.runtime_state);
@@ -156,7 +157,7 @@ export function UnitTree(props: UnitTreeProps) {
             ? subWorkingLabel
             : ownStateLabel;
         const stateClass = treeUnitStateClass(displayState);
-        const folder = row.name || rootFolder;
+        const folder = isAuditor ? node.display_name : row.name || rootFolder;
         const originalSummary = node.status_summary;
         const displaySummary = originalSummary
           ? (translatedTexts?.get(originalSummary.trim()) ?? originalSummary)
@@ -167,7 +168,7 @@ export function UnitTree(props: UnitTreeProps) {
             key={node.id}
             role="treeitem"
             aria-selected={node.id === selectedNodeId}
-            className={`tree-row unit ${stateClass} ${node.id === selectedNodeId ? 'selected' : ''}`}
+            className={`tree-row unit ${isAuditor ? 'auditor' : ''} ${stateClass} ${node.id === selectedNodeId ? 'selected' : ''}`}
             style={{ paddingLeft }}
             title={[
               node.rel_dir || tree.workspace.repo_root,
@@ -189,11 +190,13 @@ export function UnitTree(props: UnitTreeProps) {
             />
             <div className="tree-unit-text">
               <div className="tree-unit-heading">
+                {isAuditor && <Shield size={12} className="auditor-icon" />}
                 <span className="tree-folder">{folder}</span>
-                {node.display_name.toLowerCase() !== folder.toLowerCase() && (
+                {!isAuditor && node.display_name.toLowerCase() !== folder.toLowerCase() && (
                   <span className="tree-name">{node.display_name}</span>
                 )}
                 <span className="tree-unit-tags">
+                  {isAuditor && <span className="auditor-chip">{t('Auditor')}</span>}
                   {node.queued_terminal_messages > 0 && (
                     <span className="queue-chip tabular" title={t('Messages waiting in its inbox')}>
                       {node.queued_terminal_messages}

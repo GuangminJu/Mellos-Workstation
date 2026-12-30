@@ -133,7 +133,7 @@ pub fn translator_worker_launch_with(
 }
 
 /// Builds the launch specification to asynchronously remove a retired translator conversation
-/// (`agy conversations clean <conversation_id> --yes`).
+/// (`agy conversations clean --yes <conversation_id>`).
 ///
 /// Returns `None` if `conversation_id` is empty, starts with `-`, or contains characters outside
 /// ASCII alphanumerics and `-`.
@@ -165,8 +165,8 @@ pub fn cleanup_conversation_launch_with(
         args: vec![
             "conversations".to_owned(),
             "clean".to_owned(),
-            id.to_owned(),
             "--yes".to_owned(),
+            id.to_owned(),
         ],
         working_dir: translator_dir.to_path_buf(),
         env: BTreeMap::from([(DISABLE_AUTO_UPDATE.to_owned(), "1".to_owned())]),

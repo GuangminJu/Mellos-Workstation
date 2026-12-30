@@ -311,6 +311,21 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
     [loadTree, reportError, target],
   );
 
+  const createAuditor: WorkstationSession['createAuditor'] = useCallback(
+    async (request) => {
+      const at = target();
+      if (!at) return false;
+      const created = await at.client.createAuditor(at.workspaceId, request);
+      if (!created.ok) {
+        reportError(formatApiError(created.error));
+        return false;
+      }
+      await loadTree(at.client, at.workspaceId, created.value);
+      return true;
+    },
+    [loadTree, reportError, target],
+  );
+
   const loadTicketDetail: WorkstationSession['loadTicketDetail'] = useCallback(
     async (ticketId) => {
       const at = target();
@@ -390,6 +405,7 @@ export function useLiveWorkstationSession(route: AppLaunchRoute): WorkstationSes
 
     saveScreenshot,
     createUnit,
+    createAuditor,
 
     setUnitAgent(node, agent) {
       const at = target();

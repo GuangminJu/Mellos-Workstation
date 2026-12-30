@@ -80,6 +80,13 @@ export interface NewUnitRequest {
   readonly mission: string;
 }
 
+export interface NewAuditorRequest {
+  readonly display_name?: string;
+  readonly agent: string;
+  readonly model?: string | null;
+  readonly mission?: string;
+}
+
 export interface DaemonClient {
   readonly baseUrl: string;
   readonly wsBaseUrl: string;
@@ -93,6 +100,7 @@ export interface DaemonClient {
     active: boolean,
   ): Promise<Result<{ readonly active: boolean; readonly reason: string | null }, ApiError>>;
   createUnit(workspaceId: WorkspaceId, request: NewUnitRequest): Promise<Result<NodeId, ApiError>>;
+  createAuditor(workspaceId: WorkspaceId, request: NewAuditorRequest): Promise<Result<NodeId, ApiError>>;
   setUnitAgent(workspaceId: WorkspaceId, nodeId: NodeId, agent: string): Promise<Result<null, ApiError>>;
   setUnitModel(workspaceId: WorkspaceId, nodeId: NodeId, model: string | null): Promise<Result<null, ApiError>>;
   setUnitCodexAppListing(workspaceId: WorkspaceId, nodeId: NodeId, listed: boolean): Promise<Result<null, ApiError>>;
@@ -252,6 +260,19 @@ export function createHttpDaemonClient(options: {
           const rec = asRecord(raw, 'nodes_create');
           if (!rec.ok) return rec;
           return readBrand(rec.value, 'node_id', 'nodes_create', parseNodeId);
+        },
+      );
+    },
+
+    createAuditor(workspaceId, request) {
+      return transport.requestJson(
+        'POST',
+        `${workspacePath(workspaceId)}/auditor`,
+        request,
+        (raw) => {
+          const rec = asRecord(raw, 'auditor_create');
+          if (!rec.ok) return rec;
+          return readBrand(rec.value, 'node_id', 'auditor_create', parseNodeId);
         },
       );
     },

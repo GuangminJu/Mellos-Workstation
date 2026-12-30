@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api_error::{ApiError, ApiErrorCode};
+use crate::auditor::{DEFAULT_AUDIT_MESSAGES_LIMIT, DEFAULT_CONVERSATION_LIMIT};
 use crate::collect_call::COLLECT_CALL;
 use crate::id_gen::now_timestamp_ms;
 use crate::orchestrator::{Orchestrator, node_not_found};
@@ -41,6 +42,29 @@ struct TellSuperiorInput {
 struct TellUnitInput {
     to: String,
     body: String,
+}
+
+#[derive(Deserialize)]
+struct AuditorTellUnitInput {
+    to: String,
+    body: String,
+    #[serde(default)]
+    wake: bool,
+}
+
+#[derive(Deserialize)]
+struct ReadConversationInput {
+    to: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct ReadMessagesInput {
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -173,21 +197,9 @@ impl Orchestrator {
         let workspace_id = &principal.workspace_id;
         let caller = &principal.node_id;
         let result = match tool_name {
-            "tell_superior" => {
-                let input: TellSuperiorInput = parse_input(payload)?;
-                let message =
-                    self.tell_superior(workspace_id, caller, message_body(&input.body)?)?;
-                json!({ "message": message })
-            }
-            "tell_subordinate" => {
-                let (to, body) = addressed_message(payload)?;
-                let message = self.tell_subordinate(workspace_id, caller, &to, body)?;
-                json!({ "message": message })
-            }
-            "tell_peer" => {
-                let (to, body) = addressed_message(payload)?;
-                let message = self.tell_peer(workspace_id, caller, &to, body)?;
-                json!({ "message": message })
+            "tell_superior" | "tell_subordinate" | "tell_peer" | "tell_unit"
+            | "read_conversation" | "read_messages" => {
+                self.dispatch_messaging_or_auditor_tool(workspace_id, caller, tool_name, payload)?
             }
             "read_screen" => {
                 let input: UnitInput = parse_input(payload)?;
@@ -267,6 +279,72 @@ impl Orchestrator {
             tool: tool_name.to_owned(),
             result,
         })
+    }
+
+    fn dispatch_messaging_or_auditor_tool(
+        self: &Arc<Self>,
+        workspace_id: &mellos_core::data::workspace::WorkspaceId,
+        caller: &NodeId,
+        tool_name: &str,
+        payload: Value,
+    ) -> Result<Value, ApiError> {
+        match tool_name {
+            "tell_superior" => {
+                let input: TellSuperiorInput = parse_input(payload)?;
+                let message =
+                    self.tell_superior(workspace_id, caller, message_body(&input.body)?)?;
+                Ok(json!({ "message": message }))
+            }
+            "tell_subordinate" => {
+                let (to, body) = addressed_message(payload)?;
+                let message = self.tell_subordinate(workspace_id, caller, &to, body)?;
+                Ok(json!({ "message": message }))
+            }
+            "tell_peer" => {
+                let (to, body) = addressed_message(payload)?;
+                let message = self.tell_peer(workspace_id, caller, &to, body)?;
+                Ok(json!({ "message": message }))
+            }
+            "tell_unit" => {
+                let input: AuditorTellUnitInput = parse_input(payload)?;
+                let message = self.tell_unit_as_auditor(
+                    workspace_id,
+                    caller,
+                    &unit_id(&input.to)?,
+                    message_body(&input.body)?,
+                    input.wake,
+                )?;
+                Ok(json!({ "message": message }))
+            }
+            "read_conversation" => {
+                let input: ReadConversationInput = parse_input(payload)?;
+                let view = self.read_unit_conversation(
+                    workspace_id,
+                    caller,
+                    &unit_id(&input.to)?,
+                    input.limit.unwrap_or(DEFAULT_CONVERSATION_LIMIT),
+                )?;
+                Ok(json!(view))
+            }
+            "read_messages" => {
+                let input: ReadMessagesInput = parse_input(payload)?;
+                let filter = input
+                    .unit
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(unit_id)
+                    .transpose()?;
+                let messages = self.read_workspace_messages_as_auditor(
+                    workspace_id,
+                    caller,
+                    filter.as_ref(),
+                    input.limit.unwrap_or(DEFAULT_AUDIT_MESSAGES_LIMIT),
+                )?;
+                Ok(json!({ "messages": messages }))
+            }
+            _ => unreachable!("routed only for auditor tools"),
+        }
     }
 
     fn dispatch_ticket_tool(

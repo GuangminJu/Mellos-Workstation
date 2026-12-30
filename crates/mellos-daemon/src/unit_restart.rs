@@ -126,13 +126,17 @@ impl Orchestrator {
         })
     }
 
-    /// Stores that no unit runs, because Mellos has been asked to stop. From here on nothing
-    /// is started and what the ending agents still report is not stored.
+    /// Marks the daemon as stopping so no new units start and PTY exit handlers do not overwrite
+    /// persisted session states. Unless a restart was requested (`preserve_sessions`), marks every
+    /// running unit dormant so it stays stopped on next launch.
     pub(crate) fn record_requested_stop(&self) {
         let store = self.lock_store();
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.notify_shutdown();
+        if self.should_preserve_sessions_on_stop() {
+            return;
+        }
         if let Err(err) =
             SessionRepository::new(store.conn()).mark_running_dormant(now_timestamp_ms())
         {

@@ -1,8 +1,8 @@
 import type { IsoTimestamp, MessageId, NodeId } from './identifiers';
 
-export const MESSAGE_DIRECTIONS = ['up', 'down', 'across'] as const;
+export const MESSAGE_DIRECTIONS = ['up', 'down', 'across', 'audit'] as const;
 
-/** `up` is a unit telling its superior, `down` one of its subordinates, `across` a unit under the same superior. */
+/** `up` is a unit telling its superior, `down` one of its subordinates, `across` a unit under the same superior, `audit` a one-way correction from the auditor. */
 export type MessageDirection = (typeof MESSAGE_DIRECTIONS)[number];
 
 export interface UnitMessage {

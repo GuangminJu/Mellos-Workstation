@@ -2,6 +2,7 @@ mod daemon_config;
 mod daemon_launcher;
 mod daemon_stop;
 mod open_windows;
+mod process_wait;
 #[cfg(windows)]
 mod taskbar_identity;
 mod tray;
@@ -439,6 +440,9 @@ fn sync_webview_window_position(window: &tauri::Window) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(previous_pid) = window_launch::parse_wait_pid_arg(std::env::args()) {
+        let _ = process_wait::wait_for_pid_exit(previous_pid, Duration::from_secs(15));
+    }
     tauri::Builder::default()
         .manage(OpenWindowStore::load_default())
         .manage(LauncherRestoreMode::new())
@@ -449,11 +453,13 @@ pub fn run() {
         }))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } = event {
-                if let Some(workspace_id) = parse_project_label(window.label()) {
-                    window
-                        .app_handle()
-                        .state::<OpenWindowStore>()
-                        .record_closed(&workspace_id);
+                if !tray::is_shutting_down() {
+                    if let Some(workspace_id) = parse_project_label(window.label()) {
+                        window
+                            .app_handle()
+                            .state::<OpenWindowStore>()
+                            .record_closed(&workspace_id);
+                    }
                 }
             }
             #[cfg(windows)]

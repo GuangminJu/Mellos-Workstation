@@ -7,6 +7,7 @@ export type UnitMenuCommand = 'open_conversation' | 'open_popup' | 'create_subor
 export interface TreeContextMenuProps {
   readonly x: number;
   readonly y: number;
+  readonly canCreateSubordinate?: boolean;
   readonly onSelectCommand: (command: UnitMenuCommand) => void;
   readonly onClose: () => void;
 }
@@ -15,7 +16,13 @@ const MENU_WIDTH_PX = 236;
 const MENU_HEIGHT_PX = 112;
 const SCREEN_MARGIN_PX = 8;
 
-export function TreeContextMenu({ x, y, onSelectCommand, onClose }: TreeContextMenuProps) {
+export function TreeContextMenu({
+  x,
+  y,
+  canCreateSubordinate = true,
+  onSelectCommand,
+  onClose,
+}: TreeContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -50,11 +57,19 @@ export function TreeContextMenu({ x, y, onSelectCommand, onClose }: TreeContextM
         <ArrowUpRight size={13} />
         {t('Open quick popup')}
       </button>
-      <div className="context-menu-sep" />
-      <button type="button" className="context-menu-item" onClick={() => onSelectCommand('create_subordinate')}>
-        <FolderPlus size={13} />
-        {t('Create subordinate unit…')}
-      </button>
+      {canCreateSubordinate && (
+        <>
+          <div className="context-menu-sep" />
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => onSelectCommand('create_subordinate')}
+          >
+            <FolderPlus size={13} />
+            {t('Create subordinate unit…')}
+          </button>
+        </>
+      )}
     </div>
   );
 }

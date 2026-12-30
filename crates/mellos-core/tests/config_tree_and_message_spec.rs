@@ -3,8 +3,8 @@ use mellos_core::data::language::BossLanguage;
 use mellos_core::data::message::{
     Message, MessageContent, MessageDirection, MessageError, MessageId,
 };
-use mellos_core::data::node::{ManagedNode, NodeId};
-use mellos_core::data::paths::RelDirPath;
+use mellos_core::data::node::{ManagedNode, NodeId, UnitRole};
+use mellos_core::data::paths::{AUDITOR_REL_DIR, PathError, RelDirPath};
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
 use mellos_core::data::tree::{TreeError, TreeTopology};
@@ -242,6 +242,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
         &BriefInput {
             project_name: NonEmptyText::parse("GTA7").unwrap(),
             node_id: id("sim"),
+            repo_root: Some("C:/Projects/GTA7".to_owned()),
             node_charter: Some("Own the simulation.".to_owned()),
             node_instructions: Some("Ask before you rename a public type.".to_owned()),
             superior_charters: vec![(id("root"), "Ship the game.".to_owned())],
@@ -281,6 +282,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
         &BriefInput {
             project_name: NonEmptyText::parse("GTA7").unwrap(),
             node_id: id("root"),
+            repo_root: None,
             node_charter: None,
             node_instructions: None,
             superior_charters: Vec::new(),
@@ -291,12 +293,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
     )
     .unwrap();
     assert!(root_brief.contains("Your superior is the BOSS"));
-    assert!(root_brief.contains("Work strictly in English."));
-    assert!(root_brief.contains(
-        "Mellos automatically translates between English and Simplified Chinese (简体中文)"
-    ));
-    assert!(root_brief.contains("never translate into Simplified Chinese (简体中文)"));
-    assert!(!root_brief.contains("Write everything a person reads in Simplified Chinese"));
+    assert!(root_brief.contains("Keep your working communication in English:"));
     assert!(!root_brief.contains("tell-superior"));
     assert!(!root_brief.contains("Mellos Coding"));
 
@@ -305,6 +302,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
         &BriefInput {
             project_name: NonEmptyText::parse("GTA7").unwrap(),
             node_id: id("physics"),
+            repo_root: None,
             node_charter: None,
             node_instructions: None,
             superior_charters: Vec::new(),
@@ -324,6 +322,7 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             &BriefInput {
                 project_name: NonEmptyText::parse("GTA7").unwrap(),
                 node_id: id("missing"),
+                repo_root: None,
                 node_charter: None,
                 node_instructions: None,
                 superior_charters: Vec::new(),
@@ -336,6 +335,36 @@ fn the_session_brief_names_superior_subordinates_charters_and_the_command() {
             node_id: id("missing")
         })
     );
+}
+
+#[test]
+fn the_session_brief_allows_explicitly_requested_non_english_deliverables() {
+    let tree = sample_tree();
+    let zh_brief = compile_session_brief(
+        &tree,
+        &BriefInput {
+            project_name: NonEmptyText::parse("GTA7").unwrap(),
+            node_id: id("root"),
+            repo_root: None,
+            node_charter: None,
+            node_instructions: None,
+            superior_charters: Vec::new(),
+            mellos_command: "mellos".to_owned(),
+            boss_language: Some(BossLanguage::SimplifiedChinese),
+            coding_case_files: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(zh_brief.contains("Keep your working communication in English:"));
+    assert!(zh_brief.contains(
+        "Mellos automatically translates these between English and Simplified Chinese (简体中文)"
+    ));
+    assert!(zh_brief.contains(
+        "do not translate your replies or internal communication into Simplified Chinese (简体中文)"
+    ));
+    assert!(zh_brief.contains("write that artifact in the requested language"));
+    assert!(!zh_brief.contains("Work strictly in English."));
+    assert!(!zh_brief.contains("Write everything a person reads in Simplified Chinese"));
 }
 
 #[test]
@@ -421,4 +450,177 @@ fn project_and_node_parsers_roundtrip_and_report_schema_and_field_errors() {
         ),
         Err(NodeParseError::InvalidAgent { .. })
     ));
+}
+
+fn sample_tree_with_auditor() -> TreeTopology {
+    let auditor_node = parse_node_toml(
+        RelDirPath::auditor(),
+        "schema_version = 1\nid = \"auditor\"\ndisplay_name = \"Auditor\"\nagent = \"agy\"\n",
+    )
+    .unwrap();
+    TreeTopology::build(vec![
+        unit("", "root"),
+        unit("Source/Sim", "sim"),
+        unit("Source/Sim/Physics", "physics"),
+        unit("Source/UI", "ui"),
+        auditor_node,
+    ])
+    .unwrap()
+}
+
+#[test]
+fn auditor_unit_lives_outside_hierarchy_and_directory_ownership() {
+    assert_eq!(
+        RelDirPath::parse(AUDITOR_REL_DIR),
+        Err(PathError::ReservedControlDir {
+            segment: ".mellos".to_owned(),
+        })
+    );
+    let auditor_dir = RelDirPath::auditor();
+    assert!(auditor_dir.is_auditor());
+    assert_eq!(auditor_dir.as_str(), ".mellos/auditor");
+
+    let tree = sample_tree_with_auditor();
+    let auditor = tree.auditor().expect("auditor node");
+    assert_eq!(auditor.role(), UnitRole::Auditor);
+    assert!(auditor.is_auditor());
+
+    assert_eq!(tree.auditor_id(), Some(&id("auditor")));
+    assert!(tree.is_auditor(&id("auditor")));
+    assert!(!tree.is_auditor(&id("root")));
+    assert_eq!(tree.parent_of(&id("auditor")), None);
+    assert_eq!(tree.children_of(&id("auditor")), &[]);
+    assert_eq!(tree.peers_of(&id("auditor")), &[]);
+    assert_eq!(tree.ancestors_of(&id("auditor")), Vec::<NodeId>::new());
+    assert_eq!(tree.children_of(&id("root")), [id("sim"), id("ui")]);
+    assert_eq!(tree.peers_of(&id("sim")), [id("ui")]);
+    assert_eq!(
+        resolve_dir_owner(&tree, &RelDirPath::parse("Source/Sim/Physics").unwrap()).owner_id,
+        id("physics")
+    );
+    assert_eq!(
+        resolve_dir_owner(&tree, &RelDirPath::root()).owner_id,
+        id("root")
+    );
+}
+
+#[test]
+fn auditor_sends_one_way_corrections_and_rejects_incoming_unit_messages() {
+    let tree = sample_tree_with_auditor();
+
+    let to_root = Message::from_auditor(
+        &tree,
+        &id("auditor"),
+        &id("root"),
+        content("Fix the charter drift"),
+    )
+    .unwrap();
+    assert_eq!(to_root.direction(), MessageDirection::Audit);
+    assert_eq!(to_root.to_node(), &id("root"));
+    let rendered = Envelope::from_message(&to_root).format_rendered();
+    assert!(
+        rendered.starts_with("[MELLOS MESSAGE | FROM: AUDITOR:auditor |"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("the auditor does not accept replies from units"),
+        "{rendered}"
+    );
+
+    let to_physics = Message::from_auditor(
+        &tree,
+        &id("auditor"),
+        &id("physics"),
+        content("Run tests first"),
+    )
+    .unwrap();
+    assert_eq!(to_physics.direction(), MessageDirection::Audit);
+    assert_eq!(to_physics.to_node(), &id("physics"));
+
+    assert_eq!(
+        Message::from_auditor(&tree, &id("root"), &id("physics"), content("nope")),
+        Err(MessageError::NotAnAuditor {
+            node_id: id("root")
+        })
+    );
+    assert_eq!(
+        Message::from_auditor(&tree, &id("auditor"), &id("auditor"), content("self")),
+        Err(MessageError::CannotMessageSelf {
+            node_id: id("auditor")
+        })
+    );
+    assert_eq!(
+        Message::from_auditor(&tree, &id("auditor"), &id("ghost"), content("who")),
+        Err(MessageError::UnknownRecipient {
+            node_id: id("ghost")
+        })
+    );
+    assert_eq!(
+        Message::to_superior(&tree, &id("auditor"), content("up")),
+        Err(MessageError::AuditorCannotUseHierarchyMessaging {
+            node_id: id("auditor")
+        })
+    );
+    assert_eq!(
+        Message::to_subordinate(&tree, &id("auditor"), &id("sim"), content("down")),
+        Err(MessageError::AuditorCannotUseHierarchyMessaging {
+            node_id: id("auditor")
+        })
+    );
+    assert_eq!(
+        Message::to_peer(&tree, &id("auditor"), &id("sim"), content("across")),
+        Err(MessageError::AuditorCannotUseHierarchyMessaging {
+            node_id: id("auditor")
+        })
+    );
+    assert_eq!(
+        Message::to_subordinate(&tree, &id("root"), &id("auditor"), content("hi")),
+        Err(MessageError::AuditorCannotReceiveUnitMessages { to: id("auditor") })
+    );
+    assert_eq!(
+        Message::to_peer(&tree, &id("sim"), &id("auditor"), content("hi")),
+        Err(MessageError::AuditorCannotReceiveUnitMessages { to: id("auditor") })
+    );
+}
+
+#[test]
+fn auditor_session_brief_lists_oversight_commands_and_omits_hierarchy_commands() {
+    let tree = sample_tree_with_auditor();
+    let brief = compile_session_brief(
+        &tree,
+        &BriefInput {
+            project_name: NonEmptyText::parse("GTA7").unwrap(),
+            node_id: id("auditor"),
+            repo_root: Some("C:/Projects/GTA7".to_owned()),
+            node_charter: Some("Maintain operating quality.".to_owned()),
+            node_instructions: None,
+            superior_charters: Vec::new(),
+            mellos_command: "mellos".to_owned(),
+            boss_language: Some(BossLanguage::SimplifiedChinese),
+            coding_case_files: Vec::new(),
+        },
+    )
+    .unwrap();
+    for expected in [
+        "independent auditor unit `auditor`",
+        "project root: `C:/Projects/GTA7`",
+        "Only the BOSS can talk to you in this terminal",
+        "mellos get-tree",
+        "mellos read-conversation",
+        "mellos read-messages",
+        "mellos read-screen",
+        "mellos tell-unit",
+        "Maintain operating quality.",
+    ] {
+        assert!(
+            brief.contains(expected),
+            "missing '{expected}' in:\n{brief}"
+        );
+    }
+    for forbidden in ["tell-superior", "tell-subordinate", "tell-peer"] {
+        assert!(
+            !brief.contains(forbidden),
+            "auditor brief must not mention '{forbidden}':\n{brief}"
+        );
+    }
 }

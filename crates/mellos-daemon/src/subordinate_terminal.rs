@@ -32,7 +32,7 @@ impl Orchestrator {
         caller: &NodeId,
         unit: &NodeId,
     ) -> Result<SubordinateScreen, ApiError> {
-        let session = self.subordinate_terminal(workspace_id, caller, unit)?;
+        let session = self.readable_terminal(workspace_id, caller, unit)?;
         Ok(SubordinateScreen {
             unit: unit.clone(),
             screen: screen_text(&session.replay_snapshot().bytes, session.dimensions()),
@@ -95,6 +95,43 @@ impl Orchestrator {
                  `--to {unit}`."
             ),
         );
+    }
+
+    fn readable_terminal(
+        &self,
+        workspace_id: &WorkspaceId,
+        caller: &NodeId,
+        unit: &NodeId,
+    ) -> Result<Arc<PtySession>, ApiError> {
+        let pty_id = self.with_workspace(workspace_id, |ws| {
+            let tree = &ws.config.topology;
+            let allowed = if tree.is_auditor(caller) {
+                if caller == unit {
+                    return Err(refused("cannot read your own terminal screen".to_owned()));
+                }
+                if tree.get(unit).is_none() {
+                    return Err(refused(format!(
+                        "unit '{unit}' does not exist in this workspace"
+                    )));
+                }
+                true
+            } else {
+                tree.children_of(caller).contains(unit)
+            };
+            if !allowed {
+                return Err(refused(format!(
+                    "'{unit}' is not a direct subordinate of '{caller}'"
+                )));
+            }
+            Ok(ws
+                .nodes_runtime
+                .get(unit)
+                .and_then(|live| live.active_pty_id.clone()))
+        })?;
+        pty_id
+            .and_then(|pty_id| self.pty_registry.get(&pty_id))
+            .filter(|session| session.is_alive())
+            .ok_or_else(|| refused(format!("unit '{unit}' has no running terminal")))
     }
 
     fn subordinate_terminal(

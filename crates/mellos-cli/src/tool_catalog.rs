@@ -15,6 +15,7 @@ pub struct ToolDescriptor {
 pub fn all_tools() -> Vec<ToolDescriptor> {
     [
         message_tools(),
+        auditor_tools(),
         ticket_tools(),
         subordinate_terminal_tools(),
         own_unit_tools(),
@@ -66,6 +67,50 @@ fn message_tools() -> Vec<ToolDescriptor> {
                     "body": { "type": "string", "minLength": 1 }
                 },
                 "required": ["to", "body"]
+            }),
+        },
+    ]
+}
+
+fn auditor_tools() -> Vec<ToolDescriptor> {
+    vec![
+        ToolDescriptor {
+            name: "tell_unit",
+            command: "mellos tell-unit --to <unit> --body <text> [--wake]",
+            description: "Auditor only: send a direct one-way corrective message to any unit in the workspace. Running units receive it immediately; dormant units queue it in their inbox without waking unless --wake is passed. Recipients cannot reply to the auditor.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 },
+                    "body": { "type": "string", "minLength": 1 },
+                    "wake": { "type": "boolean" }
+                },
+                "required": ["to", "body"]
+            }),
+        },
+        ToolDescriptor {
+            name: "read_conversation",
+            command: "mellos read-conversation --to <unit> [--limit <n>]",
+            description: "Auditor only: read the structured conversation history (user inputs and final assistant replies), charter, instructions, and live status of any unit in the workspace.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "minLength": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["to"]
+            }),
+        },
+        ToolDescriptor {
+            name: "read_messages",
+            command: "mellos read-messages [--unit <unit>] [--limit <n>]",
+            description: "Auditor only: read recent inter-unit messages across the whole workspace, optionally filtered to one unit.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "unit": { "type": "string", "minLength": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
             }),
         },
     ]
@@ -155,7 +200,7 @@ fn subordinate_terminal_tools() -> Vec<ToolDescriptor> {
         ToolDescriptor {
             name: "read_screen",
             command: "mellos read-screen --to <unit>",
-            description: "Show the text on the terminal screen of one of your direct subordinates, and whether it still waits to be started.",
+            description: "Show the text on the terminal screen of one of your direct subordinates (or any running unit when called by the auditor), and whether it still waits to be started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
