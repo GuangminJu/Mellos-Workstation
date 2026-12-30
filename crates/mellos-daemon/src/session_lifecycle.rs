@@ -15,7 +15,7 @@ use mellos_pty::protocol::{PtyExitInfo, PtyId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::agent_start::{OpeningMessages, StartedAgent};
+use crate::agent_start::{AgentStartError, OpeningMessages, StartedAgent};
 use crate::api_error::{ApiError, ApiErrorCode};
 use crate::id_gen::{generate_non_empty_id, now_timestamp_ms};
 use crate::orchestrator::{Orchestrator, WorkspaceContext, node_not_found};
@@ -23,6 +23,31 @@ use crate::security::AgentPrincipal;
 use crate::terminal_delivery::TerminalDeliveryStatus;
 use crate::unit_conversation::{ConversationRecord, UnitConversation};
 use crate::workspace_loader::{node_abs_dir, node_mellos_dir};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WakeOrigin {
+    /// Requested directly by the BOSS (HTTP wake, BOSS message, open path, agent/model change).
+    ExplicitBoss,
+    /// Triggered automatically in the background (inter-unit message, ticket notice, auto-restart).
+    Automatic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoWakeOutcome {
+    Awake,
+    SkippedForEmergencyBrake,
+}
+
+#[derive(Debug)]
+enum WakeOutcome {
+    Awake(WakeNodeResponse),
+    SkippedForEmergencyBrake,
+}
+
+enum CommitOutcome {
+    Committed(Option<Box<crate::events::ServerEvent>>, NodeRuntimeState),
+    SkippedForEmergencyBrake,
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WakeNodeRequest {
@@ -89,7 +114,21 @@ impl Orchestrator {
         } else {
             ExistingSession::KeepRunning
         };
-        self.run_wake(workspace_id, node_id, req, existing).await
+        match self
+            .run_wake(
+                workspace_id,
+                node_id,
+                req,
+                existing,
+                WakeOrigin::ExplicitBoss,
+            )
+            .await?
+        {
+            WakeOutcome::Awake(resp) => Ok(resp),
+            WakeOutcome::SkippedForEmergencyBrake => Err(ApiError::internal(
+                "explicit BOSS wake unexpectedly skipped for emergency brake",
+            )),
+        }
     }
 
     /// Restarts the unit's agent while continuing its existing conversation (used when a
@@ -99,13 +138,21 @@ impl Orchestrator {
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
     ) -> Result<WakeNodeResponse, ApiError> {
-        self.run_wake(
-            workspace_id,
-            node_id,
-            &WakeNodeRequest::default(),
-            ExistingSession::RestartContinuing,
-        )
-        .await
+        match self
+            .run_wake(
+                workspace_id,
+                node_id,
+                &WakeNodeRequest::default(),
+                ExistingSession::RestartContinuing,
+                WakeOrigin::ExplicitBoss,
+            )
+            .await?
+        {
+            WakeOutcome::Awake(resp) => Ok(resp),
+            WakeOutcome::SkippedForEmergencyBrake => Err(ApiError::internal(
+                "explicit restart unexpectedly skipped for emergency brake",
+            )),
+        }
     }
 
     async fn run_wake(
@@ -114,12 +161,13 @@ impl Orchestrator {
         node_id: &NodeId,
         req: &WakeNodeRequest,
         existing: ExistingSession,
-    ) -> Result<WakeNodeResponse, ApiError> {
+        origin: WakeOrigin,
+    ) -> Result<WakeOutcome, ApiError> {
         let orchestrator = Arc::clone(self);
         let (workspace_id, node_id, req) = (workspace_id.clone(), node_id.clone(), req.clone());
         tokio::spawn(async move {
             orchestrator
-                .wake_node_to_the_end(&workspace_id, &node_id, &req, existing)
+                .wake_node_to_the_end(&workspace_id, &node_id, &req, existing, origin)
                 .await
         })
         .await
@@ -132,7 +180,8 @@ impl Orchestrator {
         node_id: &NodeId,
         req: &WakeNodeRequest,
         existing: ExistingSession,
-    ) -> Result<WakeNodeResponse, ApiError> {
+        origin: WakeOrigin,
+    ) -> Result<WakeOutcome, ApiError> {
         let _starting = self.start_order.of_unit(workspace_id, node_id).await;
         if self.is_stopping() {
             return Err(ApiError::unprocessable(
@@ -142,35 +191,40 @@ impl Orchestrator {
             ));
         }
         let now = now_timestamp_ms();
-        let running = self.with_workspace_mut(workspace_id, |ws| {
+        let precheck = self.with_workspace_mut(workspace_id, |ws| {
             let node = ws
                 .config
                 .topology
                 .get(node_id)
                 .ok_or_else(|| node_not_found(node_id))?;
-            let Some(live) = ws.nodes_runtime.get_mut(node_id) else {
-                return Ok(None);
-            };
-            let alive_pty = live.active_pty_id.clone().filter(|pty_id| {
-                existing == ExistingSession::KeepRunning
-                    && self
-                        .pty_registry
-                        .get(pty_id)
-                        .is_some_and(|session| session.is_alive())
-            });
-            let session_id = live.session_id.clone();
-            let agent = node.agent().clone();
-            let runtime_state = self.node_runtime_dto(ws, node).runtime_state;
-            Ok(alive_pty.map(|pty_id| WakeNodeResponse {
-                node_id: node_id.clone(),
-                pty_id,
-                session_id,
-                agent,
-                runtime_state,
-            }))
+            if let Some(live) = ws.nodes_runtime.get_mut(node_id) {
+                let alive_pty = live.active_pty_id.clone().filter(|pty_id| {
+                    existing == ExistingSession::KeepRunning
+                        && self
+                            .pty_registry
+                            .get(pty_id)
+                            .is_some_and(|session| session.is_alive())
+                });
+                if let Some(pty_id) = alive_pty {
+                    let session_id = live.session_id.clone();
+                    let agent = node.agent().clone();
+                    let runtime_state = self.node_runtime_dto(ws, node).runtime_state;
+                    return Ok(Some(WakeOutcome::Awake(WakeNodeResponse {
+                        node_id: node_id.clone(),
+                        pty_id,
+                        session_id,
+                        agent,
+                        runtime_state,
+                    })));
+                }
+            }
+            if origin == WakeOrigin::Automatic && ws.emergency_brake_active {
+                return Ok(Some(WakeOutcome::SkippedForEmergencyBrake));
+            }
+            Ok(None)
         })?;
-        if let Some(running) = running {
-            return Ok(running);
+        if let Some(outcome) = precheck {
+            return Ok(outcome);
         }
 
         self.stop_node_session(workspace_id, node_id, now)?;
@@ -179,9 +233,9 @@ impl Orchestrator {
         })?;
         let fresh_conversation = existing == ExistingSession::RestartFresh;
         let started = self
-            .spawn_node_pty(workspace_id, node_id, req, fresh_conversation, now)
+            .spawn_node_pty(workspace_id, node_id, req, fresh_conversation, origin, now)
             .await;
-        if started.is_err() {
+        if !matches!(started, Ok(WakeOutcome::Awake(_))) {
             self.with_workspace(workspace_id, |ws| {
                 self.persist_node_session(ws, node_id, now)
             })?;
@@ -189,8 +243,7 @@ impl Orchestrator {
         started
     }
 
-    /// Starts the unit's agent when it is not running, so that a message about to be addressed
-    /// to it has someone to read it.
+    /// Starts the unit's agent when it is not running, on explicit BOSS action.
     pub(crate) async fn ensure_node_awake(
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
@@ -199,6 +252,33 @@ impl Orchestrator {
         self.wake_node(workspace_id, node_id, &WakeNodeRequest::default())
             .await
             .map(|_| ())
+    }
+
+    /// Starts the unit's agent in the background when it is not running, aborting cleanly
+    /// without starting the unit if the workspace emergency brake is active.
+    pub(crate) async fn ensure_node_awake_automatically(
+        self: &Arc<Self>,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+    ) -> Result<AutoWakeOutcome, ApiError> {
+        match self
+            .run_wake(
+                workspace_id,
+                node_id,
+                &WakeNodeRequest::default(),
+                ExistingSession::KeepRunning,
+                WakeOrigin::Automatic,
+            )
+            .await?
+        {
+            WakeOutcome::Awake(_) => Ok(AutoWakeOutcome::Awake),
+            WakeOutcome::SkippedForEmergencyBrake => Ok(AutoWakeOutcome::SkippedForEmergencyBrake),
+        }
+    }
+
+    pub(crate) fn is_emergency_brake_active(&self, workspace_id: &WorkspaceId) -> bool {
+        self.with_workspace(workspace_id, |ws| Ok(ws.emergency_brake_active))
+            .unwrap_or(false)
     }
 
     /// Ends the unit's agent process, if it has one, and leaves the unit dormant.
@@ -239,17 +319,19 @@ impl Orchestrator {
         node_id: &NodeId,
         req: &WakeNodeRequest,
         fresh_conversation: bool,
+        origin: WakeOrigin,
         now: TimestampMs,
-    ) -> Result<WakeNodeResponse, ApiError> {
+    ) -> Result<WakeOutcome, ApiError> {
         let prep = self.prepare_launch(workspace_id, node_id, req, fresh_conversation, now)?;
         let OpeningMessages { brief, from_boss } = prep.opening;
         let StartedAgent {
             terminal: session,
             awaits_start,
-        } = self
+        } = match self
             .start_prepared_agent(
                 workspace_id,
                 node_id,
+                origin,
                 prep.plan,
                 prep.working_dir,
                 prep.start_mode,
@@ -260,16 +342,23 @@ impl Orchestrator {
                 brief,
             )
             .await
-            .map_err(|reason| {
+        {
+            Ok(started) => started,
+            Err(AgentStartError::EmergencyBrakeActive) => {
                 self.auth.agent_tokens().revoke_node(workspace_id, node_id);
-                ApiError::unprocessable(
+                return Ok(WakeOutcome::SkippedForEmergencyBrake);
+            }
+            Err(AgentStartError::Failed(reason)) => {
+                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+                return Err(ApiError::unprocessable(
                     ApiErrorCode::AgentUnavailable,
                     format!("failed starting agent '{}': {reason}", prep.agent),
                     json!({ "agent": prep.agent.as_str(), "node_id": node_id.as_str() }),
-                )
-            })?;
+                ));
+            }
+        };
         let pty_id = session.id().clone();
-        let (runtime_event, runtime_state) = self
+        let commit = self
             .commit_spawned_session(
                 workspace_id,
                 node_id,
@@ -278,6 +367,7 @@ impl Orchestrator {
                 &prep.agent,
                 prep.brief,
                 from_boss.as_ref(),
+                origin,
                 now,
             )
             .inspect_err(|_| {
@@ -285,8 +375,17 @@ impl Orchestrator {
                 self.terminal_mailboxes.close(&pty_id);
                 let _ = self.pty_registry.shutdown_session(&pty_id);
             })?;
+        let (runtime_event, runtime_state) = match commit {
+            CommitOutcome::Committed(event, state) => (event, state),
+            CommitOutcome::SkippedForEmergencyBrake => {
+                self.auth.agent_tokens().revoke_node(workspace_id, node_id);
+                self.terminal_mailboxes.close(&pty_id);
+                let _ = self.pty_registry.shutdown_session(&pty_id);
+                return Ok(WakeOutcome::SkippedForEmergencyBrake);
+            }
+        };
         if let Some(event) = runtime_event {
-            let _ = self.events.publish(workspace_id.clone(), event);
+            let _ = self.events.publish(workspace_id.clone(), *event);
         }
         spawn_pty_exit_monitor(
             Arc::clone(self),
@@ -301,13 +400,13 @@ impl Orchestrator {
             self.ask_superior_to_start(workspace_id, node_id);
         }
 
-        Ok(WakeNodeResponse {
+        Ok(WakeOutcome::Awake(WakeNodeResponse {
             node_id: node_id.clone(),
             pty_id,
             session_id: Some(prep.launch_id),
             agent: prep.agent,
             runtime_state,
-        })
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -315,6 +414,7 @@ impl Orchestrator {
         self: &Arc<Self>,
         workspace_id: &WorkspaceId,
         node_id: &NodeId,
+        origin: WakeOrigin,
         plan: LaunchPlan,
         working_dir: PathBuf,
         start_mode: SessionStartMode,
@@ -323,7 +423,7 @@ impl Orchestrator {
         conversation: ConversationRecord,
         program_reads_brief: bool,
         brief: crate::waiting_messages::QueuedMessage,
-    ) -> Result<StartedAgent, String> {
+    ) -> Result<StartedAgent, AgentStartError> {
         let on_status_change = {
             let orchestrator = Arc::clone(self);
             let workspace_id = workspace_id.clone();
@@ -335,6 +435,8 @@ impl Orchestrator {
         match plan {
             LaunchPlan::Terminal(launch) => {
                 self.start_in_terminal(
+                    workspace_id,
+                    origin,
                     &launch,
                     (!program_reads_brief).then_some(brief),
                     on_status_change,
@@ -342,7 +444,9 @@ impl Orchestrator {
                 .await
             }
             LaunchPlan::CodexAppServer(launch) => {
-                let which = conversation.thread_to_open(start_mode, new_conversation_demanded)?;
+                let which = conversation
+                    .thread_to_open(start_mode, new_conversation_demanded)
+                    .map_err(AgentStartError::Failed)?;
                 let on_reply = {
                     let orchestrator = Arc::clone(self);
                     let workspace_id = workspace_id.clone();
@@ -352,6 +456,8 @@ impl Orchestrator {
                     }
                 };
                 self.start_behind_codex_server(
+                    workspace_id,
+                    origin,
                     *launch,
                     UnitConversation {
                         working_dir,
@@ -379,10 +485,14 @@ impl Orchestrator {
         agent: &AgentKind,
         brief: NonEmptyText,
         from_boss: Option<&mellos_core::data::identity::Envelope>,
+        origin: WakeOrigin,
         now: TimestampMs,
-    ) -> Result<(Option<crate::events::ServerEvent>, NodeRuntimeState), ApiError> {
+    ) -> Result<CommitOutcome, ApiError> {
         self.queue_opening(workspace_id, node_id, from_boss)?;
         self.with_workspace_mut(workspace_id, |ws| {
+            if origin == WakeOrigin::Automatic && ws.emergency_brake_active {
+                return Ok(CommitOutcome::SkippedForEmergencyBrake);
+            }
             let live = ws
                 .nodes_runtime
                 .get_mut(node_id)
@@ -402,7 +512,10 @@ impl Orchestrator {
                 .map_or(NodeRuntimeState::Working, |node| {
                     self.node_runtime_dto(ws, node).runtime_state
                 });
-            Ok((self.node_runtime_changed_event(ws, node_id), runtime_state))
+            Ok(CommitOutcome::Committed(
+                self.node_runtime_changed_event(ws, node_id).map(Box::new),
+                runtime_state,
+            ))
         })
     }
 
@@ -837,6 +950,7 @@ mod tests {
                 &root_id,
                 &WakeNodeRequest::default(),
                 true,
+                WakeOrigin::ExplicitBoss,
                 now_timestamp_ms(),
             )
             .await
@@ -945,6 +1059,292 @@ mod tests {
         }
 
         let _ = ws.close(None).await;
+        daemon.shutdown().await;
+    }
+
+    async fn setup_daemon_with_parent_and_child(
+        agent_spec: CustomAgentSpec,
+    ) -> (tempfile::TempDir, DaemonHandle, WorkspaceId, NodeId, NodeId) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        let agent_name = agent_spec.name.as_str().to_owned();
+
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos dir");
+        fs::create_dir_all(repo.join("worker/.mellos")).expect("worker mellos dir");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project.toml");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            format!(
+                "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"{agent_name}\"\n"
+            ),
+        )
+        .expect("root node.toml");
+        fs::write(
+            repo.join("worker/.mellos/node.toml"),
+            format!(
+                "schema_version = 1\nid = \"worker\"\ndisplay_name = \"Worker\"\nagent = \"{agent_name}\"\n"
+            ),
+        )
+        .expect("worker node.toml");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("root charter");
+        fs::write(repo.join("worker/.mellos/CHARTER.md"), "# Worker\n").expect("worker charter");
+
+        let mut custom_agents = CustomAgentRegistry::empty();
+        custom_agents.insert(agent_spec);
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            custom_agents: Some(custom_agents),
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start daemon");
+
+        let opened = daemon
+            .orchestrator()
+            .open_workspace(&repo.display().to_string())
+            .expect("open workspace");
+        let root_id = NodeId::parse("root").expect("root");
+        let worker_id = NodeId::parse("worker").expect("worker");
+        (dir, daemon, opened.workspace.id, root_id, worker_id)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn automatic_wakes_racing_with_emergency_brake_abort_cleanly_and_resume_on_release() {
+        use mellos_core::data::ticket::TicketActor;
+
+        use crate::boss_actions::EmergencyBrakeRequest;
+        use crate::tickets::CreateTicketRequest;
+
+        let (_dir, daemon, ws_id, root_id, worker_id) = setup_daemon_with_parent_and_child(
+            shell_agent_spec("long-lived", "sleep 30", "ping -n 30 127.0.0.1 >nul"),
+        )
+        .await;
+        let orch = daemon.orchestrator();
+
+        // Start root so we can observe whether any spurious startup failure warning is sent to it.
+        let root_wake = orch
+            .wake_node(&ws_id, &root_id, &WakeNodeRequest::default())
+            .await
+            .expect("wake root");
+        let _ = orch
+            .terminal_mailboxes
+            .collect(&root_wake.pty_id)
+            .expect("root mailbox")
+            .await
+            .expect("drain root mailbox");
+
+        // Hold worker's start_order guard so background wakes spawned by send_message and
+        // deliver_ticket_notice pass their unlocked brake check and pause right before
+        // wake_node_to_the_end's locked brake check.
+        let hold_worker_start = orch.start_order.of_unit(&ws_id, &worker_id).await;
+
+        orch.tell_subordinate(
+            &ws_id,
+            &root_id,
+            &worker_id,
+            NonEmptyText::parse("Please handle the queued job").expect("body"),
+        )
+        .expect("tell_subordinate");
+
+        orch.create_ticket(
+            &ws_id,
+            &TicketActor::Unit {
+                node_id: root_id.clone(),
+            },
+            &CreateTicketRequest {
+                title: "Investigate race".to_owned(),
+                description: None,
+                priority: None,
+                assignee: "worker".to_owned(),
+                parent_id: None,
+            },
+        )
+        .expect("create_ticket");
+
+        // Engage the emergency brake before releasing the background wake tasks.
+        orch.set_emergency_brake(
+            &ws_id,
+            &EmergencyBrakeRequest {
+                active: true,
+                reason: Some("incident".to_owned()),
+            },
+        )
+        .expect("engage brake");
+
+        drop(hold_worker_start);
+
+        // Give the background wake tasks time to run through start_order and abort.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let drain = orch.start_order.of_unit(&ws_id, &worker_id).await;
+        drop(drain);
+
+        let (worker_pty, worker_state) = orch
+            .with_workspace(&ws_id, |ws| {
+                let live = ws.nodes_runtime.get(&worker_id).expect("worker live");
+                Ok((live.active_pty_id.clone(), live.runtime_state))
+            })
+            .expect("workspace");
+        assert!(
+            worker_pty.is_none(),
+            "dormant worker must not spawn a PTY while the emergency brake is active"
+        );
+        assert_eq!(worker_state, NodeRuntimeState::Dormant);
+        assert_eq!(
+            orch.pty_registry().len(),
+            1,
+            "only root's PTY should exist while the brake is active"
+        );
+        assert!(
+            orch.stored_inbox_count(&ws_id, &worker_id) >= 2,
+            "both inter-unit message and ticket notice must stay queued in worker's stored inbox"
+        );
+
+        let root_notices = orch
+            .terminal_mailboxes
+            .collect(&root_wake.pty_id)
+            .expect("root mailbox")
+            .await
+            .expect("collect root notices");
+        assert!(
+            !root_notices
+                .iter()
+                .any(|msg| msg.rendered.contains("could not be started")),
+            "sender must not receive a spurious startup failure warning when brake aborts auto-wake: {root_notices:?}"
+        );
+
+        // Releasing the brake must automatically wake worker and deliver its queued inbox messages.
+        orch.set_emergency_brake(
+            &ws_id,
+            &EmergencyBrakeRequest {
+                active: false,
+                reason: None,
+            },
+        )
+        .expect("release brake");
+
+        wait_until(|| {
+            orch.with_workspace(&ws_id, |ws| {
+                Ok(ws
+                    .nodes_runtime
+                    .get(&worker_id)
+                    .and_then(|live| live.active_pty_id.as_ref())
+                    .is_some())
+            })
+            .unwrap_or(false)
+        })
+        .await;
+
+        let worker_pty_id = orch
+            .with_workspace(&ws_id, |ws| {
+                Ok(ws
+                    .nodes_runtime
+                    .get(&worker_id)
+                    .and_then(|live| live.active_pty_id.clone())
+                    .expect("worker pty"))
+            })
+            .expect("worker pty id");
+        let delivered = orch
+            .terminal_mailboxes
+            .collect(&worker_pty_id)
+            .expect("worker mailbox")
+            .await
+            .expect("collect worker messages");
+        assert!(
+            delivered
+                .iter()
+                .any(|msg| msg.rendered.contains("Please handle the queued job")),
+            "worker should receive queued inter-unit message after brake release: {delivered:?}"
+        );
+        assert!(
+            delivered
+                .iter()
+                .any(|msg| msg.rendered.contains("Investigate race")),
+            "worker should receive queued ticket notice after brake release: {delivered:?}"
+        );
+
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_boss_wake_and_message_succeed_while_emergency_brake_is_active() {
+        use crate::boss_actions::{BossMessageRequest, EmergencyBrakeRequest};
+
+        let (_dir, daemon, ws_id, root_id, worker_id) = setup_daemon_with_parent_and_child(
+            shell_agent_spec("long-lived", "sleep 30", "ping -n 30 127.0.0.1 >nul"),
+        )
+        .await;
+        let orch = daemon.orchestrator();
+
+        orch.set_emergency_brake(
+            &ws_id,
+            &EmergencyBrakeRequest {
+                active: true,
+                reason: Some("hold automation".to_owned()),
+            },
+        )
+        .expect("engage brake");
+
+        // Inter-unit message queues without waking dormant worker.
+        orch.tell_subordinate(
+            &ws_id,
+            &root_id,
+            &worker_id,
+            NonEmptyText::parse("Held inter-unit work").expect("body"),
+        )
+        .expect("tell_subordinate");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(orch.pty_registry().is_empty());
+
+        // Explicit BOSS wake succeeds despite the active brake.
+        let wake = orch
+            .wake_node(&ws_id, &worker_id, &WakeNodeRequest::default())
+            .await
+            .expect("explicit BOSS wake should succeed during brake");
+
+        // Direct BOSS message also succeeds and is delivered while inter-unit work stays held.
+        let boss_resp = orch
+            .send_boss_message(
+                &ws_id,
+                &worker_id,
+                &BossMessageRequest {
+                    message: "BOSS direct inspection".to_owned(),
+                    clicked_path: None,
+                    attachment_ids: Vec::new(),
+                },
+            )
+            .await
+            .expect("explicit BOSS message should succeed during brake");
+        assert!(boss_resp.delivered);
+
+        let collected = orch
+            .terminal_mailboxes
+            .collect(&wake.pty_id)
+            .expect("worker mailbox")
+            .await
+            .expect("collect");
+        assert!(
+            collected
+                .iter()
+                .any(|msg| msg.rendered.contains("BOSS direct inspection")),
+            "BOSS message must be delivered during active brake"
+        );
+        assert!(
+            !collected
+                .iter()
+                .any(|msg| msg.rendered.contains("Held inter-unit work")),
+            "inter-unit message must remain held while brake is active"
+        );
+
         daemon.shutdown().await;
     }
 }

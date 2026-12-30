@@ -12,6 +12,7 @@ use mellos_core::data::identity::{Envelope, Sender};
 use mellos_core::data::paths::RelDirPath;
 use mellos_core::data::text::NonEmptyText;
 use mellos_core::data::timestamp::TimestampMs;
+use mellos_core::data::workspace::WorkspaceId;
 use mellos_pty::session::PtySession;
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec};
 use mellos_store::inbox::InboxSeq;
@@ -23,7 +24,7 @@ use crate::codex_thread::{CodexThread, CodexThreadError, SERVER_READY_LATEST, se
 use crate::id_gen::{encode_hex_lower, generate_secret_hex_256};
 use crate::orchestrator::Orchestrator;
 use crate::runtime_files::DAEMON_PRIVATE_ENV;
-use crate::session_lifecycle::WakeNodeRequest;
+use crate::session_lifecycle::{WakeNodeRequest, WakeOrigin};
 use crate::terminal_delivery::{StartedTerminal, TerminalDeliveryStatus};
 use crate::unit_conversation::UnitConversation;
 use crate::waiting_messages::QueuedMessage;
@@ -42,38 +43,68 @@ pub(crate) struct StartedAgent {
     pub awaits_start: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AgentStartError {
+    EmergencyBrakeActive,
+    Failed(String),
+}
+
+impl From<String> for AgentStartError {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
 impl Orchestrator {
+    fn check_start_gates(
+        &self,
+        workspace_id: &WorkspaceId,
+        origin: WakeOrigin,
+    ) -> Result<(), AgentStartError> {
+        if self.is_stopping() {
+            return Err(AgentStartError::Failed("mellosd is stopping".to_owned()));
+        }
+        if origin == WakeOrigin::Automatic && self.is_emergency_brake_active(workspace_id) {
+            return Err(AgentStartError::EmergencyBrakeActive);
+        }
+        Ok(())
+    }
+
+    fn shutdown_auxiliary_server(&self, server: &PtySession) {
+        if self.auxiliary_ptys.shutdown_session(server.id()).is_err() {
+            let _ = server.shutdown();
+        }
+    }
+
     /// Runs the agent in a terminal, once no other start stands in its way.
     pub(crate) async fn start_in_terminal(
         &self,
+        workspace_id: &WorkspaceId,
+        origin: WakeOrigin,
         launch: &TerminalLaunch,
         brief_to_tell: Option<QueuedMessage>,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
-    ) -> Result<StartedAgent, String> {
+    ) -> Result<StartedAgent, AgentStartError> {
         let mut shutdown = self.subscribe_shutdown();
-        if self.is_stopping() {
-            return Err("mellosd is stopping".to_owned());
-        }
+        self.check_start_gates(workspace_id, origin)?;
         let start_turn = if launch.starts_alone {
             tokio::select! {
                 turn = self.start_order.alone() => Some(turn),
                 _ = shutdown.wait_for(|&stopped| stopped) => {
-                    return Err("mellosd is stopping".to_owned());
+                    return Err(AgentStartError::Failed("mellosd is stopping".to_owned()));
                 }
             }
         } else {
             None
         };
-        if self.is_stopping() {
-            return Err("mellosd is stopping".to_owned());
-        }
+        self.check_start_gates(workspace_id, origin)?;
         let terminal = self
             .pty_registry
             .spawn_session(&build_spawn_spec(&launch.spec, &self.mellos_bin)?)
-            .map_err(|err| err.to_string())?;
-        if self.is_stopping() {
+            .map_err(|err| AgentStartError::Failed(err.to_string()))?;
+        if let Err(err) = self.check_start_gates(workspace_id, origin) {
             let _ = self.pty_registry.shutdown_session(terminal.id());
-            return Err("mellosd is stopping".to_owned());
+            return Err(err);
         }
         // A message typed into a choice screen in front of the prompt answers that screen.
         let awaits_start = !launch.starts_at_prompt;
@@ -97,24 +128,25 @@ impl Orchestrator {
     /// brief, and runs Codex in a terminal attached to that thread. Codex shows a thread only once
     /// something has been said in it, and nothing said to the server waits for a screen of
     /// the terminal, so the brief is said before the terminal exists.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_behind_codex_server(
         &self,
+        workspace_id: &WorkspaceId,
+        origin: WakeOrigin,
         launch: CodexAppServerLaunch,
         conversation: UnitConversation,
         brief: QueuedMessage,
         on_said: impl Fn(InboxSeq) + Send + Sync + 'static,
         on_reply: impl Fn(StructuredReply) + Send + Sync + 'static,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
-    ) -> Result<StartedAgent, String> {
+    ) -> Result<StartedAgent, AgentStartError> {
         let mut shutdown = self.subscribe_shutdown();
-        if self.is_stopping() {
-            return Err("mellosd is stopping".to_owned());
-        }
+        self.check_start_gates(workspace_id, origin)?;
         if let Some(index) = launch.private_index() {
             let _building = tokio::select! {
                 guard = self.building_codex_index.lock() => guard,
                 _ = shutdown.wait_for(|&stopped| stopped) => {
-                    return Err("mellosd is stopping".to_owned());
+                    return Err(AgentStartError::Failed("mellosd is stopping".to_owned()));
                 }
             };
             codex_private_index::ensure_built(
@@ -123,57 +155,61 @@ impl Orchestrator {
                 &self.auxiliary_ptys,
                 shutdown.clone(),
             )
-            .await?;
+            .await
+            .map_err(AgentStartError::Failed)?;
         }
-        if self.is_stopping() {
-            return Err("mellosd is stopping".to_owned());
-        }
-        let token = generate_secret_hex_256().map_err(|err| err.to_string())?;
+        self.check_start_gates(workspace_id, origin)?;
+        let token =
+            generate_secret_hex_256().map_err(|err| AgentStartError::Failed(err.to_string()))?;
         let token_sha256_hex = encode_hex_lower(&Sha256::digest(token.as_bytes()));
         let (server_spec, terminal_launch) = launch
             .secured_with(&token, &token_sha256_hex)
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| AgentStartError::Failed(err.to_string()))?;
         let server = self
             .auxiliary_ptys
             .spawn_session(&build_spawn_spec(&server_spec, &self.mellos_bin)?)
-            .map_err(|err| err.to_string())?;
-        if self.is_stopping() {
-            if self.auxiliary_ptys.shutdown_session(server.id()).is_err() {
-                let _ = server.shutdown();
-            }
-            return Err("mellosd is stopping".to_owned());
+            .map_err(|err| AgentStartError::Failed(err.to_string()))?;
+        if let Err(err) = self.check_start_gates(workspace_id, origin) {
+            self.shutdown_auxiliary_server(&server);
+            return Err(err);
         }
 
         let opened = tokio::select! {
             res = async {
-                let address = server_address(&server, SERVER_READY_LATEST).await?;
-                let mut thread = CodexThread::open(&address, &token, conversation).await?;
-                thread.say(&brief.rendered, |_| {}).await?;
-                Ok::<_, CodexThreadError>((address, thread))
-            } => res.map_err(|err| err.to_string()),
-            _ = shutdown.wait_for(|&stopped| stopped) => Err("mellosd is stopping".to_owned()),
+                let address = server_address(&server, SERVER_READY_LATEST)
+                    .await
+                    .map_err(|err| AgentStartError::Failed(err.to_string()))?;
+                let mut thread = CodexThread::open(&address, &token, conversation)
+                    .await
+                    .map_err(|err| AgentStartError::Failed(err.to_string()))?;
+                self.check_start_gates(workspace_id, origin)?;
+                thread
+                    .say(&brief.rendered, |_| {})
+                    .await
+                    .map_err(|err: CodexThreadError| AgentStartError::Failed(err.to_string()))?;
+                Ok::<_, AgentStartError>((address, thread))
+            } => res,
+            _ = shutdown.wait_for(|&stopped| stopped) => {
+                Err(AgentStartError::Failed("mellosd is stopping".to_owned()))
+            }
         };
         let terminal = opened.and_then(|(address, thread)| {
-            if self.is_stopping() {
-                return Err("mellosd is stopping".to_owned());
-            }
+            self.check_start_gates(workspace_id, origin)?;
             let spec = terminal_launch.showing(&address, thread.id());
             let terminal = self
                 .pty_registry
                 .spawn_session(&build_spawn_spec(&spec, &self.mellos_bin)?)
-                .map_err(|err| err.to_string())?;
-            if self.is_stopping() {
+                .map_err(|err| AgentStartError::Failed(err.to_string()))?;
+            if let Err(err) = self.check_start_gates(workspace_id, origin) {
                 let _ = self.pty_registry.shutdown_session(terminal.id());
-                return Err("mellosd is stopping".to_owned());
+                return Err(err);
             }
             Ok((terminal, thread))
         });
         let (terminal, thread) = match terminal {
             Ok(started) => started,
             Err(reason) => {
-                if self.auxiliary_ptys.shutdown_session(server.id()).is_err() {
-                    let _ = server.shutdown();
-                }
+                self.shutdown_auxiliary_server(&server);
                 return Err(reason);
             }
         };
@@ -317,5 +353,199 @@ mod tests {
                 .format_rendered()
                 .contains("Fix the build")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn start_behind_codex_server_aborts_before_thread_say_and_cleans_up_server_on_brake() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use futures_util::{SinkExt, StreamExt};
+        use mellos_adapters::adapter::{
+            AgentAdapter, LaunchPlan, LaunchRequest, SecretEnvVar, SessionStartMode,
+        };
+        use mellos_adapters::codex::CodexAdapter;
+        use mellos_core::data::daemon_location::LoopbackDaemonUrl;
+        use mellos_core::data::node::NodeId;
+        use serde_json::{Value, json};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+        use tokio_tungstenite::tungstenite::Message;
+
+        use crate::boss_actions::EmergencyBrakeRequest;
+        use crate::server::{DaemonOptions, start_daemon};
+        use crate::unit_conversation::{ConversationRecord, ThreadToOpen};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let data = dir.path().join("data");
+        fs::create_dir_all(repo.join(".mellos")).expect("mellos");
+        fs::write(
+            repo.join(".mellos/project.toml"),
+            "schema_version = 1\nname = \"Test\"\n",
+        )
+        .expect("project");
+        fs::write(
+            repo.join(".mellos/node.toml"),
+            "schema_version = 1\nid = \"root\"\ndisplay_name = \"Root\"\nagent = \"codex\"\n",
+        )
+        .expect("node");
+        fs::write(repo.join(".mellos/CHARTER.md"), "# Root\n").expect("charter");
+
+        let daemon = start_daemon(DaemonOptions {
+            data_dir: Some(data),
+            port: 0,
+            fallback_ephemeral_port: true,
+            write_discovery_file: false,
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("start daemon");
+        let orch = daemon.orchestrator();
+        let opened = orch
+            .open_workspace(&repo.display().to_string())
+            .expect("open workspace");
+        let ws_id = opened.workspace.id;
+        let root_id = NodeId::parse("root").expect("root");
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock codex ws");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let turn_started = Arc::new(AtomicBool::new(false));
+        let turn_started_server = Arc::clone(&turn_started);
+        let orch_server = Arc::clone(orch);
+        let ws_id_server = ws_id.clone();
+        let ws_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept ws");
+            let mut ws = accept_async(stream).await.expect("ws handshake");
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let req: Value = serde_json::from_str(&text).expect("json");
+                let method = req["method"].as_str().unwrap_or("");
+                let Some(id) = req["id"].as_u64() else {
+                    continue;
+                };
+                match method {
+                    "initialize" => {
+                        let resp = json!({ "id": id, "result": {} });
+                        ws.send(Message::text(resp.to_string()))
+                            .await
+                            .expect("init");
+                    }
+                    "thread/start" => {
+                        // Engage the emergency brake during Codex startup, right before
+                        // `start_behind_codex_server` would invoke `thread.say`.
+                        orch_server
+                            .set_emergency_brake(
+                                &ws_id_server,
+                                &EmergencyBrakeRequest {
+                                    active: true,
+                                    reason: Some("engaged before thread.say".to_owned()),
+                                },
+                            )
+                            .expect("engage brake");
+                        let resp = json!({
+                            "id": id,
+                            "result": { "thread": { "id": "thr-mock-brake" } }
+                        });
+                        ws.send(Message::text(resp.to_string()))
+                            .await
+                            .expect("thread/start");
+                    }
+                    "turn/start" => {
+                        turn_started_server.store(true, Ordering::SeqCst);
+                        let resp = json!({
+                            "id": id,
+                            "result": { "turn": { "id": "turn-should-not-run" } }
+                        });
+                        let _ = ws.send(Message::text(resp.to_string())).await;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let fake_codex = dir.path().join("fake-codex.sh");
+        fs::write(
+            &fake_codex,
+            format!(
+                "#!/bin/sh\nprintf 'listening on: ws://127.0.0.1:{port} \\nready\\n'\nsleep 30\n"
+            ),
+        )
+        .expect("write fake codex");
+        let mut perms = fs::metadata(&fake_codex).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_codex, perms).expect("chmod");
+
+        let adapter = CodexAdapter::new(fake_codex);
+        let plan = adapter
+            .plan_launch(
+                &LaunchRequest {
+                    node_id: root_id.clone(),
+                    launch_id: NonEmptyText::parse("launch-test").expect("launch_id"),
+                    working_dir: repo.clone(),
+                    brief_folder: dir.path().join("brief"),
+                    daemon_url: LoopbackDaemonUrl::parse("http://127.0.0.1:4100")
+                        .expect("daemon url"),
+                    start_mode: SessionStartMode::Fresh,
+                    model: None,
+                    private_codex_index: None,
+                    mellos_program: PathBuf::from("mellos"),
+                },
+                SecretEnvVar::new("MELLOS_TOKEN", "test-token").expect("secret"),
+            )
+            .expect("plan launch");
+        let LaunchPlan::CodexAppServer(launch) = plan else {
+            panic!("expected CodexAppServer launch plan");
+        };
+
+        let brief = QueuedMessage::for_this_run(&Envelope {
+            sender: Sender::Mellos,
+            body: NonEmptyText::parse("# Session brief").expect("brief"),
+            image_attachments: Vec::new(),
+            created_at: TimestampMs::from_epoch_ms(1_700_000_000_000),
+        });
+        let result = orch
+            .start_behind_codex_server(
+                &ws_id,
+                WakeOrigin::Automatic,
+                *launch,
+                UnitConversation {
+                    working_dir: repo.clone(),
+                    which: ThreadToOpen::New,
+                    model: None,
+                    record: ConversationRecord::of_unit(&repo.join(".mellos")),
+                },
+                brief,
+                |_| {},
+                |_| {},
+                |_| {},
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(AgentStartError::EmergencyBrakeActive)),
+            "expected EmergencyBrakeActive abort, got {:?}",
+            result.err()
+        );
+        assert!(
+            !turn_started.load(Ordering::SeqCst),
+            "thread.say (turn/start) must not run once the emergency brake is active"
+        );
+        assert!(
+            orch.auxiliary_ptys().is_empty(),
+            "auxiliary Codex server PTY must be shut down and removed on brake abort"
+        );
+        assert!(
+            orch.pty_registry().is_empty(),
+            "Codex terminal PTY must not be spawned on brake abort"
+        );
+
+        ws_task.abort();
+        daemon.shutdown().await;
     }
 }

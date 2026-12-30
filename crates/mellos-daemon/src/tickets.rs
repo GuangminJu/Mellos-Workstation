@@ -550,7 +550,7 @@ impl Orchestrator {
             let recipient = notice.recipient;
             tokio::spawn(async move {
                 let _ = orchestrator
-                    .ensure_node_awake(&workspace_id, &recipient)
+                    .ensure_node_awake_automatically(&workspace_id, &recipient)
                     .await;
             });
         }

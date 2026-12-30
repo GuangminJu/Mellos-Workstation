@@ -86,8 +86,23 @@ impl Orchestrator {
         let workspace_id = workspace_id.clone();
         tokio::spawn(async move {
             while let Some(unit) = orchestrator.next_to_start(&workspace_id) {
-                if let Err(err) = orchestrator.ensure_node_awake(&workspace_id, &unit).await {
-                    eprintln!("mellosd: '{unit}' did not start again: {}", err.message);
+                match orchestrator
+                    .ensure_node_awake_automatically(&workspace_id, &unit)
+                    .await
+                {
+                    Ok(crate::session_lifecycle::AutoWakeOutcome::Awake) => {}
+                    Ok(crate::session_lifecycle::AutoWakeOutcome::SkippedForEmergencyBrake) => {
+                        let _ = orchestrator.with_workspace_mut(&workspace_id, |ws| {
+                            if !ws.to_start.contains(&unit) {
+                                ws.to_start.push_front(unit.clone());
+                            }
+                            Ok(())
+                        });
+                        break;
+                    }
+                    Err(err) => {
+                        eprintln!("mellosd: '{unit}' did not start again: {}", err.message);
+                    }
                 }
             }
         });

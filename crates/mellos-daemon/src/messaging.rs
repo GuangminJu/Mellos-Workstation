@@ -88,7 +88,7 @@ impl Orchestrator {
             let (sender, recipient) = (message.from_node().clone(), message.to_node().clone());
             tokio::spawn(async move {
                 if let Err(err) = orchestrator
-                    .ensure_node_awake(&workspace_id, &recipient)
+                    .ensure_node_awake_automatically(&workspace_id, &recipient)
                     .await
                 {
                     orchestrator.tell_running_agent(
