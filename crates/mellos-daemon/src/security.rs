@@ -255,6 +255,23 @@ impl AgentTokenRegistry {
             !(entry.principal.workspace_id == *workspace_id && entry.principal.node_id == *node_id)
         });
     }
+
+    pub fn revoke_launch(
+        &self,
+        workspace_id: &WorkspaceId,
+        node_id: &NodeId,
+        launch_id: &NonEmptyText,
+    ) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|entry| {
+            !(entry.principal.workspace_id == *workspace_id
+                && entry.principal.node_id == *node_id
+                && entry.principal.launch_id == *launch_id)
+        });
+    }
 }
 
 /// Complete daemon authentication & channel-isolation boundary.
@@ -506,5 +523,76 @@ mod tests {
             .expect_err("daemon key must be forbidden on agent routes");
         assert_eq!(agent_err.status, axum::http::StatusCode::FORBIDDEN);
         auth.authenticate_boss(&boss_headers).expect("valid boss");
+    }
+
+    #[test]
+    fn revoke_launch_preserves_newer_launch_and_unrelated_tokens() {
+        let registry = AgentTokenRegistry::new();
+        let ws1 = WorkspaceId::parse("ws_test_1").expect("ws1");
+        let ws2 = WorkspaceId::parse("ws_test_2").expect("ws2");
+        let node1 = NodeId::parse("root").expect("node1");
+        let node2 = NodeId::parse("child").expect("node2");
+        let launch1 = NonEmptyText::parse("launch_1").expect("launch1");
+        let launch2 = NonEmptyText::parse("launch_2").expect("launch2");
+
+        let old_principal = AgentPrincipal {
+            workspace_id: ws1.clone(),
+            node_id: node1.clone(),
+            launch_id: launch1.clone(),
+        };
+        let new_principal = AgentPrincipal {
+            workspace_id: ws1.clone(),
+            node_id: node1.clone(),
+            launch_id: launch2.clone(),
+        };
+        let sibling_principal = AgentPrincipal {
+            workspace_id: ws1.clone(),
+            node_id: node2.clone(),
+            launch_id: launch1.clone(),
+        };
+        let other_ws_principal = AgentPrincipal {
+            workspace_id: ws2.clone(),
+            node_id: node1.clone(),
+            launch_id: launch1.clone(),
+        };
+
+        let old_token = registry.issue(old_principal).expect("issue old");
+        let new_token = registry.issue(new_principal.clone()).expect("issue new");
+        let sibling_token = registry
+            .issue(sibling_principal.clone())
+            .expect("issue sibling");
+        let other_ws_token = registry
+            .issue(other_ws_principal.clone())
+            .expect("issue other ws");
+
+        assert!(registry.authenticate(&old_token).is_none());
+        assert_eq!(
+            registry.authenticate(&new_token),
+            Some(new_principal.clone())
+        );
+
+        // Revoking the older launch must NOT revoke the newer launch token or other nodes/workspaces.
+        registry.revoke_launch(&ws1, &node1, &launch1);
+        assert_eq!(registry.authenticate(&new_token), Some(new_principal));
+        assert_eq!(
+            registry.authenticate(&sibling_token),
+            Some(sibling_principal.clone())
+        );
+        assert_eq!(
+            registry.authenticate(&other_ws_token),
+            Some(other_ws_principal.clone())
+        );
+
+        // Revoking the active launch removes only that exact launch.
+        registry.revoke_launch(&ws1, &node1, &launch2);
+        assert!(registry.authenticate(&new_token).is_none());
+        assert_eq!(
+            registry.authenticate(&sibling_token),
+            Some(sibling_principal)
+        );
+        assert_eq!(
+            registry.authenticate(&other_ws_token),
+            Some(other_ws_principal)
+        );
     }
 }
