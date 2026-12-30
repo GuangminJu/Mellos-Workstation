@@ -315,17 +315,15 @@ impl Glossary {
         keep.sort();
 
         let mut pairs: Vec<(GlossaryTerm, GlossaryTerm)> = match direction {
-            TranslationDirection::ToBoss(lang) => self
-                .terms
-                .get(&lang)
-                .map(|lang_terms| {
+            TranslationDirection::ToBoss(lang) => {
+                self.terms.get(&lang).map_or_default(|lang_terms| {
                     lang_terms
                         .iter()
                         .filter(|(en, _)| text_contains_term(text, en.as_str()))
                         .map(|(en, target)| (en.clone(), target.clone()))
                         .collect()
                 })
-                .unwrap_or_default(),
+            }
             TranslationDirection::ToEnglish => {
                 let mut matched = Vec::new();
                 for lang_terms in self.terms.values() {

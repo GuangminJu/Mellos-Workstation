@@ -199,8 +199,7 @@ impl AgentAdapter for CodexAdapter {
             env: request
                 .private_codex_index
                 .as_deref()
-                .map(index_env)
-                .unwrap_or_default(),
+                .map_or_default(index_env),
             secret_env: Vec::new(),
         };
         let server_args = || {

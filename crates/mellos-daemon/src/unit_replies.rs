@@ -493,14 +493,11 @@ impl Orchestrator {
         let home = self.user_home_dir();
         match source.agent {
             AgentKind::Agy => read_agy_raw_transcript(source, home.as_deref())
-                .map(|raw| extract_agy_replies(&raw))
-                .unwrap_or_default(),
+                .map_or_default(|raw| extract_agy_replies(&raw)),
             AgentKind::Claude => read_claude_raw_transcript(source, home.as_deref())
-                .map(|raw| extract_claude_replies(&raw))
-                .unwrap_or_default(),
+                .map_or_default(|raw| extract_claude_replies(&raw)),
             AgentKind::Codex => read_codex_raw_transcript(source, home.as_deref())
-                .map(|raw| extract_codex_replies(&raw))
-                .unwrap_or_default(),
+                .map_or_default(|raw| extract_codex_replies(&raw)),
             AgentKind::Custom(_) => Vec::new(),
         }
     }
@@ -512,14 +509,11 @@ impl Orchestrator {
         let home = self.user_home_dir();
         match source.agent {
             AgentKind::Agy => read_agy_raw_transcript(source, home.as_deref())
-                .map(|raw| extract_agy_conversation(&raw))
-                .unwrap_or_default(),
+                .map_or_default(|raw| extract_agy_conversation(&raw)),
             AgentKind::Claude => read_claude_raw_transcript(source, home.as_deref())
-                .map(|raw| extract_claude_conversation(&raw))
-                .unwrap_or_default(),
+                .map_or_default(|raw| extract_claude_conversation(&raw)),
             AgentKind::Codex => read_codex_raw_transcript(source, home.as_deref())
-                .map(|raw| extract_codex_conversation(&raw))
-                .unwrap_or_default(),
+                .map_or_default(|raw| extract_codex_conversation(&raw)),
             AgentKind::Custom(_) => Vec::new(),
         }
     }

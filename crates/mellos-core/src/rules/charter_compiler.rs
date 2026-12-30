@@ -83,9 +83,7 @@ fn write_identity(
              the entire project: you can inspect any file, any unit's conversation, any running \
              terminal screen, all inter-unit messages, charters, instructions, and tickets.",
             node.dir(),
-            repo_root
-                .map(|root| format!(" (project root: `{root}`)"))
-                .unwrap_or_default()
+            repo_root.map_or_default(|root| format!(" (project root: `{root}`)"))
         );
         let _ = writeln!(
             out,

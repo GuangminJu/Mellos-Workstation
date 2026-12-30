@@ -4,14 +4,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use mellos_pty::initial_dsr::InitialDsrFilter;
+#[cfg(windows)]
 use mellos_pty::job_object::JobObject;
+#[cfg(windows)]
 use mellos_pty::program_status::{ProgramState, ProgramStatus, ProgramStatusEvent};
+#[cfg(windows)]
+use mellos_pty::protocol::PtyId;
 use mellos_pty::protocol::{
     MAX_PTY_COLS, MAX_PTY_ROWS, MIN_PTY_COLS, MIN_PTY_ROWS, PtyClientControlFrame, PtyDimensions,
-    PtyExitInfo, PtyExitReason, PtyId, PtyServerControlFrame,
+    PtyExitInfo, PtyExitReason, PtyServerControlFrame,
 };
+#[cfg(windows)]
 use mellos_pty::registry::PtyRegistry;
 use mellos_pty::ring_buffer::{DEFAULT_RING_CAPACITY_BYTES, RingBuffer};
+#[cfg(windows)]
 use mellos_pty::session::PtySession;
 use mellos_pty::shutdown::{ShutdownClaim, ShutdownGate, ShutdownPhase, ShutdownState};
 use mellos_pty::spawn::{SecretEnvEntry, SpawnSpec, UTF8_ENV_DEFAULTS};
