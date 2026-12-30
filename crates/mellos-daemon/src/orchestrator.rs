@@ -154,6 +154,7 @@ pub struct Orchestrator {
     /// newer one.
     pub(crate) writing_briefs: Mutex<()>,
     stop_requested: tokio::sync::Notify,
+    preserve_sessions_on_stop: AtomicBool,
     /// Held while a project is opened, so that it is opened once.
     opening: Mutex<()>,
     /// Set, with the store locked, once Mellos has been asked to stop.
@@ -213,6 +214,7 @@ impl Orchestrator {
             boss_language: Mutex::new(init.boss_language),
             writing_briefs: Mutex::new(()),
             stop_requested: tokio::sync::Notify::new(),
+            preserve_sessions_on_stop: AtomicBool::new(false),
             opening: Mutex::new(()),
             stopping: AtomicBool::new(false),
             shutdown_signal,
@@ -225,9 +227,20 @@ impl Orchestrator {
         }
     }
 
-    /// Asks the process hosting this daemon to shut it down.
+    /// Asks the process hosting this daemon to shut it down and mark running units dormant.
     pub fn request_stop(&self) {
         self.stop_requested.notify_one();
+    }
+
+    /// Asks the process hosting this daemon to shut it down for a restart, keeping currently running
+    /// units recorded as running so the restarted daemon automatically resumes them.
+    pub fn request_restart_stop(&self) {
+        self.preserve_sessions_on_stop.store(true, Ordering::SeqCst);
+        self.stop_requested.notify_one();
+    }
+
+    pub(crate) fn should_preserve_sessions_on_stop(&self) -> bool {
+        self.preserve_sessions_on_stop.load(Ordering::SeqCst)
     }
 
     /// Completes once [`Self::request_stop`] has been called.

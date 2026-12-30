@@ -1834,6 +1834,71 @@ async fn assert_auditor_dormant_wake_and_ticket_firewall(
     assert_eq!(auditor_after_ticket["queued_terminal_messages"], 0);
 }
 
+#[tokio::test]
+async fn daemon_stop_with_preserve_sessions_resumes_running_units_on_restart() {
+    let mut fx = boot_fixture().await;
+
+    let woken = fx
+        .send_json(reqwest::Method::POST, "nodes/~root/wake", json!({}))
+        .await;
+    assert!(woken["pty_id"].as_str().is_some());
+
+    let stop_resp = fx
+        .client
+        .post(format!("{}/api/v1/daemon/stop", fx.base_url()))
+        .header(HEADER_MELLOS_KEY, &fx.daemon_key)
+        .json(&json!({ "preserve_sessions": true }))
+        .send()
+        .await
+        .expect("stop daemon preserving sessions");
+    assert_eq!(stop_resp.status(), StatusCode::OK);
+    let stop_json: Value = stop_resp.json().await.expect("stop json");
+    assert_eq!(stop_json["stopping"], true);
+    assert_eq!(stop_json["preserve_sessions"], true);
+
+    // Shutdown cleanly after request_restart_stop() without marking running units dormant.
+    fx.shutdown_daemon().await;
+
+    let db_path = fx.data_dir.join("mellos.db");
+    let store = StoreConnection::open(&db_path).expect("open store");
+    let saved = SessionRepository::new(store.conn())
+        .list_for_workspace(&WorkspaceId::parse(&fx.workspace_id).expect("ws"))
+        .expect("list sessions");
+    let root_session = saved
+        .iter()
+        .find(|session| session.node_id.as_str() == "root")
+        .expect("root session recorded");
+    assert!(
+        root_session.runtime_state.is_running(),
+        "preserve_sessions stop must keep root running in SQLite, got {:?}",
+        root_session.runtime_state
+    );
+    drop(store);
+
+    // Restarting mellosd on the same data dir automatically restores the running root unit.
+    fx.daemon = Some(start_test_daemon(&fx.data_dir).await);
+    let _ = wait_for_tree(&fx, |tree| {
+        tree["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["id"] == "root" && node["active_pty_id"].is_string())
+        })
+    })
+    .await;
+
+    // A normal stop (without preserve_sessions) marks running units dormant so they stay stopped.
+    fx.shutdown_daemon().await;
+    let store = StoreConnection::open(&db_path).expect("reopen store");
+    let after_normal_stop = SessionRepository::new(store.conn())
+        .list_for_workspace(&WorkspaceId::parse(&fx.workspace_id).expect("ws"))
+        .expect("list sessions after normal stop");
+    let root_after_stop = after_normal_stop
+        .iter()
+        .find(|session| session.node_id.as_str() == "root")
+        .expect("root session after normal stop");
+    assert_eq!(root_after_stop.runtime_state, NodeRuntimeState::Dormant);
+}
+
 async fn wait_for_tree(fx: &TestFixture, reached: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {

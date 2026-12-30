@@ -210,13 +210,28 @@ async fn ws_ticket_handler(
     })))
 }
 
+#[derive(Default, Deserialize)]
+struct StopDaemonBody {
+    #[serde(default)]
+    preserve_sessions: bool,
+}
+
 async fn stop_daemon_handler(
     State(orch): State<Arc<Orchestrator>>,
     headers: HeaderMap,
+    body: Option<Json<StopDaemonBody>>,
 ) -> Result<Json<Value>, ApiError> {
     orch.auth().authenticate_boss(&headers)?;
-    orch.request_stop();
-    Ok(Json(json!({ "stopping": true })))
+    let preserve_sessions = body.is_some_and(|Json(req)| req.preserve_sessions);
+    if preserve_sessions {
+        orch.request_restart_stop();
+    } else {
+        orch.request_stop();
+    }
+    Ok(Json(json!({
+        "stopping": true,
+        "preserve_sessions": preserve_sessions,
+    })))
 }
 
 async fn get_language_handler(

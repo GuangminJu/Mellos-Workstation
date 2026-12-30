@@ -219,7 +219,7 @@ automatically enables outer bidirectional translation.
 |---|---|---|
 | `GET /api/v1/health` | | unchanged |
 | `POST /api/v1/auth/ws-ticket` | | unchanged |
-| `POST /api/v1/daemon/stop` | | unchanged |
+| `POST /api/v1/daemon/stop` | `{ "preserve_sessions"?: bool }` (optional) | `{ "stopping": true, "preserve_sessions": bool }`; when `preserve_sessions` is true (tray restart), running units stay recorded as running in SQLite so the restarted daemon automatically resumes them |
 | `POST /api/v1/open` | | unchanged |
 | `GET`, `PUT /api/v1/settings/language` | `{ "language": "en" \| "zh-CN" }` | `{ "language" }`; single switch for interface language and outer translation (`en` = off, non-`en` = enabled) |
 | `GET /api/v1/workspaces` | | `{ "workspaces": [WorkspaceSummary] }` |
@@ -444,7 +444,9 @@ from an existing database and keeps the workspaces.
 One window per project, each with its own taskbar button, all showing the same view. Started
 without a project, the app opens a window for every project the daemon has open, or one empty
 window when there is none. Closing a window does not stop agents; the tray icon reopens the
-windows and is the way to quit.
+windows, offers a one-click **Restart Mellos (restore sessions)** action (stopping `mellosd`
+with `preserve_sessions: true`, relaunching `mellosd` and `mellos-desktop --wait-pid <pid> --restore`
+to restore every open window and running unit cleanly), and is the way to quit.
 
 The view: the unit tree on the left, the selected unit's native terminal in the middle, and
 the selected unit's inspector on the right. The left pane switches between two views — units

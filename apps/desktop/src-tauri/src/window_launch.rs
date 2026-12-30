@@ -46,6 +46,30 @@ pub struct FocusTargetEvent {
     pub clicked_path: Option<String>,
 }
 
+/// Extracts an optional `--wait-pid <pid>` (or `--wait-pid=<pid>`) argument passed when the
+/// desktop shell relaunches itself so the new instance waits for the previous process to exit
+/// before acquiring the single-instance lock.
+pub fn parse_wait_pid_arg<I, S>(args: I) -> Option<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let value = arg.as_ref();
+        if value == "--wait-pid" {
+            return iter
+                .next()
+                .and_then(|next| next.as_ref().trim().parse::<u32>().ok())
+                .filter(|&pid| pid > 0);
+        }
+        if let Some(rest) = value.strip_prefix("--wait-pid=") {
+            return rest.trim().parse::<u32>().ok().filter(|&pid| pid > 0);
+        }
+    }
+    None
+}
+
 pub fn parse_launch_args<I, S>(args: I) -> LaunchIntent
 where
     I: IntoIterator<Item = S>,
@@ -63,6 +87,9 @@ where
         match value {
             "--popup" => is_popup = true,
             "--restore" => restore_only = true,
+            "--wait-pid" => {
+                let _ = iter.next();
+            }
             "--workspace" => {
                 if let Some(next) = iter.next() {
                     workspace = NonEmptyId::parse(next.as_ref());
@@ -297,6 +324,33 @@ mod tests {
                 clicked_path: None,
                 restore_only: true,
             }
+        );
+    }
+
+    #[test]
+    fn parses_wait_pid_without_disturbing_restore_intent() {
+        let args = ["mellos-desktop.exe", "--wait-pid", "4242", "--restore"];
+        assert_eq!(parse_wait_pid_arg(args), Some(4242));
+        assert_eq!(
+            parse_launch_args(args),
+            LaunchIntent::OpenProject {
+                workspace: None,
+                node: None,
+                clicked_path: None,
+                restore_only: true,
+            }
+        );
+        assert_eq!(
+            parse_wait_pid_arg(["mellos-desktop.exe", "--wait-pid=9001"]),
+            Some(9001)
+        );
+        assert_eq!(
+            parse_wait_pid_arg(["mellos-desktop.exe", "--wait-pid", "0"]),
+            None
+        );
+        assert_eq!(
+            parse_wait_pid_arg(["mellos-desktop.exe", "--wait-pid", "abc"]),
+            None
         );
     }
 }
