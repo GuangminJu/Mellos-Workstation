@@ -3,7 +3,7 @@
 //! (always exiting 0) so transient errors never disable `agy`'s title hook or block a turn.
 
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use serde::Serialize;
@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::credentials::DaemonRuntimePaths;
 use crate::daemon_client::{AgentDaemonClient, AgentToolResponse};
+use crate::tool_cmds::{ack_inbox_delivery, delivery_id_from_result};
 
 pub const AGY_TITLE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const AGY_HOOK_TIMEOUT: Duration = Duration::from_secs(3);
@@ -272,11 +273,23 @@ pub async fn run_agy_hook_with_client(
     let Ok(payload) = serde_json::to_value(&request) else {
         return "{}".to_owned();
     };
+    let started = Instant::now();
     match client
         .call_tool(AGY_HOOK_TOOL, &payload, Some(timeout))
         .await
     {
-        Ok(resp) => format_agy_hook_output(event, &resp),
+        Ok(resp) => {
+            let rendered = format_agy_hook_output(event, &resp);
+            if resp.ok
+                && let Some(delivery_id) = delivery_id_from_result(&resp.result)
+            {
+                let remaining = timeout
+                    .saturating_sub(started.elapsed())
+                    .max(Duration::from_millis(200).min(timeout));
+                let _ = ack_inbox_delivery(client, delivery_id, remaining).await;
+            }
+            rendered
+        }
         Err(_) => "{}".to_owned(),
     }
 }
@@ -501,5 +514,189 @@ mod tests {
             result: json!({ "messages": ["should ignore"] }),
         };
         assert_eq!(format_agy_hook_output(AgyHookEvent::Stop, &failed), "{}");
+    }
+
+    async fn spawn_sequence_http_server(
+        responses: Vec<(&'static str, String, Duration)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for (status, body, delay) in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                captured.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let raw = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(raw.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+            captured
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn run_agy_hook_with_client_sends_inbox_ack_and_fails_open_on_timeout_or_error() {
+        use mellos_core::data::daemon_location::LoopbackDaemonUrl;
+
+        use crate::credentials::RedactedSessionToken;
+
+        // 1. Happy path: agy_hook returns delivery_id + messages -> client sends inbox_ack.
+        let (url, handle) = spawn_sequence_http_server(vec![
+            (
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "tool": "agy_hook",
+                    "result": {
+                        "delivery_id": "dlv_hook_01",
+                        "messages": ["[MELLOS MESSAGE | FROM: root]\n> ship it"]
+                    }
+                })
+                .to_string(),
+                Duration::ZERO,
+            ),
+            (
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "tool": "inbox_ack",
+                    "result": { "acknowledged": true }
+                })
+                .to_string(),
+                Duration::ZERO,
+            ),
+        ])
+        .await;
+        let client = AgentDaemonClient::new(
+            LoopbackDaemonUrl::parse(&url).unwrap(),
+            RedactedSessionToken::parse("tok_hook_ack_01").unwrap(),
+        )
+        .unwrap();
+
+        let rendered = run_agy_hook_with_client(
+            Some(&client),
+            AgyHookEvent::Stop,
+            r#"{"conversationId":"conv-1","terminationReason":"NO_TOOL_CALL"}"#,
+            Duration::from_secs(2),
+        )
+        .await;
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("POST /api/v1/agent/tool/agy_hook"));
+        assert!(requests[1].contains("POST /api/v1/agent/tool/inbox_ack"));
+        let ack_body: Value =
+            serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(ack_body, json!({ "delivery_id": "dlv_hook_01" }));
+
+        let parsed: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["decision"], "continue");
+        assert!(parsed["reason"].as_str().unwrap().contains("ship it"));
+
+        // 2. Fail-open when inbox_ack itself errors: formatted hook JSON is still returned.
+        let (ack_err_url, ack_err_handle) = spawn_sequence_http_server(vec![
+            (
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "tool": "agy_hook",
+                    "result": {
+                        "delivery_id": "dlv_hook_02",
+                        "messages": ["keep going"]
+                    }
+                })
+                .to_string(),
+                Duration::ZERO,
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"error":{"code":"INTERNAL","message":"sqlite busy"}}"#.to_owned(),
+                Duration::ZERO,
+            ),
+        ])
+        .await;
+        let ack_err_client = AgentDaemonClient::new(
+            LoopbackDaemonUrl::parse(&ack_err_url).unwrap(),
+            RedactedSessionToken::parse("tok_hook_ack_02").unwrap(),
+        )
+        .unwrap();
+        let ack_err_rendered = run_agy_hook_with_client(
+            Some(&ack_err_client),
+            AgyHookEvent::PreInvocation,
+            r#"{"conversationId":"conv-1"}"#,
+            Duration::from_secs(2),
+        )
+        .await;
+        let _ = ack_err_handle.await.unwrap();
+        let ack_err_val: Value = serde_json::from_str(&ack_err_rendered).unwrap();
+        assert!(
+            ack_err_val["injectSteps"][0]["systemMessage"]["systemMessage"]
+                .as_str()
+                .unwrap()
+                .contains("keep going")
+        );
+
+        // 3. Timeout on agy_hook fails open with "{}".
+        let (slow_url, slow_handle) = spawn_sequence_http_server(vec![(
+            "200 OK",
+            json!({
+                "ok": true,
+                "tool": "agy_hook",
+                "result": { "delivery_id": "dlv_slow", "messages": ["late"] }
+            })
+            .to_string(),
+            Duration::from_millis(400),
+        )])
+        .await;
+        let slow_client = AgentDaemonClient::new(
+            LoopbackDaemonUrl::parse(&slow_url).unwrap(),
+            RedactedSessionToken::parse("tok_hook_ack_03").unwrap(),
+        )
+        .unwrap();
+        let timed_out = run_agy_hook_with_client(
+            Some(&slow_client),
+            AgyHookEvent::Stop,
+            r#"{"conversationId":"conv-1"}"#,
+            Duration::from_millis(80),
+        )
+        .await;
+        assert_eq!(timed_out, "{}");
+        let _ = slow_handle.await;
+
+        // 4. HTTP error on agy_hook fails open with "{}".
+        let (err_url, err_handle) = spawn_sequence_http_server(vec![(
+            "503 Service Unavailable",
+            r#"{"error":{"code":"UNAVAILABLE","message":"busy"}}"#.to_owned(),
+            Duration::ZERO,
+        )])
+        .await;
+        let err_client = AgentDaemonClient::new(
+            LoopbackDaemonUrl::parse(&err_url).unwrap(),
+            RedactedSessionToken::parse("tok_hook_ack_04").unwrap(),
+        )
+        .unwrap();
+        let err_rendered = run_agy_hook_with_client(
+            Some(&err_client),
+            AgyHookEvent::Stop,
+            r#"{"conversationId":"conv-1"}"#,
+            Duration::from_secs(2),
+        )
+        .await;
+        let _ = err_handle.await.unwrap();
+        assert_eq!(err_rendered, "{}");
     }
 }

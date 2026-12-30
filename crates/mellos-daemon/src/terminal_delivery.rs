@@ -11,17 +11,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mellos_adapters::adapter::CallPath;
+use mellos_adapters::agy::HOOK_TIMEOUT_SECONDS;
 use mellos_core::data::runtime::ProgramActivity;
 use mellos_pty::input_injection::TerminalInputState;
 use mellos_pty::program_status::{ProgramState, ProgramStatus, ProgramStatusEvent};
 use mellos_pty::protocol::PtyId;
 use mellos_pty::session::{PtySession, PtySessionError};
+use mellos_store::inbox::InboxSeq;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 
 use crate::collect_call::CollectCall;
+use crate::id_gen::generate_prefixed_id;
 use crate::program_activity_fusion::{OutOfBandSource, ProgramActivityFusion};
-use crate::waiting_messages::{QueuedMessage, TurnNews, WaitingMessages};
+use crate::waiting_messages::{LeasedBatch, QueuedMessage, TurnNews, WaitingMessages};
 
 const POLL: Duration = Duration::from_millis(200);
 /// A program that starts alone is over its start after 0.6 s (measured with `agy` 1.6.2). One
@@ -29,6 +32,8 @@ const POLL: Duration = Duration::from_millis(200);
 const START_LATEST: Duration = Duration::from_secs(10);
 /// Caps consecutive `Stop` hook forced continuations within one turn to prevent infinite loops.
 const MAX_STOP_CONTINUATIONS: u8 = 3;
+/// Unacknowledged inbox leases expire after this duration, matching `agy`'s hook timeout.
+const LEASE_TIMEOUT: Duration = Duration::from_secs(HOOK_TIMEOUT_SECONDS);
 
 /// A terminal whose agent has just been started.
 pub(crate) struct StartedTerminal {
@@ -59,12 +64,56 @@ pub(crate) enum AgyHookKind {
     Stop,
 }
 
+/// Result of leasing deliverable messages from a terminal's mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeasedDelivery {
+    pub delivery_id: Option<String>,
+    pub messages: Vec<QueuedMessage>,
+}
+
+impl LeasedDelivery {
+    #[must_use]
+    pub(crate) const fn empty() -> Self {
+        Self {
+            delivery_id: None,
+            messages: Vec::new(),
+        }
+    }
+}
+
+impl From<Option<LeasedBatch>> for LeasedDelivery {
+    fn from(batch: Option<LeasedBatch>) -> Self {
+        match batch {
+            Some(batch) => Self {
+                delivery_id: Some(batch.delivery_id),
+                messages: batch.messages,
+            },
+            None => Self::empty(),
+        }
+    }
+}
+
 pub(crate) enum MailboxCommand {
     Enqueue(QueuedMessage),
     EmergencyStop(bool),
     ConfirmReady,
-    /// The agent asks for the messages that wait for it.
-    Collect(oneshot::Sender<Vec<QueuedMessage>>),
+    /// The agent asks for the messages that wait for it (leased until `inbox_ack`).
+    Collect(oneshot::Sender<LeasedDelivery>),
+    /// Inspects the stored `InboxSeq` rows for an active lease without clearing it.
+    PeekLease {
+        delivery_id: String,
+        reply: oneshot::Sender<Option<Vec<InboxSeq>>>,
+    },
+    /// Clears an active lease once the client acknowledged receipt and SQLite rows were removed.
+    AckLease {
+        delivery_id: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Restores an active lease's messages to the front of the queue (e.g. on storage error).
+    RestoreLease {
+        delivery_id: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// The agent's program has a command waiting that calls the agent when it is answered.
     Wait(TurnNews, oneshot::Sender<()>),
     /// The agent's program reports what it is doing out-of-band (Claude hooks or `agy` `title`).
@@ -73,13 +122,13 @@ pub(crate) enum MailboxCommand {
         activity: ProgramActivity,
         interrupted: bool,
     },
-    /// `agy`'s `PreInvocation` or `Stop` hook updates state and atomically collects deliverable
+    /// `agy`'s `PreInvocation` or `Stop` hook updates state and atomically leases deliverable
     /// messages when appropriate.
     AgyHook {
         event: AgyHookKind,
         termination_reason: Option<String>,
         continuation_active: Option<bool>,
-        reply: oneshot::Sender<Vec<QueuedMessage>>,
+        reply: oneshot::Sender<LeasedDelivery>,
     },
 }
 
@@ -116,8 +165,23 @@ impl TerminalMailboxes {
         started: StartedTerminal,
         on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
     ) {
+        self.open_with_lease_timeout(started, LEASE_TIMEOUT, on_status_change);
+    }
+
+    pub(crate) fn open_with_lease_timeout(
+        self: &Arc<Self>,
+        started: StartedTerminal,
+        lease_timeout: Duration,
+        on_status_change: impl Fn(TerminalDeliveryStatus) + Send + Sync + 'static,
+    ) {
         let (rx, status) = self.register(started.session.id(), started.awaits_boss_key);
-        tokio::spawn(deliver(started, status, Arc::new(on_status_change), rx));
+        tokio::spawn(deliver(
+            started,
+            status,
+            Arc::new(on_status_change),
+            rx,
+            lease_timeout,
+        ));
     }
 
     /// Makes the mailbox of the terminal `pty_id`; whoever delivers it reads the returned
@@ -221,7 +285,7 @@ impl TerminalMailboxes {
         event: AgyHookKind,
         termination_reason: Option<String>,
         continuation_active: Option<bool>,
-    ) -> Option<oneshot::Receiver<Vec<QueuedMessage>>> {
+    ) -> Option<oneshot::Receiver<LeasedDelivery>> {
         let (reply, collected) = oneshot::channel();
         self.lock()
             .get(pty_id)?
@@ -236,9 +300,9 @@ impl TerminalMailboxes {
             .map(|()| collected)
     }
 
-    /// Asks for the messages that wait for the agent in `pty_id`, which are then its own;
+    /// Leases the messages that wait for the agent in `pty_id` until `inbox_ack`;
     /// `None` when that terminal is gone.
-    pub(crate) fn collect(&self, pty_id: &PtyId) -> Option<oneshot::Receiver<Vec<QueuedMessage>>> {
+    pub(crate) fn collect(&self, pty_id: &PtyId) -> Option<oneshot::Receiver<LeasedDelivery>> {
         let (reply, collected) = oneshot::channel();
         self.lock()
             .get(pty_id)?
@@ -246,6 +310,51 @@ impl TerminalMailboxes {
             .send(MailboxCommand::Collect(reply))
             .ok()
             .map(|()| collected)
+    }
+
+    /// Inspects the stored `InboxSeq` values of an active lease without clearing it.
+    pub(crate) fn peek_lease(
+        &self,
+        pty_id: &PtyId,
+        delivery_id: String,
+    ) -> Option<oneshot::Receiver<Option<Vec<InboxSeq>>>> {
+        let (reply, rx) = oneshot::channel();
+        self.lock()
+            .get(pty_id)?
+            .tx
+            .send(MailboxCommand::PeekLease { delivery_id, reply })
+            .ok()
+            .map(|()| rx)
+    }
+
+    /// Clears an active lease once acknowledged.
+    pub(crate) fn ack_lease(
+        &self,
+        pty_id: &PtyId,
+        delivery_id: String,
+    ) -> Option<oneshot::Receiver<bool>> {
+        let (reply, rx) = oneshot::channel();
+        self.lock()
+            .get(pty_id)?
+            .tx
+            .send(MailboxCommand::AckLease { delivery_id, reply })
+            .ok()
+            .map(|()| rx)
+    }
+
+    /// Restores an active lease's messages back to the front of the queue in original order.
+    pub(crate) fn restore_lease(
+        &self,
+        pty_id: &PtyId,
+        delivery_id: String,
+    ) -> Option<oneshot::Receiver<bool>> {
+        let (reply, rx) = oneshot::channel();
+        self.lock()
+            .get(pty_id)?
+            .tx
+            .send(MailboxCommand::RestoreLease { delivery_id, reply })
+            .ok()
+            .map(|()| rx)
     }
 
     /// Returns the live delivery status for `pty_id`, or `None` when that mailbox is not active.
@@ -330,6 +439,12 @@ struct Delivery {
     call: CollectCall,
     awaits_boss_key: bool,
     stop_continuations: u8,
+    /// Monotonically incremented whenever a turn starts so lease expiry only reverts `Working`
+    /// back to `AtInput` if no newer turn began after the expired `Stop` continuation.
+    turn_epoch: u64,
+    /// Maps active `Stop` continuation `delivery_id`s to the `turn_epoch` they started.
+    stop_continuation_leases: BTreeMap<String, u64>,
+    lease_timeout: Duration,
     start_turn: Option<OwnedMutexGuard<()>>,
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
@@ -364,6 +479,9 @@ impl Delivery {
         if !next_status.is_blocked() {
             self.start_turn = None;
         }
+        if next_status == ProgramStatus::Reported(ProgramState::Working) {
+            self.turn_epoch += 1;
+        }
         self.fusion.set_osc_status(next_status);
         // On the pure-OSC path (no out-of-band hooks), leaving Working without reading the
         // mailbox may mean an interrupted turn, so avoid repeating calls until a new message or
@@ -392,6 +510,9 @@ impl Delivery {
         ) {
             self.start_turn = None;
         }
+        if status == ProgramStatus::Reported(ProgramState::Working) {
+            self.turn_epoch += 1;
+        }
         self.fusion.set_osc_status(status);
         if !self.fusion.has_out_of_band()
             && was_osc_working
@@ -415,6 +536,9 @@ impl Delivery {
             MailboxCommand::ConfirmReady => self.awaits_boss_key = false,
             // A program that runs its own commands is past its start-up screens.
             MailboxCommand::Wait(news, waiter) => {
+                if news == TurnNews::Runs {
+                    self.turn_epoch += 1;
+                }
                 self.waiting.observe_turn(news);
                 self.call.take_waiter(waiter);
                 self.awaits_boss_key = false;
@@ -427,6 +551,9 @@ impl Delivery {
                 if !matches!(activity, ProgramActivity::Blocked) {
                     self.start_turn = None;
                 }
+                if activity == ProgramActivity::Working {
+                    self.turn_epoch += 1;
+                }
                 self.fusion.observe_out_of_band(source, activity);
                 if interrupted {
                     self.waiting.observe_turn(TurnNews::Interrupted);
@@ -438,6 +565,7 @@ impl Delivery {
                 continuation_active,
                 reply,
             } => {
+                self.expire_leases(Instant::now());
                 self.handle_agy_hook(
                     event,
                     termination_reason.as_deref(),
@@ -446,11 +574,27 @@ impl Delivery {
                 );
             }
             MailboxCommand::Collect(reply) => {
-                if let Err(unread) = reply.send(self.waiting.collect()) {
-                    for (place, message) in unread.into_iter().enumerate() {
-                        self.waiting.put_back(place, message);
-                    }
+                self.expire_leases(Instant::now());
+                let leased = LeasedDelivery::from(
+                    self.waiting
+                        .lease(generate_prefixed_id("dlv"), Instant::now()),
+                );
+                if let Err(unsent) = reply.send(leased)
+                    && let Some(delivery_id) = unsent.delivery_id
+                {
+                    self.waiting.restore_lease(&delivery_id);
                 }
+            }
+            MailboxCommand::PeekLease { delivery_id, reply } => {
+                let _ = reply.send(self.waiting.peek_lease(&delivery_id));
+            }
+            MailboxCommand::AckLease { delivery_id, reply } => {
+                self.stop_continuation_leases.remove(&delivery_id);
+                let _ = reply.send(self.waiting.ack_lease(&delivery_id));
+            }
+            MailboxCommand::RestoreLease { delivery_id, reply } => {
+                self.stop_continuation_leases.remove(&delivery_id);
+                let _ = reply.send(self.waiting.restore_lease(&delivery_id));
             }
         }
         self.sync_status();
@@ -461,20 +605,24 @@ impl Delivery {
         event: AgyHookKind,
         termination_reason: Option<&str>,
         continuation_active: Option<bool>,
-        reply: oneshot::Sender<Vec<QueuedMessage>>,
+        reply: oneshot::Sender<LeasedDelivery>,
     ) {
         self.start_turn = None;
         self.awaits_boss_key = false;
         match event {
             AgyHookKind::PreInvocation => {
+                self.turn_epoch += 1;
                 self.fusion
                     .observe_out_of_band(OutOfBandSource::AgyHook, ProgramActivity::Working);
                 self.waiting.observe_turn(TurnNews::Runs);
-                let messages = self.waiting.collect();
-                if let Err(unread) = reply.send(messages) {
-                    for (place, message) in unread.into_iter().enumerate() {
-                        self.waiting.put_back(place, message);
-                    }
+                let leased = LeasedDelivery::from(
+                    self.waiting
+                        .lease(generate_prefixed_id("dlv"), Instant::now()),
+                );
+                if let Err(unsent) = reply.send(leased)
+                    && let Some(delivery_id) = unsent.delivery_id
+                {
+                    self.waiting.restore_lease(&delivery_id);
                 }
             }
             AgyHookKind::Stop => match termination_reason {
@@ -483,13 +631,13 @@ impl Delivery {
                     self.fusion
                         .observe_out_of_band(OutOfBandSource::AgyHook, ProgramActivity::AtInput);
                     self.waiting.observe_turn(TurnNews::Interrupted);
-                    let _ = reply.send(Vec::new());
+                    let _ = reply.send(LeasedDelivery::empty());
                 }
                 Some("ERROR" | "MAX_TOKEN_BUDGET_EXCEEDED") => {
                     self.stop_continuations = 0;
                     self.fusion.latch_failed();
                     self.waiting.observe_turn(TurnNews::BrokenOff);
-                    let _ = reply.send(Vec::new());
+                    let _ = reply.send(LeasedDelivery::empty());
                 }
                 _ => {
                     if continuation_active == Some(false) {
@@ -497,18 +645,28 @@ impl Delivery {
                     }
                     if self.waiting.has_deliverable()
                         && self.stop_continuations < MAX_STOP_CONTINUATIONS
+                        && let Some(batch) = self
+                            .waiting
+                            .lease(generate_prefixed_id("dlv"), Instant::now())
                     {
-                        self.stop_continuations += 1;
-                        self.fusion.observe_out_of_band(
-                            OutOfBandSource::AgyHook,
-                            ProgramActivity::Working,
-                        );
-                        self.waiting.observe_turn(TurnNews::Runs);
-                        let messages = self.waiting.collect();
-                        if let Err(unread) = reply.send(messages) {
-                            for (place, message) in unread.into_iter().enumerate() {
-                                self.waiting.put_back(place, message);
-                            }
+                        let delivery_id = batch.delivery_id.clone();
+                        if reply.send(LeasedDelivery::from(Some(batch))).is_ok() {
+                            self.stop_continuations += 1;
+                            self.turn_epoch += 1;
+                            self.stop_continuation_leases
+                                .insert(delivery_id, self.turn_epoch);
+                            self.fusion.observe_out_of_band(
+                                OutOfBandSource::AgyHook,
+                                ProgramActivity::Working,
+                            );
+                            self.waiting.observe_turn(TurnNews::Runs);
+                        } else {
+                            self.waiting.restore_lease(&delivery_id);
+                            self.fusion.observe_out_of_band(
+                                OutOfBandSource::AgyHook,
+                                ProgramActivity::AtInput,
+                            );
+                            self.waiting.observe_turn(TurnNews::Ended);
                         }
                     } else {
                         self.stop_continuations = 0;
@@ -517,11 +675,33 @@ impl Delivery {
                             ProgramActivity::AtInput,
                         );
                         self.waiting.observe_turn(TurnNews::Ended);
-                        let _ = reply.send(Vec::new());
+                        let _ = reply.send(LeasedDelivery::empty());
                     }
                 }
             },
         }
+    }
+
+    fn expire_leases(&mut self, now: Instant) -> bool {
+        let expired = self.waiting.expire_leases(now, self.lease_timeout);
+        if expired.is_empty() {
+            return false;
+        }
+        let mut revert_to_at_input = false;
+        for delivery_id in expired {
+            if let Some(epoch) = self.stop_continuation_leases.remove(&delivery_id)
+                && epoch == self.turn_epoch
+            {
+                revert_to_at_input = true;
+            }
+        }
+        if revert_to_at_input && self.fusion.effective() == Some(ProgramActivity::Working) {
+            self.stop_continuations = 0;
+            self.fusion
+                .observe_out_of_band(OutOfBandSource::AgyHook, ProgramActivity::AtInput);
+            self.waiting.observe_turn(TurnNews::Ended);
+        }
+        true
     }
 
     /// Synchronizes fused activity, queue length, and `TurnNews::Runs` reset atomically.
@@ -549,6 +729,9 @@ impl Delivery {
 
     /// Fails when the terminal is gone.
     fn step(&mut self) -> Result<(), PtySessionError> {
+        if self.expire_leases(Instant::now()) {
+            self.sync_status();
+        }
         if let Some(input) = self.session.last_input_at() {
             self.state.observe_input(input);
         }
@@ -576,6 +759,7 @@ async fn deliver(
     status: Arc<Mutex<TerminalDeliveryStatus>>,
     on_status_change: Arc<dyn Fn(TerminalDeliveryStatus) + Send + Sync>,
     mut inbox: mpsc::UnboundedReceiver<MailboxCommand>,
+    lease_timeout: Duration,
 ) {
     let session = started.session;
     let started_at = Instant::now();
@@ -594,6 +778,9 @@ async fn deliver(
         call,
         awaits_boss_key: started.awaits_boss_key,
         stop_continuations: 0,
+        turn_epoch: 0,
+        stop_continuation_leases: BTreeMap::new(),
+        lease_timeout,
         start_turn: started.start_turn,
         status,
         on_status_change,
@@ -746,7 +933,8 @@ mod tests {
                 )
                 .expect("hook channel");
             let collected = rx.await.expect("reply");
-            assert_eq!(collected.len(), 1);
+            assert_eq!(collected.messages.len(), 1);
+            assert!(collected.delivery_id.is_some());
             assert_eq!(
                 mailboxes.status(session.id()).activity,
                 Some(ProgramActivity::Working)
@@ -763,7 +951,7 @@ mod tests {
                 Some(true),
             )
             .expect("hook channel");
-        assert_eq!(rx.await.expect("reply"), Vec::<QueuedMessage>::new());
+        assert_eq!(rx.await.expect("reply"), LeasedDelivery::empty());
         assert_eq!(
             mailboxes.status(session.id()).activity,
             Some(ProgramActivity::AtInput)
@@ -775,11 +963,245 @@ mod tests {
             .agy_hook(session.id(), AgyHookKind::PreInvocation, None, None)
             .expect("hook channel");
         let collected = rx.await.expect("reply");
-        assert_eq!(collected.len(), 1);
-        assert_eq!(collected[0].rendered, "m4");
+        assert_eq!(collected.messages.len(), 1);
+        assert_eq!(collected.messages[0].rendered, "m4");
         assert_eq!(
             mailboxes.status(session.id()).activity,
             Some(ProgramActivity::Working)
+        );
+
+        let _ = session.shutdown();
+        mailboxes.close(session.id());
+    }
+
+    fn spawn_sleep_session() -> Arc<PtySession> {
+        use mellos_pty::spawn::SpawnSpec;
+
+        let spec = if cfg!(windows) {
+            SpawnSpec::new("cmd.exe").expect("cmd").with_args(vec![
+                "/Q".to_owned(),
+                "/C".to_owned(),
+                "ping -n 30 127.0.0.1 >nul".to_owned(),
+            ])
+        } else {
+            SpawnSpec::new("sleep")
+                .expect("sleep")
+                .with_args(vec!["30".to_owned()])
+        };
+        PtySession::spawn(PtyId::next_generated(), &spec).expect("spawn")
+    }
+
+    #[tokio::test]
+    async fn dropped_stop_receiver_leaves_stop_continuations_unchanged_and_keeps_fusion_at_input() {
+        use mellos_adapters::adapter::{InputReadiness, MidTurnDelivery};
+
+        let session = spawn_sleep_session();
+        let mailboxes = Arc::new(TerminalMailboxes::default());
+        mailboxes.open(
+            StartedTerminal {
+                session: Arc::clone(&session),
+                call_path: CallPath::Typed {
+                    readiness: InputReadiness::Immediate,
+                    mid_turn: MidTurnDelivery::Hooks,
+                },
+                awaits_boss_key: false,
+                start_turn: None,
+                first: None,
+            },
+            |_| {},
+        );
+
+        let msg = |text: &str| QueuedMessage {
+            stored: None,
+            waits_out_stop: true,
+            rendered: text.to_owned(),
+        };
+
+        // Start in Working via PreInvocation.
+        let pre = mailboxes
+            .agy_hook(session.id(), AgyHookKind::PreInvocation, None, None)
+            .expect("pre hook")
+            .await
+            .expect("pre reply");
+        assert_eq!(pre, LeasedDelivery::empty());
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::Working)
+        );
+
+        assert!(mailboxes.post(session.id(), msg("first")));
+        assert!(mailboxes.post(session.id(), msg("second")));
+
+        // Issue Stop and immediately drop the oneshot receiver before Delivery replies.
+        let dropped_rx = mailboxes
+            .agy_hook(
+                session.id(),
+                AgyHookKind::Stop,
+                Some("NO_TOOL_CALL".to_owned()),
+                Some(false),
+            )
+            .expect("stop hook");
+        drop(dropped_rx);
+
+        // Give the delivery task a moment to process the dropped Stop command.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::AtInput),
+            "dropped Stop reply must not leave fusion stuck in Working"
+        );
+        assert_eq!(
+            mailboxes.status(session.id()).queued_messages,
+            2,
+            "dropped Stop reply must restore all messages"
+        );
+
+        // All MAX_STOP_CONTINUATIONS (3) must still be available because stop_continuations was
+        // not incremented when reply.send failed.
+        let rx1 = mailboxes
+            .agy_hook(
+                session.id(),
+                AgyHookKind::Stop,
+                Some("NO_TOOL_CALL".to_owned()),
+                Some(true),
+            )
+            .expect("stop 1");
+        let batch1 = rx1.await.expect("reply 1");
+        let texts1: Vec<&str> = batch1
+            .messages
+            .iter()
+            .map(|m| m.rendered.as_str())
+            .collect();
+        assert_eq!(texts1, ["first", "second"]);
+
+        for idx in 2..=3 {
+            assert!(mailboxes.post(session.id(), msg(&format!("m{idx}"))));
+            let rx = mailboxes
+                .agy_hook(
+                    session.id(),
+                    AgyHookKind::Stop,
+                    Some("NO_TOOL_CALL".to_owned()),
+                    Some(true),
+                )
+                .expect("stop");
+            let batch = rx.await.expect("reply");
+            assert_eq!(batch.messages.len(), 1);
+            assert_eq!(
+                mailboxes.status(session.id()).activity,
+                Some(ProgramActivity::Working)
+            );
+        }
+
+        let _ = session.shutdown();
+        mailboxes.close(session.id());
+    }
+
+    #[tokio::test]
+    async fn expired_stop_lease_restores_messages_in_order_and_reverts_fusion_unless_newer_turn_started()
+     {
+        use mellos_adapters::adapter::{InputReadiness, MidTurnDelivery};
+
+        let session = spawn_sleep_session();
+        let mailboxes = Arc::new(TerminalMailboxes::default());
+        mailboxes.open_with_lease_timeout(
+            StartedTerminal {
+                session: Arc::clone(&session),
+                call_path: CallPath::Typed {
+                    readiness: InputReadiness::Immediate,
+                    mid_turn: MidTurnDelivery::Hooks,
+                },
+                awaits_boss_key: false,
+                start_turn: None,
+                first: None,
+            },
+            Duration::from_millis(80),
+            |_| {},
+        );
+
+        let msg = |text: &str| QueuedMessage {
+            stored: None,
+            waits_out_stop: true,
+            rendered: text.to_owned(),
+        };
+
+        assert!(mailboxes.post(session.id(), msg("first")));
+        assert!(mailboxes.post(session.id(), msg("second")));
+
+        // Stop leases both messages and moves fusion to Working.
+        let leased = mailboxes
+            .agy_hook(
+                session.id(),
+                AgyHookKind::Stop,
+                Some("NO_TOOL_CALL".to_owned()),
+                Some(false),
+            )
+            .expect("stop")
+            .await
+            .expect("reply");
+        assert!(leased.delivery_id.is_some());
+        assert_eq!(leased.messages.len(), 2);
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::Working)
+        );
+
+        // Enqueue a third message while the lease is in flight.
+        assert!(mailboxes.post(session.id(), msg("third")));
+
+        // Do not ack; wait for lease expiry + POLL tick.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::AtInput),
+            "expired Stop lease with no newer turn must revert fusion to AtInput"
+        );
+        assert_eq!(mailboxes.status(session.id()).queued_messages, 3);
+
+        // Collecting now returns the restored messages at the front in original order.
+        let collected = mailboxes
+            .collect(session.id())
+            .expect("collect")
+            .await
+            .expect("collect reply");
+        let texts: Vec<&str> = collected
+            .messages
+            .iter()
+            .map(|m| m.rendered.as_str())
+            .collect();
+        assert_eq!(texts, ["first", "second", "third"]);
+        if let Some(id) = collected.delivery_id {
+            let _ = mailboxes.ack_lease(session.id(), id).expect("ack").await;
+        }
+
+        // Now verify that if a newer turn starts before an unacked Stop lease expires,
+        // expiry restores messages without reverting fusion from Working to AtInput.
+        assert!(mailboxes.post(session.id(), msg("fourth")));
+        let _unacked = mailboxes
+            .agy_hook(
+                session.id(),
+                AgyHookKind::Stop,
+                Some("NO_TOOL_CALL".to_owned()),
+                Some(false),
+            )
+            .expect("stop 2")
+            .await
+            .expect("reply 2");
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::Working)
+        );
+        let _newer_turn = mailboxes
+            .agy_hook(session.id(), AgyHookKind::PreInvocation, None, None)
+            .expect("pre")
+            .await
+            .expect("pre reply");
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(mailboxes.status(session.id()).queued_messages, 1);
+        assert_eq!(
+            mailboxes.status(session.id()).activity,
+            Some(ProgramActivity::Working),
+            "newer turn started so expired Stop lease must not revert Working to AtInput"
         );
 
         let _ = session.shutdown();

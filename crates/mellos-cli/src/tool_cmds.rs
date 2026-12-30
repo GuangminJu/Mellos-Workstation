@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use clap::{Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
 
@@ -233,6 +235,8 @@ pub enum TicketCommand {
 
 /// The one tool whose answer may take as long as the session lasts.
 pub const WAIT_FOR_MESSAGES: &str = "wait_for_messages";
+pub const INBOX_TOOL: &str = "inbox";
+pub const INBOX_ACK_TOOL: &str = "inbox_ack";
 
 /// Optional fields forwarded from Claude Code's hook stdin JSON (`Stop`, `SessionStart`, etc.).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -559,14 +563,47 @@ impl From<TicketCommand> for ToolInvocation {
     }
 }
 
+/// Extracts a non-empty `delivery_id` from an `inbox` or `agy_hook` tool result, if present.
+#[must_use]
+pub fn delivery_id_from_result(result: &Value) -> Option<&str> {
+    result
+        .get("delivery_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// Sends an idempotent `inbox_ack` for `delivery_id` to the daemon.
+pub async fn ack_inbox_delivery(
+    client: &AgentDaemonClient,
+    delivery_id: &str,
+    timeout: Duration,
+) -> Result<AgentToolResponse, DaemonClientError> {
+    client
+        .call_tool(
+            INBOX_ACK_TOOL,
+            &json!({ "delivery_id": delivery_id }),
+            Some(timeout),
+        )
+        .await
+}
+
 pub async fn execute_tool_invocation(
     client: &AgentDaemonClient,
     invocation: &ToolInvocation,
 ) -> Result<AgentToolResponse, DaemonClientError> {
     let answer_within = (invocation.tool_name != WAIT_FOR_MESSAGES).then_some(DEFAULT_HTTP_TIMEOUT);
-    client
+    let resp = client
         .call_tool(invocation.tool_name, &invocation.payload, answer_within)
-        .await
+        .await?;
+    if invocation.tool_name == INBOX_TOOL
+        && resp.ok
+        && let Some(delivery_id) = delivery_id_from_result(&resp.result)
+    {
+        let _formatted = inbox_text(&resp.result);
+        let _ = ack_inbox_delivery(client, delivery_id, DEFAULT_HTTP_TIMEOUT).await;
+    }
+    Ok(resp)
 }
 
 #[cfg(test)]
@@ -622,5 +659,69 @@ mod tests {
             let inv = program_activity_invocation(ReportedActivity::Working, &ctx);
             assert_eq!(inv.payload, json!({ "is": "working" }));
         }
+    }
+
+    #[tokio::test]
+    async fn execute_tool_invocation_acknowledges_inbox_delivery_id() {
+        use mellos_core::data::daemon_location::LoopbackDaemonUrl;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::credentials::RedactedSessionToken;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let responses = vec![
+            json!({
+                "ok": true,
+                "tool": "inbox",
+                "result": {
+                    "delivery_id": "dlv_inbox_01",
+                    "messages": ["hello from boss"]
+                }
+            })
+            .to_string(),
+            json!({
+                "ok": true,
+                "tool": "inbox_ack",
+                "result": { "acknowledged": true }
+            })
+            .to_string(),
+        ];
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for body in responses {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                captured.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let raw = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(raw.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+            captured
+        });
+
+        let client = AgentDaemonClient::new(
+            LoopbackDaemonUrl::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap(),
+            RedactedSessionToken::parse("tok_inbox_ack_01").unwrap(),
+        )
+        .unwrap();
+        let resp = execute_tool_invocation(&client, &ToolCommand::Inbox.into())
+            .await
+            .expect("inbox call");
+        assert!(resp.ok);
+        assert_eq!(inbox_text(&resp.result), "hello from boss");
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("POST /api/v1/agent/tool/inbox"));
+        assert!(requests[1].contains("POST /api/v1/agent/tool/inbox_ack"));
+        let ack_body: Value =
+            serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(ack_body, json!({ "delivery_id": "dlv_inbox_01" }));
     }
 }
